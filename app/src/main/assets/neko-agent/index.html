@@ -10,6 +10,8 @@
   <link rel="stylesheet" href="agent-profiles.css">
   <link rel="stylesheet" href="agent-workspace.css">
   <link rel="stylesheet" href="agent-settings.css">
+  <link rel="stylesheet" href="official-model-provider.css">
+  <link rel="stylesheet" href="official-replies.css">
   <script type="module" src="agent.js"></script>
 </head>
 <body>
@@ -36,6 +38,18 @@
       <g id="i-term"><path d="M20,4H4c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2zM9.5,15.5 8.09,16.91 3.17,12l4.92,-4.91L9.5,8.5 5.99,12 9.5,15.5zM11,17v-2h6v2h-6z"/></g>
       <g id="i-close"><path d="M18.3,5.71L12,12l6.3,6.29 -1.41,1.42L10.59,13.41 4.29,19.71 2.88,18.29 9.17,12 2.88,5.71 4.29,4.29 10.59,10.59 16.89,4.29z"/></g>
       <g id="i-check"><path d="M9.55,17.6l-4.6,-4.6 1.42,-1.42 3.18,3.19 7.86,-7.87 1.42,1.42z"/></g>
+      <g id="i-browser"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></g>
+      <g id="i-notes"><path d="M3,10h11v2H3V10z M3,8h11V6H3V8z M3,16h7v-2H3V16z M18.01,12.87l0.71-0.71c0.39-0.39,1.02-0.39,1.41,0l0.71,0.71 c0.39,0.39,0.39,1.02,0,1.41l-0.71,0.71L18.01,12.87z M17.3,13.58l-5.3,5.3V21h2.12l5.3-5.3L17.3,13.58z"/></g>
+      <g id="i-back"><path d="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z"/></g>
+      <g id="i-forward"><path d="M12,4l-1.41,1.41L16.17,11H4v2h12.17l-5.58,5.59L12,20l8,-8z"/></g>
+      <g id="i-refresh"><path d="M17.65,6.35C16.2,4.9 14.21,4 12,4C7.58,4 4,7.58 4,12C4,16.42 7.58,20 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18C8.69,18 6,15.31 6,12C6,8.69 8.69,6 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z"/></g>
+      <g id="i-document"><path d="M14,2H6C4.9,2 4,2.9 4,4V20C4,21.1 4.9,22 6,22H18C19.1,22 20,21.1 20,20V8L14,2ZM16,18H8V16H16V18ZM16,14H8V12H16V14ZM13,9V3.5L18.5,9H13Z"/></g>
+      <g id="i-plan"><path d="M3,14h4v-4H3v4zM3,19h4v-4H3v4zM3,9h4V5H3v4zM8,14h13v-4H8v4zM8,19h13v-4H8v4zM8,5v4h13V5H8z"/></g>
+      <g id="i-goal"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM9.29 16.29 5.7 12.7c-.39-.39-.39-1.02 0-1.41.39-.39 1.02-.39 1.41 0L10 14.17l6.88-6.88c.39-.39 1.02-.39 1.41 0 .39.39.39 1.02 0 1.41l-7.59 7.59c-.38.39-1.02.39-1.41 0z"/></g>
+      <g id="i-delete"><path d="M6,19C6,20.1 6.9,21 8,21H16C17.1,21 18,20.1 18,19V7H6V19M8,9H16V19H8V9M15.5,4L14.5,3H9.5L8.5,4H5V6H19V4H15.5Z"/></g>
+      <g id="i-edit"><path d="M3,17.25V21H6.75L17.81,9.94L14.06,6.19L3,17.25M20.71,7.04C21.1,6.65 21.1,6.02 20.71,5.63L18.37,3.29C17.98,2.9 17.35,2.9 16.96,3.29L15.13,5.12L18.88,8.87L20.71,7.04Z"/></g>
+      <g id="i-send"><path d="M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z"/></g>
+      <g id="i-hegimi"><path d="M12,2 l2.1,6.3 L20.5,10.5 14.1,12.6 12,19 9.9,12.6 3.5,10.5 9.9,8.3 Z"/><path d="M18.5,15 l0.9,2.6 2.6,0.9 -2.6,0.9 -0.9,2.6 -0.9,-2.6 -2.6,-0.9 2.6,-0.9 Z"/></g>
     </defs>
   </svg>
 
@@ -58,6 +72,7 @@
       <button class="sidebar-action" data-action="new-session"><svg viewBox="0 0 24 24"><use href="#i-compose"/></svg>新聊天</button>
       <div class="search-box" id="search-box" hidden><input id="search" type="search" placeholder="搜索会话" aria-label="搜索会话"></div>
       <nav class="session-directory" aria-label="本地会话">
+        <div id="workspace-tools" aria-label="工作区插件"></div>
         <h2>项目</h2>
         <div class="project-label"><svg viewBox="0 0 24 24"><use href="#i-folder"/></svg>Androiddesktop</div>
         <div class="session-list" id="session-list"></div>
@@ -81,14 +96,12 @@
         <div class="transcript" id="transcript" role="log" aria-label="聊天记录" tabindex="0">
           <div class="message-column" id="message-column">
             <section class="welcome" id="welcome" hidden>
-              <span class="welcome-icon"><svg viewBox="0 0 24 24"><use href="#i-term"/></svg></span>
+              <span class="welcome-icon"><svg viewBox="0 0 24 24"><use href="#i-hegimi"/></svg></span>
               <h2>今天要做什么？</h2>
-              <div class="suggestions">
-                <button data-fill="安装 ASL Linux、OpenCode 和 ASW，并创建 PCL2 桌面应用">配置运行环境 <svg viewBox="0 0 24 24"><use href="#i-chevron"/></svg></button>
-                <button data-fill="列出已打开的窗口">查看桌面窗口 <svg viewBox="0 0 24 24"><use href="#i-chevron"/></svg></button>
-              </div>
+              <div class="suggestions" id="welcome-tools"></div>
             </section>
             <div class="messages" id="messages"></div>
+            <div id="turn-progress" class="message turn-progress" role="status" hidden></div>
           </div>
         </div>
 
@@ -101,8 +114,12 @@
               <button class="icon-button" id="image-attach" type="button" aria-label="添加图片" title="添加图片" hidden><svg viewBox="0 0 24 24"><use href="#i-image"/></svg></button>
               <button class="composer-control skill-control" data-open="skills" type="button"><span id="active-skill">技能</span><svg viewBox="0 0 24 24"><use href="#i-down"/></svg></button>
               <div class="composer-spacer"></div>
-              <button class="icon-button context-ring" type="button" id="context-ring" data-open="config" aria-label="上下文用量" title="上下文用量"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="context-ring-track" cx="12" cy="12" r="8.5"/><circle id="context-ring-use" class="context-ring-use" cx="12" cy="12" r="8.5" pathLength="100" hidden/></svg></button>
-              <button class="composer-control model-control" data-open="config" type="button"><span class="connection-dot"></span><span id="model-label">连接中</span><svg viewBox="0 0 24 24"><use href="#i-down"/></svg></button>
+              <button class="icon-button context-ring" type="button" id="context-ring" data-open="context" aria-label="上下文用量" title="上下文用量"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="context-ring-track" cx="12" cy="12" r="8.5"/><circle id="context-ring-use" class="context-ring-use" cx="12" cy="12" r="8.5" pathLength="100" hidden/></svg></button>
+              <button class="composer-control model-control" id="model-picker-trigger" type="button" aria-label="选择模型">
+                <span class="connection-dot"></span>
+                <span class="model-selection"><span id="model-label">连接中</span><small id="model-source" hidden></small></span>
+                <svg viewBox="0 0 24 24"><use href="#i-down"/></svg>
+              </button>
               <button class="icon-button send-button" id="send" type="submit" aria-label="发送" title="发送" disabled><svg viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button>
               <button class="icon-button send-button" id="stop" type="button" data-action="stop" aria-label="停止" title="停止" hidden><svg viewBox="0 0 24 24"><use href="#i-stop"/></svg></button>
             </div>

@@ -1,25 +1,25 @@
-/* Official model provider. The prompt, session and connection survive a form change. */
-.model-catalog .list {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+/* Display mode follows the Android host independently of viewport width. */
+.model-catalog .model-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(292px, (100% - 16px) / 2)), 1fr));
   column-gap: 16px;
 }
-.model-catalog .list-item { min-width: 0; }
-.model-catalog .row-title[aria-pressed="true"] { color: var(--accent); }
-.model-catalog .settings-row .muted { min-width: 0; overflow-wrap: anywhere; }
-.model-catalog .settings-row button { flex-shrink: 0; }
-@media (max-width: 470px) {
-  .model-catalog .list { grid-template-columns: minmax(0, 1fr); }
-}
-:root[data-display-mode="Android"] .model-catalog .list {
+.model-catalog .provider-heading,
+.model-catalog .settings-error { grid-column: 1 / -1; }
+.model-catalog .model-setting { min-width: 0; }
+.model-catalog .model-setting .settings-row-label { overflow-wrap: anywhere; }
+.model-catalog .small[aria-pressed="true"] { color: var(--accent); background: var(--active); }
+.model-catalog .catalog-confirm { display: flex; align-items: center; gap: 12px; padding-block: 10px; }
+.model-catalog .catalog-confirm[hidden] { display: none; }
+.model-catalog .catalog-confirm strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.model-catalog .catalog-confirm button { flex-shrink: 0; }
+:root[data-display-mode="Android"] .model-catalog .model-group {
   grid-template-columns: minmax(0, 1fr);
 }
-:root[data-display-mode="Android"] .model-catalog .list-item { padding-block: 4px; }
-:root[data-display-mode="Android"] .model-catalog .settings-search input,
-:root[data-display-mode="Android"] .model-catalog button { min-height: 48px; }
-:root[data-display-mode="Android"] .model-catalog .settings-row {
+:root[data-display-mode="Android"] .model-catalog .small { min-height: 48px; }
+.model-catalog .catalog-confirm {
   position: sticky;
   bottom: 0;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 8px 0 max(8px, env(safe-area-inset-bottom));
 }

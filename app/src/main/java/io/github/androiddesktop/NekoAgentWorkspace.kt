@@ -2,6 +2,7 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -85,7 +86,7 @@ class NekoAgentWorkspace(
         val result = JSONArray()
         var changed = false
         entries(sessionId).values.forEach { artifact ->
-            val item = JSONObject(artifact.toString())
+            val item = JSONObject(artifact.toString()).apply { remove("uri") }
             if (item.optInt("windowId", -1) >= 0) {
                 val window = if (item.optString("id").startsWith("window:$runId:")) current[item.optInt("windowId")] else null
                 if (window == null) item.put("status", "closed") else {
@@ -113,6 +114,41 @@ class NekoAgentWorkspace(
         return JSONObject().put("artifacts", result).put("notes", sessionNotes)
     }
 
+    /** Opaque references keep document URIs in the host and scoped to the choosing session. */
+    internal fun document(sessionId: String, uri: Uri, title: String, type: String, pages: Int): String {
+        val items = entries(sessionId)
+        val existing = items.values.firstOrNull { it.optString("uri") == uri.toString() }
+        val id = existing?.getString("id") ?: "file:" + UUID.randomUUID()
+        items[id] = JSONObject().put("id", id).put("kind", "file").put("title", title)
+            .put("uri", uri.toString()).put("format", type).put("pages", pages)
+            .put("subtitle", if (type == "pdf") "PDF · $pages 页" else if (type == "text") "文本" else "图片")
+        saveArtifacts()
+        return id
+    }
+
+    internal fun document(sessionId: String, id: String): Pair<Uri, String>? {
+        val file = entries(sessionId)[id]?.takeIf { it.optString("kind") == "file" } ?: return null
+        return Uri.parse(file.getString("uri")) to file.getString("title")
+    }
+
+    internal fun hasSnapshot(sessionId: String, id: String) = entries(sessionId)[id]?.optBoolean("snapshot") == true
+
+    internal fun page(sessionId: String, id: String, title: String, url: String) {
+        entries(sessionId)[id] = JSONObject().put("id", id).put("kind", "browser").put("snapshot", true)
+            .put("title", title.ifBlank { "网页" }).put("subtitle", url).put("windowId", -1)
+        saveArtifacts()
+    }
+
+    internal fun removeSession(sessionId: String) {
+        artifacts.remove(sessionId)
+        pending.remove(sessionId)
+        for (i in notes.length() - 1 downTo 0) {
+            if (notes.getJSONObject(i).optString("sessionId") == sessionId) notes.remove(i)
+        }
+        saveArtifacts()
+        saveNotes()
+    }
+
     fun preview(sessionId: String, artifactId: String, done: (String, String) -> Unit) {
         val artifact = entries(sessionId)[artifactId]
         val windowId = artifact?.optInt("windowId", -1) ?: -1
@@ -122,17 +158,20 @@ class NekoAgentWorkspace(
         }
         capture(windowId) { frame ->
             if (frame == null) { done("", "当前窗口没有可用画面，请打开窗口后重试"); return@capture }
-            Thread {
-                val scale = minOf(1f, 960f / maxOf(frame.width, frame.height))
-                val image = if (scale < 1f) Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt().coerceAtLeast(1), (frame.height * scale).toInt().coerceAtLeast(1), true) else frame
-                val bytes = ByteArrayOutputStream()
-                val success = image.compress(Bitmap.CompressFormat.JPEG, 70, bytes)
-                if (image !== frame) image.recycle()
-                frame.recycle()
-                val data = if (success) "data:image/jpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP) else ""
-                main.post { done(data, if (success) "" else "画面编码失败") }
-            }.start()
+            encode(frame, done)
         }
+    }
+
+    internal fun encode(frame: Bitmap, done: (String, String) -> Unit) {
+        Thread({
+            val data = try {
+                val bytes = ByteArrayOutputStream()
+                if (frame.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+                    "data:image/png;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                else ""
+            } finally { frame.recycle() }
+            main.post { done(data, if (data.isNotEmpty()) "" else "画面编码失败") }
+        }, "hegimi-preview").start()
     }
 
     fun open(sessionId: String, artifactId: String): Boolean {
@@ -153,6 +192,7 @@ class NekoAgentWorkspace(
             if (candidate.optString("id") == id && candidate.optString("sessionId") == sessionId && candidate.optString("artifactId") == artifactId) note = candidate
         }
         if (note == null) {
+            if (payload.optString("id").isNotBlank()) return false
             val artifact = entries(sessionId).getValue(artifactId)
             val current = windows().associateBy { it.id }
             val live = if (artifactId.startsWith("window:$runId:")) current[artifact.optInt("windowId", -1)] else null
@@ -163,6 +203,13 @@ class NekoAgentWorkspace(
             val metadata = artifactMetadata(artifact, current)
             note = JSONObject().put("id", id).put("sessionId", sessionId).put("artifactId", artifactId)
                 .put("createdAt", System.currentTimeMillis()).put("noteTitle", metadata.first).put("noteUrl", metadata.second)
+            val page = payload.optInt("page", 0)
+            if (page !in 0 until artifact.optInt("pages", 1)) return false
+            note.put("page", page)
+            if (artifact.optString("format") == "text") {
+                note.put("quote", payload.optString("quote").take(4000))
+                note.put("line", payload.optInt("line").coerceAtLeast(1))
+            }
             notes.put(note)
         }
         note.put("text", text).put("x", x).put("y", y)
@@ -187,10 +234,16 @@ class NekoAgentWorkspace(
                 val metadata = noteMetadata(sessionId, note, windows().associateBy { it.id })
                 val position = String.format(Locale.ROOT, "%.1f%%, %.1f%%", note.optDouble("x") * 100, note.optDouble("y") * 100)
                 return buildString {
-                    append("批注：").append(note.optString("text"))
-                    append("\n对象：").append(metadata.first)
-                    if (metadata.second.isNotBlank()) append("\n网址：").append(metadata.second)
-                    append("\n位置：").append(position)
+                    append("批注 · ").append(note.optString("text"))
+                    append("\n对象 · ").append(metadata.first)
+                    if (metadata.second.isNotBlank()) append("\n网页 · ").append(metadata.second)
+                    if (note.has("line")) append("\n第 ").append(note.getInt("line")).append(" 行")
+                    else {
+                        if (entries(sessionId)[note.optString("artifactId")]?.optString("format") == "pdf")
+                            append("\n第 ").append(note.optInt("page") + 1).append(" 页")
+                        append("\n位置 · ").append(position)
+                    }
+                    if (note.optString("quote").isNotBlank()) append("\n摘录\n").append(note.getString("quote"))
                 }
             }
         }

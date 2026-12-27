@@ -314,6 +314,7 @@ androidComponents {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(files("libs/ainavol-embedded-agent-v1-api24.aar"))
+    implementation(files("libs/ainavol-model-picker-v1-api24.aar"))
     implementation("com.github.junrar:junrar:8.1.2")
     val media3Version = "1.11.0"
     implementation("androidx.media3:media3-exoplayer:$media3Version")

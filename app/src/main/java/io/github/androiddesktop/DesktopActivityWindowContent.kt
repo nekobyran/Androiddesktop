@@ -20,7 +20,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import io.github.androiddesktop.browser.AndroidDesktopBrowserPanel
 import io.github.androiddesktop.browser.BrowserTabTransfer
 import io.github.androiddesktop.files.TabbedFileManagerPanel
 import io.github.androiddesktop.files.FileTabTransfer
@@ -285,38 +284,14 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
                 } else if (isBrowserApp(window.app)) {
-            val panel = AndroidDesktopBrowserPanel(
-                context = this,
-                dialogHost = this,
-                windowId = window.id,
-                onSendToAgent = { source -> withWebAgent { it.showWebAppDraft(source) } },
-                onManagePlugins = { withWebAgent { it.showPluginManager() } },
-                onPluginSearch = ::searchWebForPlugin,
-                onSourceInvalidated = { id, instance ->
+            val panel = createDesktopBrowser(
+                window.id, pendingBrowserTabs.remove(window.id),
+                share = { source -> withWebAgent { it.showWebAppDraft(source) } },
+                manage = { withWebAgent { it.showPluginManager() } },
+                invalidate = { id, instance ->
                     agentPanels.values.toList().forEach { it.invalidateWebAppSource(id, instance) }
                 },
-                onOpenDownloadedFile = { file -> fileApplicationRouter.open(file.uri, file.fileName, file.mimeType) },
-                initialTab = pendingBrowserTabs.remove(window.id),
-                onDetachTab = { snapshot ->
-                    addWindow(
-                        requestedApp = browserApp(),
-                        mode = DisplayMode.PlaceholderSurface,
-                        note = "浏览器标签拖出窗口",
-                        allowDuplicate = true,
-                        browserInitialTab = snapshot,
-                        launchOriginRect = launchOriginInRoot(snapshot.launchOriginRect),
-                    )
-                },
-                onOpenNewWindow = {
-                    addWindow(
-                        requestedApp = browserApp(),
-                        mode = DisplayMode.PlaceholderSurface,
-                        note = "浏览器新窗口",
-                        allowDuplicate = true,
-                    )
-                },
-                onCloseWindow = { removeColumn(window.id) },
-                onStatus = { message -> updateConsole(message) },
+                close = { removeColumn(window.id) },
             )
             browserPanels[window.id] = panel
             surface.addView(
@@ -460,11 +435,18 @@ private fun MainActivity.DesktopHost.buildColumnView(window: DesktopWindow, init
                 context = this,
                 bus = shellCommandBus,
                 configStore = NekoAgentConfigStore(this),
+                browserFactory = HegimiBrowserFactory { close, share, manage, invalidate ->
+                    createDesktopBrowser(window.id, null, share, manage, invalidate, close)
+                },
                 workspace = agentWorkspace,
                 onStatus = { message -> updateConsole(message) },
                 onPickImage = { deliver ->
                     officeFilePicker.open("选择图片", BuiltinMediaKind.Image.extensions,
                         cancelled = { deliver(null, null) }) { image -> deliver(image.uri, image.title) }
+                },
+                onPickFile = { deliver ->
+                    officeFilePicker.open("选择预览文件", HegimiFilePreviewPlugin.extensions,
+                        cancelled = { deliver(null, null) }) { file -> deliver(file.uri, file.title) }
                 },
                 onPickPlugin = { deliver ->
                     runCatching {

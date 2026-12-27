@@ -4,8 +4,8 @@
  * Argument expansion follows OpenCode command placeholders:
  * https://opencode.ai/docs/commands/
  *
- * Every method receives the page host as its first argument. Commands only
- * rewrite text. They never execute shell commands or tools.
+ * Template commands rewrite prompts. Navigation commands only open existing
+ * host views and never run tools, issue model requests or commit a plan.
  */
 
 export const OFFICIAL_COMMANDS_ID = "official-commands";
@@ -456,10 +456,74 @@ export function open(host) {
   showManager(host);
 }
 
+const destinations = [
+  ["models", "选择模型", "detail", "模型选择器 切换 select model"],
+  ["connect", "连接供应商", "plugin", "账号 登录 服务商 provider API ChatGPT"],
+  ["goal", "目标与计划", "plan", "计划 进度 goal plan"],
+  ["browser", "浏览器", "browser", "网页 web"],
+  ["files", "文件预览", "document", "代码 图片 PDF file"],
+  ["notes", "批注", "notes", "标记 annotation"],
+  ["agents", "子代理", "side", "委派 subagent"],
+  ["skills", "技能库", "book", "skill"],
+  ["plugins", "插件管理", "plugin", "管理 扩展 plugin"],
+];
+
+export function commandMenu(host) {
+  const { make, button, inputField, icon } = host;
+  const wrap = make("div", "command-destinations");
+  const search = inputField("", "search");
+  search.setAttribute("aria-label", "搜索快捷操作");
+  search.placeholder = "搜索操作或输入 / 命令";
+  const list = make("div", "command-list");
+  const custom = new Set(readCommands(host).map(c => c.name));
+  const rows = [];
+  for (const [name, label, glyph, terms] of destinations) {
+    if (!host.hasDestination(name)) continue;
+    const row = button("", () => {
+      host.navigate(name);
+    }, "command-nav");
+    row.append(icon(glyph), make("span", "", label));
+    if (!custom.has(name)) row.append(make("kbd", "", "/" + name));
+    rows.push({ row, text: [name, label, terms].join(" ").toLowerCase() });
+    list.append(row);
+  }
+  const empty = make("p", "muted", "没有匹配的操作");
+  empty.hidden = true;
+  search.addEventListener("input", () => {
+    const q = search.value.trim().replace(/^\//, "").toLowerCase();
+    rows.forEach(x => { x.row.hidden = !x.text.includes(q); });
+    empty.hidden = rows.some(x => !x.row.hidden);
+  });
+  wrap.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    const options = rows.map(x => x.row).filter(x => !x.hidden);
+    if (!options.length) return;
+    if (e.target === search && e.key === "Enter") { e.preventDefault(); options[0].click(); return; }
+    if (!["ArrowDown", "ArrowUp"].includes(e.key)) return;
+    e.preventDefault();
+    const choices = [search, ...options];
+    const next = (choices.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+    choices[next].focus();
+  });
+  wrap.append(search, list, empty);
+  return wrap;
+}
+
 export function transform(host, text) {
   const invocation = parseInvocation(text);
   if (!invocation) return text;
   const command = allCommands(host).find((item) => item.name === invocation.name);
+  const name = invocation.name;
+  if (!command && destinations.some(entry => entry[0] === name) &&
+      (!invocation.rawArguments || name === "goal")) {
+    if (!host.hasDestination(name)) {
+      host.notice("此快捷操作对应的插件已停用。", true);
+      return null;
+    }
+    host.fill("");
+    host.navigate(name, invocation.rawArguments);
+    return null;
+  }
   if (!command) return text;
   try {
     const prompt = renderCommand(command, invocation.rawArguments);

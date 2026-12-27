@@ -138,6 +138,9 @@ svg { width: 18px; height: 18px; flex: none; fill: currentColor; }
 .messages { display: flex; flex-direction: column; }
 .message { min-width: 0; margin: 0; color: var(--text); font-size: 14px; line-height: 1.62; overflow-wrap: anywhere; white-space: pre-wrap; }
 .message + .message { margin-top: 25px; }
+.turn-progress { margin-top: 14px; }
+.turn-waiting { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--muted); }
+.turn-waiting::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: spin 950ms linear infinite; }
 .message-user {
   align-self: flex-end;
   max-width: min(79%, 530px);
@@ -190,12 +193,13 @@ details.message[open] summary .expand { transform: rotate(90deg); }
 .viewed-image-open { display: block; width: 100%; height: 100%; padding: 0; border-radius: inherit; }
 .viewed-image-open:focus-visible { outline-offset: -3px; }
 .welcome { min-height: min(370px, 52vh); display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 15px; }
-.welcome-icon { display: grid; place-items: center; width: 41px; height: 41px; border: 1px solid var(--border); border-radius: 12px; color: var(--muted); }
+.welcome-icon { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 20px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.welcome-icon svg { width: 35px; height: 35px; }
 .welcome h2 { font-size: clamp(22px, 3vw, 30px); font-weight: 620; letter-spacing: -.025em; margin: 0; }
-.suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; }
-.suggestions button { display: flex; align-items: center; gap: 5px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); }
+.suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 5px; max-width: 100%; }
+.suggestions button { display: flex; align-items: center; gap: 7px; padding: 9px 14px; border: 1px solid var(--border); border-radius: 22px; color: var(--muted); }
 .suggestions button:hover { background: var(--hover); color: var(--text); }
-.suggestions svg { width: 13px; height: 13px; }
+.suggestions svg { width: 16px; height: 16px; }
 
 .composer-area { z-index: 1; flex: none; width: 100%; max-width: var(--column-width); margin: 0 auto; padding: 0 18px 13px; }
 .composer { padding: 8px 9px 6px; border-radius: 20px; border: 1px solid var(--border); background: var(--composer); }
@@ -209,7 +213,11 @@ details.message[open] summary .expand { transform: rotate(90deg); }
 .composer-control svg { width: 13px; height: 13px; }
 .skill-control { color: var(--text); white-space: nowrap; }
 .skill-control span { overflow: hidden; max-width: 145px; text-overflow: ellipsis; }
-.model-control span:nth-child(2) { overflow: hidden; max-width: 145px; text-overflow: ellipsis; white-space: nowrap; }
+.model-control .model-selection { display: grid; text-align: start; line-height: 1.25; max-width: 160px; min-width: 0; }
+.model-selection > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-selection small { font-size: 11px; color: var(--muted); }
+.model-selection #model-label { color: var(--text); }
+.model-control:has(#model-source:not([hidden])) { padding-block: 4px; }
 .connection-dot { width: 9px; height: 9px; border: 1.6px solid currentColor; border-radius: 50%; flex: none; }
 .connection-dot.online { color: #99d4ab; }
 .send-button { width: 32px; height: 32px; border-radius: 50%; color: var(--accent-text); background: var(--accent); }
@@ -270,12 +278,27 @@ dialog.viewed-image-dialog { width: min(1100px, calc(100% - 24px)); }
 .dialog-content { padding: 3px 18px 18px; }
 .dialog-content p { line-height: 1.55; overflow-wrap: anywhere; }
 .list { display: grid; gap: 2px; }
+.plugin-results { height: min(55vh, 510px); overflow: auto; margin: 12px -5px 0 0; padding-right: 5px; overscroll-behavior: contain; }
+.plugin-results h4 { position: sticky; top: 0; margin: 0; padding: 10px 0; font-size: 13px; font-weight: 600; color: var(--muted); background: var(--panel); }
+.plugin-results .small { flex: none; min-height: 36px; padding-inline: 11px; }
+.plugin-results .plugin-jump { color: var(--accent); border-color: transparent; }
+.plugin-results .row-title small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+@media (max-width: 480px) {
+  .plugin-results .small { padding-inline: 8px; }
+  .plugin-results .list-item { gap: 5px; }
+}
 .list-item { display: flex; gap: 8px; padding: 9px 1px; align-items: center; border-bottom: 1px solid var(--border); }
 .list-item:last-child { border-bottom: 0; }
 .list-item .row-title { min-width: 0; flex: 1; text-align: left; padding: 3px 0; overflow-wrap: anywhere; }
 .list-item .row-title:hover { color: var(--text); text-decoration: underline; }
 .row-title strong { display: block; font-weight: 620; }
 .row-title small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; }
+.command-destinations input:not([type="checkbox"]) { padding-inline: 14px; min-height: 42px; border-radius: 21px; }
+.command-list { display: grid; margin-top: 7px; max-height: 43vh; overflow: auto; }
+.command-nav { display: flex; align-items: center; text-align: start; gap: 11px; border-radius: 12px; padding: 10px 12px; min-height: 42px; }
+.command-nav svg, .command-nav kbd { color: var(--muted); }
+.command-nav kbd { margin-inline-start: auto; font: 12px ui-monospace, monospace; }
+.command-nav:hover, .command-nav:focus-visible { background: var(--active); outline-offset: -2px; }
 .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
 .small { min-height: 32px; padding: 5px 14px; border: 1px solid var(--border); border-radius: 999px; }
 .primary { background: var(--accent); color: var(--accent-text); border-color: transparent; }
@@ -320,7 +343,7 @@ input:not([type="checkbox"]), .field textarea, .field select { width: 100%; min-
   .composer { padding: 6px; border-radius: 15px; }
   .composer textarea { min-height: 36px; }
   .composer-control { gap: 3px; padding: 6px 3px; }
-  .model-control span:nth-child(2), .skill-control span { max-width: 82px; }
+  .model-control .model-selection, .skill-control span { max-width: 82px; }
   .message-user { max-width: 91%; padding: 7px 11px; margin: 7px 0 20px; }
   .message + .message { margin-top: 17px; }
   .message-tool + .message-tool { margin-top: 5px; }

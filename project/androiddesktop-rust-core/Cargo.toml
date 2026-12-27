@@ -17,6 +17,7 @@ serde_json = "1.0"
 bzip2 = "0.6.1"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "xz"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["serde"] }
 roxmltree = "0.21.1"
 sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd"] }
 tempfile = "3.13"

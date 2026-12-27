@@ -1,6 +1,7 @@
 /* Screenshot markers use normalized positions, as in Easy Annotation:
  * https://github.com/emagarotto/easy-annotation */
 import { revealPage } from "./agent-motion.js";
+import { installWorkbench } from "./official-workbench.js";
 
 (() => {
   "use strict";
@@ -16,11 +17,11 @@ import { revealPage } from "./agent-motion.js";
     node.addEventListener("click", fn);
     return node;
   };
-  const labels = { browser: "网页", window: "应用", command: "任务" };
+  const labels = { browser: "网页", window: "应用", command: "任务", file: "文件" };
   const status = { running: "运行中", completed: "已完成", failed: "失败", closed: "已关闭" };
   const pageUrl = (item) => item.kind === "browser" && /^https?:\/\//i.test(item.subtitle) ? item.subtitle : "";
 
-  function create({ send, switchConversation, fill, spawn, imageViewsNode, sidebarToggle, isSidebarOpen = () => false, onOpenChange = () => {} }) {
+  function create({ send, icon, notice, connect, switchConversation, fill, spawn, imageViewsNode, sidebarToggle, isSidebarOpen = () => false, onOpenChange = () => {} }) {
     const workspace = document.querySelector(".workspace");
     const header = workspace.querySelector(".workspace-header");
     const toggle = button("工作区", () => setOpen(!opened), "aw-toggle");
@@ -40,6 +41,19 @@ import { revealPage } from "./agent-motion.js";
     let renderKey = "";
     const previews = new Map();
     const requested = new Set();
+    let origin = "objects";
+    let focusLine = 0;
+    const plugins = installWorkbench({ el, icon, button, send, connect, getState: () => state,
+      choose, fill, open, notice, context });
+
+    function open(key = "objects") {
+      if (!plugins.enabled(key)) return;
+      section = key;
+      selected = "";
+      editing = null;
+      adding = false;
+      setOpen(true);
+    }
 
     function setOpen(value) {
       opened = value;
@@ -48,31 +62,39 @@ import { revealPage } from "./agent-motion.js";
       toggle.setAttribute("aria-expanded", String(value));
       onOpenChange(value);
       if (value) render();
+      else { plugins.mounted(null); plugins.update(""); }
     }
     function artifacts() { return state?.workspace?.artifacts || []; }
     function notes() { return state?.workspace?.notes || []; }
     function current() { return artifacts().find((item) => String(item.id) === selected); }
-    function refresh(item) {
+    function refresh(item, page = 0) {
       if (!item) return;
       const id = String(item.id);
       requested.add(id);
-      previews.set(id, { loading: true, pageUrl: pageUrl(item) });
-      send("workspace-refresh", { artifactId: id });
+      previews.set(id, { loading: true, pageUrl: pageUrl(item), page });
+      if (item.kind === "file" || item.snapshot) plugins.read(item, page);
+      else send("workspace-refresh", { artifactId: id });
       render();
     }
-    function choose(item) {
+    function choose(item, from = "objects", note) {
+      origin = from;
       selected = String(item.id);
       editing = null;
       adding = false;
       section = "objects";
-      if (item.kind !== "command" && previews.get(selected)?.pageUrl !== pageUrl(item)) refresh(item);
+      focusLine = note?.line || 0;
+      const preview = previews.get(selected);
+      const page = note?.page ?? preview?.page ?? 0;
+      if (item.kind !== "command" && (preview?.loading || preview?.pageUrl !== pageUrl(item) || (preview.page || 0) !== page)) refresh(item, page);
       else render();
+      if (note && preview && !preview.loading) panel.querySelector("[data-note-id='" + note.id + "']")?.scrollIntoView({ block: "nearest" });
     }
     function context(item, note) {
-      const where = `${Math.round(Number(note.x) * 100)}%, ${Math.round(Number(note.y) * 100)}%`;
-      const title = note.noteTitle || item.title;
-      const location = note.noteUrl ?? item.subtitle;
-      return `关于${labels[item.kind] || "工作区对象"}「${title}」${location ? `（${location}）` : ""}的位置 ${where}：\n${note.text}`;
+      const where = note.line ? "第 " + note.line + " 行" : [
+        item.format === "pdf" ? "第 " + (note.page + 1) + " 页" : "",
+        Math.round(Number(note.x) * 100) + "%, " + Math.round(Number(note.y) * 100) + "%",
+      ].filter(Boolean).join(" · ");
+      return [note.noteTitle || item.title, note.noteUrl, where, note.quote, note.text].filter(Boolean).join("\n");
     }
     function render() {
       if (!opened) return;
@@ -84,18 +106,27 @@ import { revealPage } from "./agent-motion.js";
         top.append(chat);
       }
       const tabs = el("div", "aw-tabs");
-      const objectTab = button("工作区", () => { section = "objects"; render(); }, "aw-tab");
-      const sessionTab = button("子代理", () => { section = "agents"; render(); }, "aw-tab");
-      objectTab.setAttribute("aria-selected", String(section === "objects"));
-      sessionTab.setAttribute("aria-selected", String(section === "agents"));
+      const active = selected ? origin : section;
+      const entries = [{ key: "objects", short: "活动", title: "会话活动", icon: "detail" },
+        ...plugins.modules.filter(x => plugins.enabled(x.key)),
+        { key: "agents", short: "子代理", title: "子代理", icon: "plugin" }];
       tabs.setAttribute("role", "tablist");
-      objectTab.setAttribute("role", "tab"); sessionTab.setAttribute("role", "tab");
-      tabs.append(objectTab, sessionTab);
+      for (const entry of entries) {
+        const tab = button("", () => open(entry.key), "aw-tab");
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-selected", String(active === entry.key));
+        tab.setAttribute("aria-label", entry.title);
+        tab.title = entry.title;
+        tab.append(icon(entry.icon), el("span", "", entry.short));
+        tabs.append(tab);
+      }
+      plugins.update(active);
       top.append(tabs, button("返回对话", () => setOpen(false), "aw-close"));
       const content = el("div", "aw-body");
       if (section === "agents") renderAgents(content);
-      else renderObjects(content);
-      content.dataset.view = section === "agents" ? `agent:${selectedAgent}` : `object:${selected}`;
+      else if (section === "objects") renderObjects(content);
+      else plugins.render(section, content, state);
+      content.dataset.view = section + ":" + (section === "agents" ? selectedAgent : selected);
       const previous = panel.querySelector(".aw-body");
       const sameView = previous?.dataset.view === content.dataset.view;
       if (sameView && section === "agents" && selectedAgent) {
@@ -121,7 +152,10 @@ import { revealPage } from "./agent-motion.js";
       }
       const previousScroll = sameView ? previous.scrollTop : 0;
       panel.replaceChildren(top, content);
+      plugins.mounted(content);
       content.scrollTop = previousScroll;
+      const activeTab = tabs.querySelector('[aria-selected="true"]');
+      if (activeTab) tabs.scrollLeft = activeTab.offsetLeft - tabs.offsetLeft - (tabs.clientWidth - activeTab.offsetWidth) / 2;
       if (previous && !sameView) revealPage(content);
     }
     function renderAgents(container) {
@@ -179,7 +213,7 @@ import { revealPage } from "./agent-motion.js";
       const list = el("div", "aw-list");
       sessions.forEach((item) => {
         const row = button("", () => { selectedAgent = String(item.id); render(); }, "aw-item");
-        row.append(el("span", "aw-item-icon", "◉"));
+        row.append(icon("plugin"));
         const text = el("span", "aw-item-copy");
         text.append(el("strong", "", item.title || "子代理"), el("small", "", item.busy ? "运行中" : "空闲"));
         row.append(text, el("span", "aw-chevron", "›")); list.append(row);
@@ -202,7 +236,7 @@ import { revealPage } from "./agent-motion.js";
         const list = el("div", "aw-list");
         items.forEach((entry) => {
           const row = button("", () => choose(entry), "aw-item");
-          row.append(el("span", "aw-item-icon", entry.kind === "browser" ? "◎" : entry.kind === "window" ? "▣" : "›_"));
+          row.append(icon(({ browser: "browser", window: "side", command: "term", file: "document" })[entry.kind]));
           const text = el("span", "aw-item-copy");
           text.append(el("strong", "", entry.title || labels[entry.kind] || "对象"), el("small", "", [labels[entry.kind], entry.subtitle || status[entry.status]].filter(Boolean).join(" · ")));
           row.append(text, el("span", "aw-chevron", "›")); list.append(row);
@@ -210,11 +244,20 @@ import { revealPage } from "./agent-motion.js";
         container.append(list); return;
       }
       const bar = el("div", "aw-object-bar");
-      bar.append(button("‹", () => { selected = ""; editing = null; adding = false; render(); }, "aw-back"));
+      const back = button("", () => open(plugins.enabled(origin) ? origin : "objects"), "icon-button");
+      back.setAttribute("aria-label", "返回列表");
+      back.append(icon("back"));
+      bar.append(back);
       const title = el("div", "aw-object-title");
       title.append(el("strong", "", item.title || labels[item.kind]), el("small", "", item.subtitle || status[item.status] || labels[item.kind]));
       bar.append(title);
-      if (item.kind !== "command") bar.append(button("刷新", () => refresh(item)), button("打开", () => send("workspace-open", { artifactId: selected })));
+      if (item.snapshot) {
+        if (pageUrl(item)) bar.append(button("打开网页", () => plugins.visit(pageUrl(item))));
+      } else if (item.kind === "file") {
+        bar.append(button("刷新", () => refresh(item, previews.get(selected)?.page || 0)));
+      } else if (item.kind !== "command") {
+        bar.append(button("刷新", () => refresh(item)), button("打开", () => send("workspace-open", { artifactId: selected })));
+      }
       container.append(bar);
       if (item.kind === "command") {
         const output = el("pre", "aw-output", item.output || status[item.status] || "暂无输出");
@@ -222,11 +265,29 @@ import { revealPage } from "./agent-motion.js";
         return;
       }
       renderPreview(container, item);
-      renderNotes(container, item);
+      if (plugins.enabled("notes")) renderNotes(container, item);
     }
     function renderPreview(container, item) {
       const preview = previews.get(selected);
       const info = preview?.pageUrl === pageUrl(item) ? preview : undefined;
+      if (info?.kind === "text") {
+        plugins.renderText(container, item, info, values => {
+          editing = { artifactId: selected, text: "", ...values };
+          render();
+          panel.querySelector(".aw-note-editor textarea")?.focus();
+        }, focusLine);
+        focusLine = 0;
+        return;
+      }
+      if (info?.pages > 1) {
+        const pages = el("div", "aw-page-actions");
+        const prev = button("上一页", () => { adding = false; editing = null; refresh(item, info.page - 1); });
+        const next = button("下一页", () => { adding = false; editing = null; refresh(item, info.page + 1); });
+        prev.disabled = info.page === 0;
+        next.disabled = info.page + 1 >= info.pages;
+        pages.append(prev, el("span", "", (info.page + 1) + " / " + info.pages), next);
+        container.append(pages);
+      }
       const viewport = el("div", "aw-preview-scroll");
       if (info?.image) {
         const surface = el("div", "aw-preview");
@@ -235,6 +296,7 @@ import { revealPage } from "./agent-motion.js";
         image.draggable = false;
         surface.append(image);
         notes().filter((note) => String(note.artifactId) === selected).forEach((note, index) => {
+          if (!plugins.enabled("notes") || (note.page || 0) !== (info.page || 0)) return;
           if (item.kind === "browser" && note.noteUrl !== undefined && note.noteUrl !== info.pageUrl) return;
           const marker = button(String(index + 1), (event) => { event.stopPropagation(); editing = { ...note }; adding = false; render(); }, "aw-marker");
           marker.style.left = `${Number(note.x) * 100}%`; marker.style.top = `${Number(note.y) * 100}%`;
@@ -242,20 +304,20 @@ import { revealPage } from "./agent-motion.js";
         });
         if (adding) surface.classList.add("aw-placing");
         surface.addEventListener("click", (event) => {
-          if (!adding) return;
+          if (!adding || !plugins.enabled("notes")) return;
           const rect = surface.getBoundingClientRect();
-          editing = { artifactId: selected, text: "", x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
+          editing = { artifactId: selected, text: "", page: info.page || 0, x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
           adding = false; render(); panel.querySelector(".aw-note-editor textarea")?.focus();
         });
         viewport.append(surface);
       } else {
         const empty = el("div", "aw-preview-empty");
-        empty.append(el("span", "aw-preview-symbol", "▣"), el("p", "", info?.loading ? "正在获取预览…" : info?.error || "预览尚未加载"));
+        empty.append(icon(item.kind === "file" ? "document" : "image"), el("p", "", info?.loading ? "正在获取预览…" : info?.error || "预览尚未加载"));
         if (!info?.loading) empty.append(button("获取预览", () => refresh(item)));
         viewport.append(empty);
       }
       container.append(viewport);
-      if (info?.image) {
+      if (info?.image && plugins.enabled("notes")) {
         const tools = el("div", "aw-preview-tools");
         if (adding) tools.append(el("span", "", "点击预览中的位置添加批注"));
         tools.append(button(adding ? "取消" : "添加批注", () => { adding = !adding; editing = null; render(); }, "aw-button aw-accent"));
@@ -275,25 +337,66 @@ import { revealPage } from "./agent-motion.js";
         const actions = el("div", "aw-note-actions");
         actions.append(button("取消", () => { editing = null; render(); }), button("保存", () => {
           if (!input.value.trim()) { input.focus(); return; }
-          send("workspace-note-save", { ...editing, text: input.value.trim() }); editing = null; render();
+          send("workspace-note-save", { ...editing, text: input.value.trim(), sessionId: state.sessionId }); editing = null; render();
         }, "aw-button aw-accent"));
         editor.addEventListener("submit", (event) => event.preventDefault()); editor.append(input, actions); area.append(editor);
       }
       if (!list.length && !editing) area.append(el("p", "aw-empty", "还没有批注。"));
       list.forEach((note, index) => {
         const card = el("div", "aw-note");
+        card.dataset.noteId = note.id;
         const text = el("div");
+        if (note.line) text.append(el("small", "aw-note-page", "第 " + note.line + " 行"));
+        if (item.format === "pdf") text.append(button("第 " + (note.page + 1) + " 页", () => choose(item, origin, note)));
+        if (note.quote) text.append(el("blockquote", "", note.quote));
         text.append(el("p", "", note.text));
         if (note.noteUrl && note.noteUrl !== pageUrl(item)) text.append(el("small", "aw-note-page", note.noteUrl));
         const body = el("div", "aw-note-text");
         body.append(el("span", "aw-note-number", String(index + 1)), text);
         const actions = el("div", "aw-note-actions");
-        actions.append(button("编辑", () => { editing = { ...note }; render(); }), button("删除", () => send("workspace-note-delete", { id: note.id })), button("放入输入框", () => fill(context(item, note))), button("发送给 Agent", () => send("workspace-note-send", { id: note.id }), "aw-button aw-accent"));
+        actions.append(
+          button("编辑", () => { editing = { ...note }; render(); }),
+          button("删除", () => send("workspace-note-delete", { sessionId: state.sessionId, id: note.id })),
+          button("放入输入框", () => fill(context(item, note))),
+          button("发送给 Agent", () => send("workspace-note-send", {
+            sessionId: state.sessionId, id: note.id, provider: state.config.providerId, model: state.config.model,
+          }), "aw-button aw-accent"),
+        );
         card.append(body, actions); area.append(card);
       });
       container.append(area);
     }
     return {
+      moduleFor: id => plugins.modules.find(entry => entry.id === id),
+      enabled: plugins.enabled, visit: plugins.visit, plan: plugins.plan, goal: plugins.goal,
+      event(event) {
+        if (String(event.sessionId) !== String(state?.sessionId)) return;
+        if (event.event === "goal-saved") {
+          plugins.saved(state.sessionId);
+          notice("计划已保存", false);
+        } else if (event.event === "workspace-browser-closed") {
+          setOpen(false);
+        } else if (event.event === "workspace-share") {
+          fill(event.text);
+        } else if (event.event === "workspace-file") {
+          const id = event.artifactId || selected;
+          if (!id || (!event.show && !requested.has(id))) return;
+          requested.delete(id);
+          const item = artifacts().find(x => String(x.id) === id);
+          if (!item) return;
+          // Hold only the current document or snapshot in JS. The host owns the originals.
+          for (const [key, value] of previews) if (value.kind) previews.delete(key);
+          previews.set(id, { ...event, pageUrl: pageUrl(item) });
+          if (event.show) {
+            selected = id;
+            section = "objects";
+            origin = item.snapshot ? "browser" : "files";
+            adding = !!event.annotate && plugins.enabled("notes");
+            editing = null;
+          }
+          render();
+        }
+      },
       update(next) {
         if (state && String(state.sessionId) !== String(next.sessionId)) {
           selected = ""; selectedAgent = ""; editing = null; adding = false;
@@ -301,8 +404,18 @@ import { revealPage } from "./agent-motion.js";
         }
         const sessionPreviews = next.sessions?.map(({ id, title, parentSessionId, subagent, busy, messages }) =>
           [id, title, parentSessionId, subagent, busy, String(id) === selectedAgent ? messages : null]);
-        const key = JSON.stringify([next.sessionId, next.workspace, sessionPreviews]);
         state = next;
+        if (!plugins.enabled(section) || (selected && !current())) {
+          section = "objects";
+          selected = "";
+        }
+        if (!plugins.enabled("notes")) { editing = null; adding = false; }
+        if (!plugins.enabled("files") || !plugins.enabled("browser")) {
+          for (const key of previews.keys()) if (!artifacts().some(x => x.id === key)) previews.delete(key);
+        }
+        plugins.update(opened ? (selected ? origin : section) : "");
+        const enabled = plugins.modules.map(m => plugins.enabled(m.key));
+        const key = JSON.stringify([next.sessionId, next.workspace, sessionPreviews, next.goals, enabled]);
         if (key !== renderKey) { renderKey = key; render(); }
       },
       preview(event) {
@@ -311,7 +424,7 @@ import { revealPage } from "./agent-motion.js";
         previews.set(id, { pageUrl: previews.get(id)?.pageUrl, image: event.image || "", error: event.error || "" });
         render();
       },
-      open() { setOpen(true); }, close() { setOpen(false); }, toggle() { setOpen(!opened); },
+      open, close() { setOpen(false); }, toggle() { setOpen(!opened); },
     };
   }
   window.NekoWorkspace = { create };

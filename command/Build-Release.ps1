@@ -6,6 +6,7 @@ param(
     [string]$LogDirectory,
     [string]$JdkHome = 'H:\vibecoding\sdk\jdk-temurin21',
     [string]$GradleExecutable = 'gradlew.bat',
+    [switch]$SignExisting,
     [switch]$WithAndroidTest,
     [switch]$VerifyLint
 )
@@ -44,6 +45,10 @@ cmd.exe /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
 $versionedOutput = -not [string]::IsNullOrWhiteSpace($OutputDirectory)
 $releaseDir = if ($versionedOutput) { [IO.Path]::GetFullPath($OutputDirectory, $root) }
     else { 'D:\vibecoding\release\Androiddesktop\release' }
+# Java's APK signer cannot canonicalize CodexMax's Windows extended drive prefix.
+if ($releaseDir.StartsWith('\\?\') -and $releaseDir.Substring(4) -match '^[A-Za-z]:\\') {
+    $releaseDir = $releaseDir.Substring(4)
+}
 $artifactDir = if (!$versionedOutput) { Join-Path $root 'artifacts' }
 $logDir = if ($LogDirectory) { [IO.Path]::GetFullPath($LogDirectory, $root) }
     else { Join-Path $root 'resource\analysis' }
@@ -156,11 +161,13 @@ try {
     }
     if (-not $releaseLockAcquired) { throw 'Timed out waiting for another Androiddesktop release build to finish.' }
 
-    $gradleJvmArgs = "-Dorg.gradle.jvmargs=-Xmx$($MaxHeapMiB)m -XX:ActiveProcessorCount=$BuildProcessors -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp"
-    $gradleArgs = @('--offline', '-p', $root, "--max-workers=$BuildProcessors", '--no-daemon', "-Dorg.gradle.java.home=$env:JAVA_HOME", $gradleJvmArgs, '-Pkotlin.compiler.execution.strategy=in-process', ':app:assembleRelease', '--stacktrace')
-    if ($VerifyLint) { $gradleArgs += ':app:lintRelease' }
-    if ($WithAndroidTest) { $gradleArgs += ':app:assembleReleaseAndroidTest' }
-    Invoke-ExternalProcess -FilePath $gradle -Arguments $gradleArgs -Label 'Gradle release build' -LogPrefix (Join-Path $logDir 'gradle-release') | Out-Null
+    if (!$SignExisting) {
+        $gradleJvmArgs = "-Dorg.gradle.jvmargs=-Xmx$($MaxHeapMiB)m -XX:ActiveProcessorCount=$BuildProcessors -Dfile.encoding=UTF-8 -Djava.io.tmpdir=D:/vibecoding/tmp/gradle-tmp"
+        $gradleArgs = @('--offline', '-p', $root, "--max-workers=$BuildProcessors", '--no-daemon', "-Dorg.gradle.java.home=$env:JAVA_HOME", $gradleJvmArgs, '-Pkotlin.compiler.execution.strategy=in-process', ':app:assembleRelease', '--stacktrace')
+        if ($VerifyLint) { $gradleArgs += ':app:lintRelease' }
+        if ($WithAndroidTest) { $gradleArgs += ':app:assembleReleaseAndroidTest' }
+        Invoke-ExternalProcess -FilePath $gradle -Arguments $gradleArgs -Label 'Gradle release build' -LogPrefix (Join-Path $logDir 'gradle-release') | Out-Null
+    }
 
 # ABI splits: AGP emits one unsigned APK per ABI (app-<abi>-release-unsigned.apk).
 $unsignedDir = Join-Path $root 'app\build\outputs\apk\release'

@@ -31,34 +31,38 @@ class ModelCatalogTest {
             function row($settings
             function applyDisplayProfile($display
             $plugin
-            const state = { config:{model:'iris', providerEnabled:true, chatgptEnabled:false},
-              models:{items:[{id:'iris',name:'Iris',imageInput:false},{id:'iris-vision',name:'Iris Vision',imageInput:true,contextTokens:65536}]} };
+            const iris = {id:'iris', name:'Iris', enabled:true, imageInput:false};
+            const vision = {id:'iris-vision', name:'Iris Vision', enabled:true, imageInput:true, contextTokens:65536};
+            const first = {id:'local-one', name:'First', enabled:true, connected:true, items:[iris, vision]};
+            const second = {id:'local-two', name:'Second', enabled:true, connected:true, items:[vision]};
+            const state = { config:{model:'iris', providerId:first.id}, models:{providers:[first, second]} };
             const calls = [];
-            const page = createModelProviderPage({make, button, icon, field, inputField, row, group, select,
-              getState:()=>state, send:(type,data)=>calls.push([type,data]), notice:()=>{}, actions:{}});
-            const update = page.render(document.body);
+            const update = officialModelProvider.createPage({make, button, icon, field, inputField, row, group, select,
+              getState:()=>state, send:(type,data)=>calls.push([type,data]), notice:()=>{}, actions:{}}, 'models', document.body);
             update(state);
             const box = document.querySelector('.model-catalog');
-            const search = box.querySelector('input');
+            box.style.width = '760px';
+            const search = box.querySelector('input[type=search]');
             const choices = () => box.querySelectorAll('button[data-model-id]');
             applyDisplayProfile({displayMode:'Desktop'});
-            const grid = () => getComputedStyle(box.querySelector('.list')).gridTemplateColumns.split(' ').length;
+            const grid = () => getComputedStyle(box.querySelector('.model-group')).gridTemplateColumns.split(' ').length;
             const results = [choices().length, grid()];
             search.value = 'VISION iris';
             search.dispatchEvent(new Event('input'));
             results.push(choices().length);
             search.value = '';
             search.dispatchEvent(new Event('input'));
-            box.querySelector('.controls button').click();
+            box.querySelector('.catalog-image-filter').click();
             results.push(choices().length);
-            choices()[0].click();
+            choices()[1].click();
             applyDisplayProfile({displayMode:'Android'});
-            results.push(grid(), choices()[0].getAttribute('aria-pressed'), choices()[0].offsetHeight >= 48, calls.length);
-            box.querySelector('.settings-row button').click();
-            results.push(calls[0][0], calls[0][1].model);
-            state.config.providerEnabled = false;
-            update(state, {config:{providerEnabled:true,model:'iris'},models:state.models});
-            results.push(box.hidden);
+            results.push(grid(), choices()[1].getAttribute('aria-pressed'), choices()[0].getAttribute('aria-pressed'),
+              choices()[1].offsetHeight >= 48, calls.length);
+            box.querySelector('.catalog-confirm button').click();
+            results.push(calls[0][0], calls[0][1].operation, calls[0][1].provider, calls[0][1].model);
+            second.enabled = false;
+            update(state);
+            results.push(choices().length, box.querySelector('.catalog-confirm').hidden);
             document.title = results.join(',');
             </script></body>
         """.trimIndent()
@@ -80,7 +84,7 @@ class ModelCatalogTest {
                 val result = web.title
                 (web.parent as ViewGroup).removeView(web)
                 web.destroy()
-                assertEquals("2,2,1,1,1,true,true,0,save-config,iris-vision,true", result)
+                assertEquals("3,2,2,2,1,true,false,true,0,model-provider,select,local-two,iris-vision,1,true", result)
             }
         }
     }

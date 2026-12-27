@@ -2,7 +2,6 @@ package io.github.androiddesktop
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.URL
 
 /** Model discovery uses the same native credentials as requests; keys never enter page state. */
@@ -23,51 +22,50 @@ internal object HegimiModels {
             .put("defaultReasoningEffort", defaultReasoningEffort ?: JSONObject.NULL)
     }
 
-    fun fetch(config: AgentEngine.Config, account: HegimiSiwcAccount): List<Item> =
-        HegimiModelProviders.forConfig(config).listModels(config, account)
-
-    internal fun compatible(config: AgentEngine.Config): List<Item> = api(config)
-
-    internal fun chatGpt(account: HegimiSiwcAccount): List<Item> = siwc(account)
+    internal fun chatGpt(account: HegimiSiwcAccount, accountId: String?): List<Item> = siwc(account, accountId)
 
     fun chatEndpoint(value: String): String {
         val url = URL(value)
         val path = url.path.trimEnd('/')
         val suffix = when {
             path.isEmpty() -> "/v1/chat/completions"
-            path.endsWith("/v1") -> "$path/chat/completions"
-            else -> path
+            path.endsWith("/chat/completions") -> path
+            else -> "$path/chat/completions"
         }
         return URL(url.protocol, url.host, url.port, suffix + (url.query?.let { "?$it" } ?: "")).toString()
     }
 
-    private fun api(config: AgentEngine.Config): List<Item> {
-        require(config.apiKey.isNotBlank()) { "请先配置 API 密钥。" }
+    private val nonChatTypes = setOf("embedding", "image", "transcription", "video", "decision", "speech", "realtime")
+
+    internal fun compatible(config: AgentEngine.Config, catalogVersion: String?): List<Item> {
         val endpoint = URL(chatEndpoint(config.endpoint))
         val path = endpoint.path.trimEnd('/').removeSuffix("/chat/completions") + "/models" + (endpoint.query?.let { "?$it" } ?: "")
-        val connection = URL(endpoint.protocol, endpoint.host, endpoint.port, path).openConnection() as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 20_000
-            connection.readTimeout = 30_000
-            connection.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
-            val status = connection.responseCode
-            check(status in 200..299) { "模型列表请求失败：HTTP $status" }
-            val data = JSONObject(connection.inputStream.bufferedReader().use { it.readText() }).getJSONArray("data")
-            return (0 until data.length()).map { index ->
-                val item = data.getJSONObject(index)
-                val id = item.getString("id")
-                Item(id, id)
-            }
-        } finally { connection.disconnect() }
+        val data = HegimiChatTransport.models(URL(endpoint.protocol, endpoint.host, endpoint.port, path), config.apiKey, catalogVersion)
+        return (0 until data.length()).mapNotNull { index ->
+            val item = data.getJSONObject(index)
+            val id = item.getString("id")
+            if (item.optString("type") in nonChatTypes) return@mapNotNull null
+            val formats = item.optJSONObject("api")
+            if (formats != null && !formats.has("chat-completions")) return@mapNotNull null
+            val architecture = item.optJSONObject("architecture")
+            val inputs = architecture?.optJSONArray("input_modalities")
+                ?: item.optJSONObject("modalities")?.optJSONArray("input")
+            val output = architecture?.optJSONArray("output_modalities")
+            if (output != null && (0 until output.length()).none { output.optString(it) == "text" })
+                return@mapNotNull null
+            val context = item.optInt("context_length").takeIf { it > 0 }
+                ?: item.optInt("max_input_tokens").takeIf { it > 0 }
+                ?: item.optJSONObject("limit")?.optInt("context")?.takeIf { it > 0 }
+            Item(id, item.optString("name").ifBlank { item.optString("display_name").ifBlank { id } }, contextTokens = context,
+                imageInput = inputs?.let { modes -> (0 until modes.length()).any { modes.optString(it) == "image" } })
+        }
     }
 
-    private fun siwc(account: HegimiSiwcAccount): List<Item> {
+    private fun siwc(account: HegimiSiwcAccount, accountId: String?): List<Item> {
         check(account.isConnected()) { "请先连接 ChatGPT 账号。" }
         val protocol = account.config()
         val catalog = protocol.getJSONObject("model_catalog")
-        val data = account.getAuthorizedJson(protocol.getString("models_endpoint"))
+        val data = account.getAuthorizedJson(protocol.getString("models_endpoint"), accountId)
             .getJSONArray(catalog.getString("items_field"))
         val models = ArrayList<Item>()
         for (index in 0 until data.length()) {

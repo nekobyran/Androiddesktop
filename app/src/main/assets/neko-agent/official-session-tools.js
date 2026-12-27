@@ -1,3 +1,5 @@
+import { copyText } from "./agent-clipboard.js";
+
 /**
  * Built-in session record tools.
  *
@@ -366,38 +368,7 @@ export default Object.freeze({
         notice("当前范围没有可复制的记录。", true);
         return;
       }
-      const scratch = make("textarea");
-      scratch.value = text;
-      scratch.setAttribute("readonly", "");
-      scratch.setAttribute("aria-hidden", "true");
-      scratch.tabIndex = -1;
-      scratch.style.position = "fixed";
-      scratch.style.top = "0";
-      scratch.style.left = "-9999px";
-      scratch.style.opacity = "0";
-      scratch.style.pointerEvents = "none";
-      wrap.append(scratch);
-      scratch.select();
-      scratch.setSelectionRange(0, text.length);
-      let copied = false;
-      try {
-        copied = document.execCommand("copy");
-      } catch (error) {
-        copied = false;
-      }
-      scratch.remove();
-      if (copied) {
-        notice("已复制 Markdown 记录。");
-        return;
-      }
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).then(
-          () => notice("已复制 Markdown 记录。"),
-          () => notice("复制失败，请在预览中手动选择。", true),
-        );
-        return;
-      }
-      notice("复制失败，请在预览中手动选择。", true);
+      copyText(wrap, text, notice, "已复制 Markdown 记录。");
     }
 
     function createBranch() {

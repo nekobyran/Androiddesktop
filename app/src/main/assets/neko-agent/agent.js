@@ -1,9 +1,11 @@
 import { installAgentProfiles } from "./agent-profiles.js";
-import { contextUsageText, installAgentSettings, modelSourceEnabled } from "./agent-settings.js";
+import { contextUsageText, installAgentSettings } from "./agent-settings.js";
+import { installModelPicker, officialModelProvider } from "./official-model-provider.js";
 import { cancelPageFade, changePage, revealPage } from "./agent-motion.js";
 import "./agent-workspace.js";
-import commands from "./official-commands.js";
+import commands, { commandMenu } from "./official-commands.js";
 import sessionTools from "./official-session-tools.js";
+import { renderReply } from "./official-replies.js";
 
 const $ = (id) => document.getElementById(id);
 const narrow = window.matchMedia("(max-width: 720px)");
@@ -47,7 +49,7 @@ let sendSequence = 0;
 let native;
 let state;
 let sidebarOpen = !narrow.matches;
-let detailsOpen = !floatingDetails.matches;
+let detailsOpen = false;
 let activePlugin = "";
 let pluginExpanded = false;
 let renderedSession = "";
@@ -121,6 +123,14 @@ window.addEventListener("message", (event) => {
       case "state":
         update(event);
         break;
+      case "assistant-progress": {
+        const current = activeSession();
+        if (current?.busy && current.id === event.sessionId) {
+          current.partial = (current.partial || "").slice(0, event.start) + event.delta;
+          renderTurn(current);
+        }
+        break;
+      }
       case "display-profile":
         applyDisplayProfile(event);
         break;
@@ -194,6 +204,12 @@ window.addEventListener("message", (event) => {
         if (instance?.pending.has(event.callId)) instance.port.postMessage({ ...event, type: "search-result" });
         break;
       }
+      case "workspace-file":
+      case "workspace-browser-closed":
+      case "workspace-share":
+      case "goal-saved":
+        agentWorkspace.event(event);
+        break;
       case "workspace-preview":
         agentWorkspace.preview(event);
         break;
@@ -219,6 +235,8 @@ function applyDisplayProfile(profile) {
 
 function notice(message, error) {
   const output = $("notice");
+  const surface = $("dialog").open ? $("dialog") : document.body;
+  if (output.parentNode !== surface) surface.append(output);
   output.textContent = message;
   output.classList.toggle("error", !!error);
   output.hidden = false;
@@ -283,6 +301,12 @@ function fill(text) {
 function messageNode(message) {
   const { role, text } = message;
   if (role === "image_views") return imageViewsNode(message, renderedSession);
+  if (role === "assistant" && message.presentation?.length) {
+    return renderReply(message, { make, button, icon, notice,
+      visit: agentWorkspace.enabled("browser") ? agentWorkspace.visit : null,
+      plan: agentWorkspace.enabled("goals") ? agentWorkspace.plan : null,
+    });
+  }
   const article = make("article", `message message-${role}`, text);
   if (role === "user" && message.attachments?.length) article.append(imageViewsNode(message, renderedSession, "附带"));
   return article;
@@ -423,7 +447,7 @@ function renderMessages(session) {
       const installSummary = report === "安装完成：所有目标均已通过真实校验。"
         || /^安装未全部成功（exit=-?\d+）：$/.test(report);
       if (installSummary && text.slice(lineBreak + 1) === (previous.text || "").trim()) {
-        return [{ ...message, text: report }];
+        return [{ ...message, text: report, presentation: null }];
       }
     }
     return [message];
@@ -441,7 +465,8 @@ function renderMessages(session) {
     container.replaceChildren();
   }
   const items = toolActivityItems(messages);
-  const keys = items.map((item) => `${item.kind}:${JSON.stringify(item.messages)}`);
+  const flags = [agentWorkspace.enabled("goals"), agentWorkspace.enabled("browser")].join();
+  const keys = items.map((item) => `${flags}:${item.kind}:${JSON.stringify(item.messages)}`);
   const openActivities = new Set(
     [...container.querySelectorAll("details.message-tool[open][data-activity-id]")]
       .map((detail) => detail.dataset.activityId),
@@ -466,7 +491,19 @@ function renderMessages(session) {
   if (animateSwitch) revealPage($("message-column"));
 }
 
+function renderTurn(session) {
+  const progress = $("turn-progress");
+  const transcript = $("transcript");
+  const pinned = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 56;
+  const text = session?.partial || "";
+  progress.hidden = !session?.busy;
+  progress.classList.toggle("turn-waiting", !text);
+  progress.textContent = !session?.busy ? "" : text || "正在处理…";
+  if (pinned && session?.busy) transcript.scrollTop = transcript.scrollHeight;
+}
+
 function switchConversation(id) {
+  if (document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
   const transcript = $("transcript");
   if (id && id === String(state?.sessionId)) {
     cancelPageFade(transcript);
@@ -507,9 +544,7 @@ function renderSessions() {
 }
 
 function modelConnected(snapshot) {
-  if (!modelSourceEnabled(snapshot.config)) return false;
-  return snapshot.config.chatgpt ? snapshot.chatgpt?.connected === true :
-    !!(snapshot.config.endpoint && snapshot.config.model && snapshot.config.hasKey);
+  return snapshot.config.connected === true;
 }
 
 function updateComposer() {
@@ -567,22 +602,19 @@ function update(next) {
   const skill = next.skills.find((item) => item.id === session?.skillId);
   $("title").textContent = session?.title || "新聊天";
   $("active-skill").textContent = skill?.title || "技能";
-  const online = modelConnected(next);
-  const sourceEnabled = modelSourceEnabled(next.config);
-  $("model-label").textContent = !sourceEnabled ? "模型来源已停用" : online ? (next.config.model || "ChatGPT") : (next.config.chatgpt ? "ChatGPT（未连接）" : "配置模型");
-  document.querySelector(".connection-dot").classList.toggle("online", online);
+  modelPicker.update(next, prev);
   updateContextRing(next.contextUsage);
   renderSessions();
+  agentWorkspace.update(next);
   renderMessages(session);
+  renderTurn(session);
   updateComposer();
   agentProfiles.render();
-  agentWorkspace.update(next);
   if (JSON.stringify(next.plugins) !== JSON.stringify(prev?.plugins)) {
     syncPlugins(next.plugins);
     if (pagePlugins.some(({module}) => module.id === dialogKind && !pagePluginEnabled(module))) $("dialog").close();
     if (dialogKind === "quick") showQuickActions();
     if (dialogKind === "session") showSessionMenu();
-    if (dialogKind === "plugins") showPlugins();
   }
   publishOfficialStates();
   if (dialogKind === "settings") agentSettings.update(next, prev);
@@ -672,7 +704,22 @@ function pagePluginEnabled(module) {
 function pagePluginHost(module) {
   const key = "hegimi.plugin." + module.id;
   return {
-    make, button, controls, field, inputField, notice, getSession: activeSession,
+    make, button, icon, controls, field, inputField, notice, getSession: activeSession,
+    hasDestination: key => agentWorkspace.enabled(key === "goal" ? "goals" : key),
+    navigate(key, args) {
+      if (!pagePluginEnabled(module)) return;
+      if ($("dialog").open) {
+        $("dialog").addEventListener("close", () => pagePluginHost(module).navigate(key, args), { once: true });
+        $("dialog").close();
+        return;
+      }
+      if (key === "models") $("model-picker-trigger").click();
+      else if (key === "connect") agentSettings.open("providers");
+      else if (key === "goal") agentWorkspace.goal(args);
+      else if (key === "skills") showSkills();
+      else if (key === "plugins") showPlugins();
+      else agentWorkspace.open(key);
+    },
     onUpdate: update => { pageUpdate = update; },
     getInput: () => $("input").value, focus: () => $("input").focus(),
     close: () => $("dialog").close(),
@@ -750,7 +797,8 @@ function showQuickActions() {
     ["查看环境状态", "查看环境状态"], ["列出应用", "列出本机应用"],
     ["列出窗口", "列出已打开的窗口"], ["窗口截图", "截取窗口 "],
   ];
-  showDialog("quick", "快捷操作", controls(...pluginActions("quick"), ...items.map(([title, text]) => button(title, () => {
+  const menu = pagePluginEnabled(commands) ? [commandMenu(pagePluginHost(commands))] : [];
+  showDialog("quick", "快捷操作", ...menu, controls(...pluginActions("quick"), ...items.map(([title, text]) => button(title, () => {
     $("dialog").close();
     fill(text);
   }))));
@@ -775,31 +823,91 @@ sample.addEventListener("input", () => {
   tools: [{ name: "count", description: "统计字符和行数。", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }],
 };
 
+function pluginDestination(plugin) {
+  if (plugin.id === officialModelProvider.id) {
+    return { group: "模型供应商", label: "添加连接", open: () => agentSettings.open("providers", plugin.id) };
+  }
+  const source = state.models.providers.find(p => p.plugin === plugin.id);
+  if (source && !source.enabled) return { group: "模型供应商", address: source.endpoint };
+  if (source?.chatgpt) return { group: "模型供应商", label: "账号", open: agentSettings.openAccount };
+  if (source) {
+    const manage = source.connected && source.items.length > 0;
+    return { group: "模型供应商", address: source.endpoint, label: manage ? "模型" : source.connected ? "编辑" : "连接",
+      open: () => agentSettings.open(manage ? "models" : "providers", source.id) };
+  }
+  const entry = agentWorkspace.moduleFor(plugin.id);
+  if (entry) return { group: "工作区", label: "打开", open: () => {
+    $("dialog").close();
+    agentWorkspace.open(entry.key);
+  } };
+  return { group: plugin.official ? "内置工具" : "已安装" };
+}
+
 function showPlugins() {
   if (!state) return;
-  const list = make("div", "list");
-  for (const plugin of state.plugins) {
-    const row = make("div", "list-item");
-    const detail = `${plugin.version} · ${plugin.description || (plugin.enabled ? "已启用" : "已停用")}`;
-    row.append(rowTitle(plugin.name, detail, () => showPlugin(plugin)));
-    row.append(button(plugin.enabled ? "停用" : "启用", () => send("toggle-plugin", { id: plugin.id, enabled: !plugin.enabled })));
-    list.append(row);
-  }
-  showDialog("plugins", "插件管理", state.plugins.length ? list : make("p", "muted", "尚未安装插件。"), controls(
+  const search = inputField("", "search");
+  search.placeholder = "搜索插件名称、供应商或功能";
+  search.setAttribute("aria-label", "搜索插件");
+  const box = make("label", "provider-search");
+  box.append(icon("search"), search);
+  const list = make("div", "plugin-results");
+  const install = controls(
     button("从文件安装", () => send("pick-plugin"), "small primary"),
     button("从链接安装", showPluginUrl),
     button("创建插件", editPlugin),
     button("插件市场", () => showPluginMarket(true)),
-  ));
+  );
+  let previous;
+  function render() {
+    const query = search.value.trim().toLocaleLowerCase();
+    const items = state.plugins.map(plugin => [plugin, pluginDestination(plugin)]);
+    const signature = JSON.stringify([query, items.map(([p, d]) => [p.id, p.name, p.version, p.description, p.enabled, d.label, d.address])]);
+    if (previous === signature) return;
+    previous = signature;
+    const before = list.scrollTop;
+    const focused = document.activeElement?.closest("[data-plugin-row]")?.dataset.pluginRow;
+    list.replaceChildren();
+    for (const group of ["工作区", "模型供应商", "已安装", "内置工具"]) {
+      const visible = items.filter(([p, d]) => d.group === group &&
+        [group, p.name, p.id, p.description, d.address].join(" ").toLocaleLowerCase().includes(query));
+      if (!visible.length) continue;
+      const section = make("section", "list");
+      section.append(make("h4", "", group + " · " + visible.length));
+      for (const [plugin, destination] of visible) {
+        const row = make("div", "list-item");
+        row.dataset.pluginRow = plugin.id;
+        const detail = plugin.description || destination.address || plugin.version;
+        row.append(rowTitle(plugin.name, detail, () => showPlugin(plugin)));
+        if (plugin.enabled && destination.open) row.append(button(destination.label, destination.open, "small plugin-jump"));
+        const toggle = button(plugin.enabled ? "停用" : "启用",
+          () => send("toggle-plugin", { id: plugin.id, enabled: !plugin.enabled }));
+        toggle.title = plugin.name;
+        toggle.setAttribute("aria-label", toggle.textContent + plugin.name);
+        row.append(toggle);
+        section.append(row);
+        if (focused === plugin.id) queueMicrotask(() => toggle.focus({ preventScroll: true }));
+      }
+      list.append(section);
+    }
+    if (!list.childElementCount) list.append(make("p", "muted", "没有匹配的插件"));
+    list.scrollTop = before;
+  }
+  search.oninput = render;
+  showDialog("plugins", "插件管理", box, list, install);
+  pageUpdate = render;
+  render();
 }
 
 function showPlugin(plugin) {
   const entries = plugin.tools.map((tool) => plugin.official ? tool.name : `plugin_${plugin.id.replaceAll("-", "_")}_${tool.name}`);
   const features = [];
+  const destination = pluginDestination(plugin);
+  if (destination.address) features.push("模型服务 · " + destination.address);
   if (plugin.html) features.push(isOfficialPanel(plugin) ? "运行状态侧栏" : "独立面板");
   if (Object.keys(plugin.theme).length) features.push("工作台主题");
   if (entries.length) features.push(`工具 ${entries.join("、")}`);
   const actions = [button("返回插件列表", showPlugins)];
+  if (plugin.enabled && destination.open) actions.push(button(destination.label, destination.open, "small primary"));
   if (plugin.official) actions.push(...pluginActions(null, plugin.id));
   if (plugin.enabled && plugin.html && !isOfficialPanel(plugin)) actions.push(button("打开面板", () => {
     $("dialog").close();
@@ -1021,7 +1129,7 @@ function restoreActivation(requestId, id) {
 function stagePlugin(requestId, plugin) {
   const previous = stagedFrames.get(plugin.id);
   if (previous) cancelStaged(plugin.id, previous, "候选已被替换");
-  const fingerprint = JSON.stringify([plugin.version, plugin.name, plugin.description, plugin.html, plugin.script, plugin.theme, plugin.webSearch, plugin.tools]);
+  const fingerprint = JSON.stringify([plugin.version, plugin.name, plugin.description, plugin.html, plugin.script, plugin.theme, plugin.webSearch, plugin.tools, plugin.provider]);
   createFrame(plugin, fingerprint, requestId, "transaction");
 }
 
@@ -1068,7 +1176,7 @@ function syncPlugins(plugins) {
     }
   }
   for (const plugin of enabled) {
-    const fingerprint = JSON.stringify([plugin.version, plugin.name, plugin.description, plugin.html, plugin.script, plugin.theme, plugin.webSearch, plugin.tools]);
+    const fingerprint = JSON.stringify([plugin.version, plugin.name, plugin.description, plugin.html, plugin.script, plugin.theme, plugin.webSearch, plugin.tools, plugin.provider]);
     const old = frames.get(plugin.id);
     const staged = stagedFrames.get(plugin.id);
     if (old?.fingerprint === fingerprint) {
@@ -1186,7 +1294,7 @@ function callPlugin(event) {
   if (instance.ready) instance.port.postMessage(request);
 }
 
-const panels = { skills: showSkills, config: showConfig, plugins: showPlugins, tools: showTools };
+const panels = { skills: showSkills, config: showConfig, context: () => agentSettings.open("context"), plugins: showPlugins, tools: showTools };
 document.addEventListener("click", (event) => {
   const target = event.target.closest("button");
   if (!target) return;
@@ -1214,10 +1322,19 @@ $("inspector-close").addEventListener("click", () => {
 });
 $("session-menu").addEventListener("click", showSessionMenu);
 $("quick-actions").addEventListener("click", showQuickActions);
+document.addEventListener("keydown", event => {
+  if (event.isComposing || !state || $("dialog").open || !pagePluginEnabled(commands)) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    showQuickActions();
+    document.querySelector(".command-destinations input")?.focus();
+  }
+});
 $("image-attach").addEventListener("click", () => send("pick-user-image", { sessionId: String(state.sessionId) }));
 $("dialog-close").addEventListener("click", () => $("dialog").close());
 $("dialog").addEventListener("close", () => {
   dialogKind = "";
+  if ($("notice").parentNode === $("dialog")) document.body.append($("notice"));
   pageUpdate = null;
   $("dialog").classList.remove("viewed-image-dialog", "settings-dialog");
   lastFocus?.focus();
@@ -1248,7 +1365,7 @@ $("composer").addEventListener("submit", (event) => {
   }
   const requestId = String(++sendSequence);
   pendingSends.set(sessionId, { requestId, text });
-  send("send", { text: prompt, sessionId, requestId });
+  send("send", { text: prompt, sessionId, requestId, provider: state.config.providerId, model: state.config.model });
   updateComposer();
 });
 const agentProfiles = installAgentProfiles({ $, make, button, controls, send, showDialog, getState: () => state, activeSession });
@@ -1272,8 +1389,10 @@ const agentSettings = installAgentSettings({ make, icon, button, field, inputFie
   plugins: showPlugins,
   mcp: showMcp,
 } });
+const modelPicker = installModelPicker({ make, icon, button, inputField, getState: () => state, send,
+  anchor: $("model-picker-trigger"), openSettings: id => agentSettings.open(id) });
 const agentWorkspace = window.NekoWorkspace.create({
-  send,
+  send, icon, notice, connect: () => agentSettings.open("providers"),
   switchConversation,
   imageViewsNode,
   spawn: agentProfiles.showSpawn,
@@ -1282,13 +1401,14 @@ const agentWorkspace = window.NekoWorkspace.create({
   fill: (annotation) => {
     const input = $("input");
     input.value = [input.value.trimEnd(), annotation].filter(Boolean).join("\n\n");
-    if (floatingDetails.matches) agentWorkspace.close();
+    if (document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
     input.focus();
     updateComposer();
   },
   onOpenChange: (open) => {
-    if (open && detailsOpen) {
+    if (open) {
       detailsOpen = false;
+      if (narrow.matches) sidebarOpen = false;
       applyLayout();
     }
   },

@@ -1,12 +1,9 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,7 +15,6 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.KeyFactory
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.Signature
@@ -28,10 +24,6 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /** Android consumer of the shared AinaVol SIWC protocol; no Codex runtime is required. */
 internal class HegimiSiwcAccount private constructor(context: Context) {
@@ -98,59 +90,28 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
         return value
     }
 
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-        }.generateKey()
-    }
-
-    private fun encode(record: JSONObject): String {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
-        return Base64.encodeToString(cipher.iv + cipher.doFinal(record.toString().toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-    }
-
-    private fun decode(raw: String): JSONObject {
-        val bytes = Base64.decode(raw, Base64.NO_WRAP)
-        require(bytes.size > 12) { "账号凭据损坏" }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-        }
-        return JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
-    }
+    private val vault = HegimiCredentialVault(KEY_ALIAS)
 
     @Synchronized private fun accounts(): List<JSONObject> = prefs.all.keys.asSequence()
         .filter { it.startsWith("account_") }.sorted()
         .map { key ->
-            decode(prefs.getString(key, null) ?: error("账号记录损坏")).also {
+            vault.decode(prefs.getString(key, null) ?: error("账号记录损坏")).also {
                 require((it.opt("id") as? String)?.isNotBlank() == true) { "账号记录损坏" }
             }
         }.toList()
 
     @Synchronized private fun account(id: String): JSONObject? =
-        prefs.getString("account_" + id, null)?.let(::decode)
+        prefs.getString("account_" + id, null)?.let(vault::decode)
 
     @Synchronized private fun active(): JSONObject? =
         prefs.getString("active", null)?.let(::account)
 
     fun activeAccountId(): String? = prefs.getString("active", null)
 
-    @Synchronized fun selectedModel(): String? = try {
-        active()?.optString("selected_model")?.ifBlank { null }
-    } catch (_: Exception) { null }
-
-    @Synchronized fun selectModel(model: String) {
-        check(pluginEnabled()) { "ChatGPT 账号插件已停用" }
-        val record = active() ?: error("请先连接 ChatGPT 账号")
-        record.put("selected_model", model)
-        save(record)
-    }
+    @Synchronized fun legacyModel(): String? = active()?.optString("selected_model")?.ifBlank { null }
 
     @Synchronized private fun save(record: JSONObject, makeActive: Boolean = false) {
-        val edit = prefs.edit().putString("account_" + record.getString("id"), encode(record))
+        val edit = prefs.edit().putString("account_" + record.getString("id"), vault.encode(record))
         if (makeActive) edit.putString("active", record.getString("id"))
         check(edit.commit()) { "无法保存账号凭据" }
     }
@@ -292,7 +253,6 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                         .put("client_id", file.clientId).put("subject", subject).put("email", identity.optString("email"))
                         .put("id_token", file.idToken).put("access_token", file.accessToken)
                         .put("refresh_token", file.refreshToken).put("scope", file.scope).put("expires_at", file.expiresAt)
-                    previous?.optString("selected_model")?.takeIf { it.isNotBlank() }?.let { record.put("selected_model", it) }
                     save(record, makeActive = true)
                     credentialGeneration++
                     cancelRequests()
@@ -333,7 +293,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
         }
     }
 
-    fun login(accountId: String? = null, enablePlan: Boolean = false) {
+    fun login(accountId: String?, enablePlan: Boolean, openAuthorization: (Uri) -> Unit) {
         worker.execute {
             try {
                 check(pluginEnabled()) { "ChatGPT 账号插件已停用" }
@@ -380,7 +340,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                 main.post {
                     try {
                         if (attemptId != id || !pluginEnabled()) return@post
-                        app.startActivity(Intent(Intent.ACTION_VIEW, uri.build()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        openAuthorization(uri.build())
                     }
                     catch (_: Exception) { finishAttempt(id, "无法打开系统浏览器", "browser_unavailable") }
                 }
@@ -444,7 +404,6 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                                 .put("refresh_token", token.optString("refresh_token"))
                                 .put("scope", token.optString("scope"))
                                 .put("expires_at", System.currentTimeMillis() + token.getLong("expires_in") * 1000L)
-                            old?.optString("selected_model")?.takeIf { it.isNotBlank() }?.let { record.put("selected_model", it) }
                             synchronized(this) {
                                 if (attemptId != id || !pluginEnabled()) return@execute
                                 credentialGeneration++
@@ -562,11 +521,12 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     internal fun currentBearerForSharedCore(): ByteArray =
         accessToken().value.toByteArray(Charsets.UTF_8)
 
-    fun authorizeRequest(connection: HttpURLConnection) {
+    fun authorizeRequest(connection: HttpURLConnection, expectedAccount: String? = null) {
         val token = accessToken()
         synchronized(this) {
             check(!Thread.currentThread().isInterrupted && pluginEnabled() &&
-                credentialGeneration == token.generation && activeAccountId() == token.accountId) {
+                credentialGeneration == token.generation && activeAccountId() == token.accountId &&
+                (expectedAccount == null || expectedAccount == token.accountId)) {
                 "账号已切换、停用或请求已取消"
             }
             connection.setRequestProperty("Authorization", "Bearer " + token.value)
@@ -706,12 +666,12 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
         } finally { conn.disconnect() }
     }
 
-    fun getAuthorizedJson(url: String): JSONObject {
+    fun getAuthorizedJson(url: String, expectedAccount: String? = null): JSONObject {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 15_000; conn.readTimeout = 30_000
-            authorizeRequest(conn)
+            authorizeRequest(conn, expectedAccount)
             val status = conn.responseCode
             val requestId = conn.getHeaderField("x-request-id").orEmpty()
             check(status in 200..299) { "模型目录请求失败（HTTP " + status + "）" +

@@ -2,6 +2,8 @@
 
 ## 关键路径
 
+- [Hegimi 模型和工作区](requirements/hegimi-agent.md) 包括供应商插件、账号连接、模型选择器、文件预览、批注与会话计划。平台入口为 `NekoAgentPanel`，界面在 `app/src/main/assets/neko-agent`，共享模型路由见 [AinaVol 接入](../docs/AINAVOL-AGENT-SDK.md)。
+
 - 工程根目录：`D:\vibecoding\project\Androiddesktop`
 - 正式 APK 按处理器架构分包。使用受管发布目录 `D:/vibecoding/release/Androiddesktop/android/release/0.8.3/Androiddesktop-0.8.3-vc194-<ABI>.apk`。
 - 真机验收使用后缀为 `.builtinui` 的独立调试包。[双形态对照页](../test/longterm/Androiddesktop-ui.html)从同一目录读取原图。

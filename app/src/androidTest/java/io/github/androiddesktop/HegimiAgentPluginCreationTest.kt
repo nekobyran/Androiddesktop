@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -34,14 +35,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Two natural-language Agent plugin cases against the real launcher/host:
+ * Agent plugin cases against the real launcher/host, including two natural-language cases.
  * 1. create a theme plugin through `agent_plugin_install`, then verify its global CSS;
  * 2. create a `webSearch: true` plugin, run its JS tool, and verify `context.searchWeb`
  *    against the real built-in browser tab.
  *
  * The Chat Completions endpoint is a loopback fixture with the fixed credential
- * `fixture-token`. Existing agent config is restored after each case. Run it only on
- * an unlocked lab emulator running the debug `.dev`/`.qa` package.
+ * `fixture-token` in the two cases above. They restore the original model selection.
+ * The workbench scenario requires a fresh disposable .qa267 app on an unlocked
+ * emulator. It keeps local sessions, fixture documents and lossless PNG evidence.
  */
 @RunWith(AndroidJUnit4::class)
 class HegimiAgentPluginCreationTest {
@@ -62,6 +64,268 @@ class HegimiAgentPluginCreationTest {
             "The QA device must not hold a real agent key",
             NekoAgentConfigStore(context).load().apiKey.isBlank(),
         )
+    }
+
+    /** Exercises the production bridge, both loopback providers and the embedded workspace. */
+    @Test
+    fun providerWorkbench() {
+        require(context.packageName.endsWith(".qa267")) { "Only the disposable Hegimi QA app is allowed." }
+        val ledger = CopyOnWriteArrayList<JSONObject>()
+        val store = NekoAgentConfigStore(context)
+        require(store.records().length() == 0) { "The lab app must be empty." }
+        val first = FixtureServer { assistant("FIRST_ROUTE") }
+        val allowFinal = CountDownLatch(1)
+        val second = FixtureServer(streamGate = allowFinal) { body ->
+            ledger.add(body)
+            val messages = body.getJSONArray("messages")
+            if (messages.getJSONObject(messages.length() - 1).optString("role") == "tool")
+                assistant("WORKBENCH_DONE\n\n| 项目 | 状态 |\n|---|---|\n| 模型 | 通过 |\n\n" +
+                    "1. 记录结果\n2. 提交总结\n\n```kotlin\nval ok = true\n```\n\n<img src='invalid' id='raw-test'>")
+            else call("plan-1", "update_plan", JSONObject().put("revision", 1).put("steps",
+                JSONArray().put(JSONObject().put("text", "核对选定模型").put("status", "completed"))))
+        }
+        val onboard = context.getSharedPreferences("androiddesktop.onboarding", Context.MODE_PRIVATE)
+        onboard.edit().putBoolean("onboarding_complete_v1", true).apply()
+        try {
+            val legacy = context.getSharedPreferences("neko_agent_config", Context.MODE_PRIVATE)
+            legacy.edit().remove("picker").putString("endpoint", "http://127.0.0.1:${first.port}/v1")
+                .putString("api_key", "local-first").putString("model", MODEL).apply()
+            val activity = launchHost()
+            try {
+                val page = openAgent(activity)
+                val panel = onMain { readField<MutableMap<Int, NekoAgentPanel>>(activity, "agentPanels").values.last() }
+                fun js(expression: String) = eval(page, expression)
+                fun waitFor(label: String, condition: String) = await(15_000, label) { js("!!($condition)") == "true" }
+                fun click(selector: String) {
+                    val query = "document.querySelector(" + JSONObject.quote(selector) + ")"
+                    waitFor(selector, "$query && !$query.disabled")
+                    js("$query.click()")
+                }
+                fun button(title: String, root: String = "body") {
+                    val control = "Array.from(document.querySelectorAll(" + JSONObject.quote("$root button") +
+                        ")).find(x=>x.textContent.trim()===" + JSONObject.quote(title) + " && !x.disabled && x.getClientRects().length)"
+                    waitFor(title, control)
+                    js("($control).click()")
+                }
+                fun fillField(selector: String, value: String) {
+                    val query = "document.querySelector(" + JSONObject.quote(selector) + ")"
+                    waitFor(selector, query)
+                    js("(()=>{const x=$query; x.value=${JSONObject.quote(value)}; x.dispatchEvent(new Event('input',{bubbles:true}))})()")
+                }
+                fun capture(name: String) {
+                    val drawn = CountDownLatch(1)
+                    onMain {
+                        page.postVisualStateCallback(1, object : WebView.VisualStateCallback() {
+                            override fun onComplete(requestId: Long) {
+                                // The visual state callback guarantees the next draw, not the current display.
+                                if (android.os.Build.VERSION.SDK_INT >= 29 && page.isHardwareAccelerated) {
+                                    page.viewTreeObserver.registerFrameCommitCallback {
+                                        page.postOnAnimation { drawn.countDown() }
+                                    }
+                                } else {
+                                    page.postOnAnimation { page.postOnAnimation { drawn.countDown() } }
+                                }
+                                page.invalidate()
+                            }
+                        })
+                    }
+                    assertTrue("No WebView frame for $name", drawn.await(15, TimeUnit.SECONDS))
+                    instrumentation.waitForIdleSync()
+                    val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    try {
+                        File(context.filesDir, "hegimi-$name.png").outputStream().use {
+                            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                        }
+                    } finally { bitmap.recycle() }
+                }
+                fun signal(label: String) = Log.i(TAG, "WORKBENCH_OK $label")
+                assertFalse("Legacy plaintext credential still stored", legacy.contains("api_key"))
+                assertTrue(store.hasKey("custom"))
+                send(page, "核对原有模型连接。")
+                awaitText(page, "FIRST_ROUTE")
+                assertEquals(listOf("Bearer local-first"), first.authorizations.toList())
+                signal("legacy connection migrated and authenticated")
+                click("#model-picker-trigger")
+                button("连接供应商", "#model-picker")
+                button("添加自定义供应商", ".settings-body")
+                fillField(".provider-form input[type=text]", "本地开发")
+                fillField(".provider-form input[type=url]", "http://127.0.0.1:${second.port}/v1")
+                fillField(".provider-form input[type=password]", "local-second")
+                button("保存并获取模型", ".provider-form")
+                waitFor("catalog", "Array.from(document.querySelectorAll('.provider-connections .settings-row')).some(x=>x.textContent.includes('本地开发') && x.textContent.includes('2 个模型'))")
+                button("模型管理", ".settings-nav")
+                waitFor("models", "document.querySelectorAll('.model-setting').length===3")
+                click("input[aria-label='本地开发 optional-model']")
+                waitFor("disabled", "document.querySelector(\"input[aria-label='本地开发 optional-model']\")?.checked===false")
+                capture("models")
+                click("#dialog-close")
+                click("#model-picker-trigger")
+                waitFor("provider-scoped enabled list", "document.querySelectorAll('.picker-choice').length===2")
+                assertTrue(js("document.body.innerText").let { !it.contains("local-second") && !it.contains("optional-model") })
+                capture("picker")
+                click("button[aria-label='本地开发 $MODEL']")
+                waitFor("active model", "document.getElementById('model-picker-trigger').title.startsWith('本地开发')")
+                assertEquals("本地开发", js("document.getElementById('model-source').innerText"))
+                assertEquals(MODEL, store.load().model)
+                assertTrue(store.load().endpoint.contains(":${second.port}/"))
+                signal("routing and visibility")
+                click("[data-workspace=goals]")
+                fillField(".goal-text", "验证供应商隔离")
+                click(".goal-add")
+                fillField(".step-text", "核对选定模型")
+                button("保存", ".goal-actions")
+                waitFor("plan saved", "document.querySelector('.goal-actions .aw-accent')?.disabled")
+                click(".aw-close")
+                send(page, "完成当前计划。")
+                waitFor("partial reply before completion", "document.getElementById('turn-progress').textContent==='WORKBENCH_'")
+                assertFalse(js("document.getElementById('messages').textContent").contains("WORKBENCH_"))
+                allowFinal.countDown()
+                awaitText(page, "WORKBENCH_DONE")
+                waitFor("safe Markdown", "document.querySelector('.reply-table td') && document.querySelector('.reply-snippet code') && !document.getElementById('raw-test')")
+                assertTrue(js("document.querySelector('.reply-actions:last-child') !== null") == "true")
+                assertEquals(2, ledger.size)
+                assertTrue(ledger.all { it.getString("model") == MODEL && it.optBoolean("stream") })
+                assertTrue(ledger.first().getJSONArray("messages").toString().contains("验证供应商隔离"))
+                assertTrue(ledger.first().getJSONArray("tools").toString().contains("update_plan"))
+                assertTrue(second.authorizations.all { it == "Bearer local-second" })
+                waitFor("agent plan change", "document.querySelector('.goal-count')?.textContent==='1 / 1'")
+                click(".goal-summary")
+                capture("plan")
+                signal("user goal and agent plan")
+                click(".aw-close")
+                button("转为计划", ".reply")
+                waitFor("list imported as draft", "document.querySelectorAll('.goal-step').length===3")
+                assertEquals(2L, HegimiGoalsPlugin(context).state(onMain { readField<String>(panel, "activeId") }).getLong("revision"))
+                button("放弃更改", ".goal-actions")
+                signal("Markdown and plan draft")
+                val session = onMain { readField<String>(panel, "activeId") }
+                val ws = onMain { readField<NekoAgentWorkspace>(panel, "workspace") }
+                val file = File(context.cacheDir, "guide.md").apply { writeText("# 使用说明\n由用户选取的文件在本地预览。") }
+                val pdf = File(context.cacheDir, "manual.pdf")
+                val document = android.graphics.pdf.PdfDocument()
+                try {
+                    for (number in 1..2) {
+                        val docPage = document.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(320, 420, number).create())
+                        docPage.canvas.drawText("Hegimi page $number", 22f, 54f, android.graphics.Paint().apply { textSize = 22f })
+                        document.finishPage(docPage)
+                    }
+                    pdf.outputStream().use { document.writeTo(it) }
+                } finally {
+                    document.close()
+                }
+                onMain {
+                    ws.document(session, android.net.Uri.fromFile(file), file.name, "text", 1)
+                    ws.document(session, android.net.Uri.fromFile(pdf), pdf.name, "pdf", 2)
+                    NekoSharedPlugins.notifyChanged()
+                }
+                click("[data-workspace=files]")
+                waitFor("two local files", "document.querySelectorAll('.aw-body .aw-item').length===2")
+                click(".aw-body .aw-item:last-child")
+                waitFor("native file preview", "document.querySelector('.aw-code')?.textContent.includes('使用说明')")
+                js("(()=>{const n=document.querySelector('.aw-code').firstChild;const s=getSelection();s.removeAllRanges();const r=new Range();r.setStart(n,n.data.indexOf('由用户'));r.setEnd(n,n.length);s.addRange(r)})()")
+                button("添加批注", ".aw-text-actions")
+                fillField(".aw-note-editor textarea", "展开说明读取权限")
+                button("保存", ".aw-note-editor")
+                waitFor("line annotation", "document.querySelector('.aw-note-text')?.textContent.includes('第 2 行')")
+                click("[data-workspace=notes]")
+                waitFor("annotation list", "document.querySelector('.note-overview')?.textContent.includes('展开说明')")
+                capture("annotation")
+                button("引用", ".note-overview")
+                assertTrue(js("document.getElementById('input').value").contains("展开说明"))
+                click("[data-workspace=files]")
+                click(".aw-body .aw-item:first-child")
+                button("下一页", ".aw-page-actions")
+                waitFor("second PDF page", "document.querySelector('.aw-page-actions')?.textContent.includes('2 / 2') && document.querySelector('.aw-image')?.naturalWidth>0")
+                capture("pdf")
+                signal("file preview, PDF paging and annotations")
+                click("[data-workspace=browser]")
+                val workbench = onMain { readField<HegimiWorkspacePlugins>(panel, "contributions") }
+                await(12_000, "embedded content view") { onMain { workbench.browser?.isShown == true } }
+                val pageUrl = "http://127.0.0.1:${second.port}/guide"
+                onMain { workbench.browser!!.openUrlInNewTab(pageUrl) }
+                await(20_000, "local web page") {
+                    onMain { workbench.browser?.agentWorkspacePage()?.first?.contains("Hegimi guide") == true }
+                }
+                capture("browser")
+                button("批注当前画面", ".aw-browser-actions")
+                waitFor("actual page capture", "document.querySelector('.aw-preview.aw-placing img')?.naturalWidth>0")
+                js("(()=>{const el=document.querySelector('.aw-preview');const r=el.getBoundingClientRect();el.dispatchEvent(new MouseEvent('click',{clientX:r.x+r.width*0.5,clientY:r.y+r.height*0.5,bubbles:true}))})()")
+                fillField(".aw-note-editor textarea", "缩短页面标题")
+                button("保存", ".aw-note-editor")
+                waitFor("web marker", "document.querySelector('.aw-marker')")
+                assertTrue(onMain { ws.state(session).getJSONArray("notes").getJSONObject(1).getString("noteUrl") == pageUrl })
+                signal("browser and snapshot anchor")
+                click(".aw-close")
+                click("#model-picker-trigger")
+                button("管理模型", "#model-picker")
+                click("input[aria-label='本地开发 $MODEL']")
+                waitFor("disabled current has no fallback", "document.getElementById('model-label').textContent==='选择模型'")
+                button("供应商", ".settings-nav")
+                button("登录 ChatGPT", ".provider-connections")
+                waitFor("account plugin", "document.querySelector('#official-chatgpt-slot iframe')?.getClientRects().length")
+                capture("account")
+                assertEquals(2, ledger.size)
+                signal("model disabled, account plugin mounted")
+                val account = onMain { readField<HegimiChatGptPlugin>(panel, "chatgptAccount") }
+                val authorizationReady = CountDownLatch(1)
+                var validAuthorization = false
+                val contract = HegimiSiwcAccount.get(context).config()
+                val expectedHost = android.net.Uri.parse(contract.getString("authorization_endpoint")).host
+                onMain {
+                    // Intercept at the system-browser boundary. No credential, browser or external request is involved.
+                    account.handle(JSONObject().put("operation", "chatgpt-connect"),
+                        select = { error("No selection during authorization") },
+                        pickAuth = { error("Unexpected file picker") },
+                        open = { uri ->
+                            val redirect = android.net.Uri.parse(uri.getQueryParameter("redirect_uri").orEmpty())
+                            validAuthorization = uri.scheme == "https" && uri.host == expectedHost &&
+                                uri.getQueryParameter("code_challenge_method") == contract.getString("pkce_method") &&
+                                !uri.getQueryParameter("code_challenge").isNullOrBlank() &&
+                                redirect.host == contract.getJSONObject("redirect_uri").getString("host") && redirect.port > 0
+                            authorizationReady.countDown()
+                        },
+                        notice = { _, _ -> error("Authorization could not start") })
+                }
+                assertTrue("No authorization request", authorizationReady.await(10, TimeUnit.SECONDS))
+                assertTrue(validAuthorization)
+                click("[data-open=plugins]")
+                fillField("input[aria-label='搜索插件']", "official-chatgpt-account")
+                val accountRow = "[data-plugin-row=official-chatgpt-account]"
+                button("停用", accountRow)
+                waitFor("account plugin stopped", "!document.querySelector('#official-chatgpt-slot iframe')")
+                await(5_000, "authorization cancelled on disable") {
+                    onMain { !account.enabled && !account.state.optBoolean("busy") && !account.connected }
+                }
+                signal("authorization prepared locally and cancelled on disable")
+                button("启用", accountRow)
+                waitFor("account plugin restored", "document.querySelector('#official-chatgpt-slot iframe')")
+                button("创建插件", "#dialog-content")
+                val descriptor = JSONObject().put("id", "qa-workbench").put("name", "编辑部模型")
+                    .put("version", "1.0").put("provider", JSONObject().put("protocol", "openai-compatible")
+                        .put("endpoint", "https://qa.invalid/v1").put("models", JSONArray().put("editor")))
+                fillField(".code-input", descriptor.toString())
+                button("安装插件", "#dialog-content")
+                val pluginRow = "[data-plugin-row=qa-workbench]"
+                waitFor("declared provider ready", "document.querySelector('$pluginRow .plugin-jump')")
+                fillField("input[aria-label='搜索插件']", "编辑部模型")
+                button("停用", pluginRow)
+                waitFor("disabled provider hidden", "!document.querySelector('$pluginRow .plugin-jump')")
+                button("启用", pluginRow)
+                button("连接", pluginRow)
+                waitFor("manifest endpoint", "document.querySelector('.provider-form input[type=url]')?.value==='https://qa.invalid/v1'")
+                assertEquals("true", js("document.querySelector('.provider-form input[type=url]').readOnly"))
+                assertEquals("", js("document.querySelector('.provider-form input[type=password]').value"))
+                capture("plugin")
+                signal("provider manifest, toggle and account lifecycle")
+            } finally {
+                closeHost(activity)
+            }
+        } finally {
+            allowFinal.countDown()
+            first.close()
+            second.close()
+            store.records().keys().asSequence().toList().forEach { store.forget(it, JSONObject()) }
+        }
     }
 
     @Test
@@ -216,7 +480,7 @@ class HegimiAgentPluginCreationTest {
         val store = NekoAgentConfigStore(context)
         val original = store.load()
         removeQaPlugins()
-        val fixture = FixtureServer(::respond)
+        val fixture = FixtureServer(respond = ::respond)
         try {
             store.save(
                 AgentEngine.Config(
@@ -440,7 +704,10 @@ class HegimiAgentPluginCreationTest {
     // Small loopback server
     // ---------------------------------------------------------------------
 
-    private class FixtureServer(private val respond: (JSONObject) -> JSONObject) : Closeable {
+    private class FixtureServer(
+        private val streamGate: CountDownLatch? = null,
+        private val respond: (JSONObject) -> JSONObject,
+    ) : Closeable {
         val authorizations = CopyOnWriteArrayList<String>()
         private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val port: Int get() = server.localPort
@@ -449,7 +716,7 @@ class HegimiAgentPluginCreationTest {
             Thread({
                 while (!server.isClosed) {
                     val socket = runCatching { server.accept() }.getOrNull() ?: break
-                    runCatching { socket.use(::handle) }
+                    runCatching { socket.use(::handle) }.onFailure { Log.w(TAG, "Fixture request failed", it) }
                 }
             }, "hegimi-chat-fixture").apply { isDaemon = true }.start()
         }
@@ -474,17 +741,60 @@ class HegimiAgentPluginCreationTest {
             }
             authorizations += Regex("(?im)^authorization:\\s*(.+)$")
                 .find(headers)?.groupValues?.get(1)?.trim().orEmpty()
-            val payload = respond(JSONObject(String(bytes, 0, read, Charsets.UTF_8)))
-                .toString().toByteArray(Charsets.UTF_8)
+            val html = headers.startsWith("GET /guide ")
+            val streaming = streamGate != null && headers.startsWith("POST ")
+            val kind = when {
+                html -> "text/html"
+                streaming -> "text/event-stream"
+                else -> "application/json"
+            }
+            val payload = when {
+                html -> "<html><meta name='viewport' content='width=device-width'><title>Hegimi guide</title>" +
+                    "<body><h1>Hegimi guide</h1><p>Workspace browser</p></body></html>"
+                headers.startsWith("GET /favicon.ico ") -> ""
+                headers.startsWith("GET /v1/models ") -> JSONObject().put("data", JSONArray()
+                    .put(JSONObject().put("id", MODEL)).put(JSONObject().put("id", "optional-model"))).toString()
+                streaming -> eventBody(respond(JSONObject(String(bytes, 0, read, Charsets.UTF_8))))
+                else -> respond(JSONObject(String(bytes, 0, read, Charsets.UTF_8))).toString()
+            }.toByteArray(Charsets.UTF_8)
             socket.getOutputStream().apply {
                 write(
-                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n" +
+                    ("HTTP/1.1 200 OK\r\nContent-Type: $kind; charset=utf-8\r\n" +
                         "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
                         .toByteArray(Charsets.ISO_8859_1),
                 )
-                write(payload)
+                if (streaming && payload.toString(Charsets.UTF_8).contains("WORKBENCH_")) {
+                    val boundary = payload.toString(Charsets.UTF_8).substringBefore("\n\n").toByteArray(Charsets.UTF_8).size + 2
+                    write(payload, 0, boundary)
+                    flush()
+                    check(requireNotNull(streamGate).await(30, TimeUnit.SECONDS))
+                    write(payload, boundary, payload.size - boundary)
+                } else write(payload)
                 flush()
             }
+        }
+
+        private fun eventBody(response: JSONObject): String {
+            val message = response.getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+            fun frame(delta: JSONObject, finish: String? = null): String {
+                val choice = JSONObject().put("index", 0).put("delta", delta).put("finish_reason", finish ?: JSONObject.NULL)
+                return "data: " + JSONObject().put("choices", JSONArray().put(choice)) + "\n\n"
+            }
+            val call = message.optJSONArray("tool_calls")?.getJSONObject(0)
+            val frames = if (call != null) {
+                val fn = call.getJSONObject("function")
+                val args = fn.getString("arguments")
+                val mid = args.length / 2
+                fn.put("arguments", args.substring(0, mid))
+                call.put("index", 0)
+                val suffix = JSONObject().put("index", 0).put("function", JSONObject().put("arguments", args.substring(mid)))
+                frame(message) + frame(JSONObject().put("tool_calls", JSONArray().put(suffix)), "tool_calls")
+            } else {
+                val body = message.getString("content")
+                frame(JSONObject().put("content", "WORKBENCH_")) +
+                    frame(JSONObject().put("content", body.removePrefix("WORKBENCH_")), "stop")
+            }
+            return frames + "data: {\"choices\":[],\"usage\":{\"total_tokens\":124}}\n\ndata: [DONE]\n\n"
         }
 
         override fun close() {
