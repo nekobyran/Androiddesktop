@@ -142,7 +142,7 @@ internal class MediaWorkbench(
     /** Keep the first control of the active tool reachable in a short window. */
     fun reveal(section: View) {
         val phoneLayout = mobile
-        tools.doOnNextLayout {
+        inspector.doOnNextLayout {
             if (phoneLayout != mobile || section.visibility != VISIBLE) return@doOnNextLayout
             val y = if (section.bottom <= inspector.height) 0 else section.top
             if (AppMotion.reducedMotion(context)) inspector.scrollTo(0, y)

@@ -156,7 +156,8 @@ internal open class SettingsSegmentGroup<T>(
         private fun measureLabel(animate: Boolean) {
             measuredFace = typeface
             val textWidth = ceil(paint.measureText(text.toString()).toDouble())
-            widthMotion.move(textWidth + dp(24) + if (isPressed) dp(10) else 0, animate)
+            // Interpolate the full logical expansion before snapping the resulting geometry.
+            widthMotion.move(textWidth + dp(24) + if (isPressed) 10.0 * density else 0.0, animate)
         }
 
         init {

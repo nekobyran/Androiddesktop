@@ -191,6 +191,7 @@ class IdeUiMigrationTest {
             View.MeasureSpec.makeMeasureSpec(dp(h), View.MeasureSpec.EXACTLY))
         layout(0, 0, measuredWidth, measuredHeight)
         if (png == null) return
+        finishDetachedInputLayout()
         val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         draw(Canvas(image))
         File(target.filesDir, png).outputStream().use {

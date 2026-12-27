@@ -151,7 +151,7 @@ class FileUiMigrationTest {
                 assertEquals(controller.documentsRoot.path, tabs.locationPath)
                 assertTrue(ctrl(KeyEvent.KEYCODE_1))
                 assertEquals(folder.path, tabs.locationPath)
-                assertTrue(ctrl(KeyEvent.KEYCODE_L))
+                assertTrue("Ctrl+L must reach a tab restored from phone mode", ctrl(KeyEvent.KEYCODE_L))
                 layout(tabs, 1040, 620)
                 val path = find(tabs, activity.getString(R.string.files_nav_address)) as android.widget.EditText
                 assertEquals(folder.path, path.text.toString())
@@ -590,6 +590,7 @@ class FileUiMigrationTest {
     }
 
     private fun capture(view: View, name: String) {
+        view.finishDetachedInputLayout()
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         activity.openFileOutput(name, 0).use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }

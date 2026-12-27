@@ -808,7 +808,7 @@ Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。�
 
 ## 分段按钮的缩放背景
 
-主题配色与壁纸转场共用 SettingsSegmentGroup。按下或松开时，文字和点击区域跟随视图缩放。Rust 根据当前宽度、左右半径和弹性曲线算出圆角在屏幕上的位置，按行累加各段覆盖面积，一次生成预乘 RGBA。背景绘制时抵消视图对这张位图的二次缩放。静止时继续使用现有的圆角缓存。缩放原点遵循 [Qt Quick 的矩阵变换顺序](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/items/qquickwindow.cpp#L2138-L2156)，先用单精度计算围绕中心缩放产生的平移，再按变换后的宽高求右边和下边。
+主题配色与壁纸转场共用 SettingsSegmentGroup。按下或松开时，文字和点击区域跟随视图缩放。Rust 根据当前宽度、左右半径和弹性曲线算出圆角在屏幕上的位置，按行累加各段覆盖面积，一次生成预乘 RGBA。背景绘制时抵消视图对这张位图的二次缩放。静止时继续使用现有的圆角缓存。缩放原点遵循 [Qt Quick 的矩阵变换顺序](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/items/qquickwindow.cpp#L2138-L2156)，先用单精度计算围绕中心缩放产生的平移，再按变换后的宽高求右边和下边。在 3.25 倍显示密度下，10 个逻辑单位对应 32.5 个物理像素。按压增宽保留这个小数，逐帧插值后才对最终宽度取整。
 
 绘制依据为 Qt 6.10.2 的 [Qt Quick 独立圆角](https://github.com/qt/qtdeclarative/blob/v6.10.2/src/quick/scenegraph/adaptations/software/qsgsoftwareinternalrectanglenode.cpp)、[曲线细分](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/painting/qbezier.cpp)、[轮廓坐标](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/painting/qoutlinemapper.cpp)和 [FreeType 灰度光栅](https://github.com/qt/qtbase/blob/v6.10.2/src/gui/painting/qgrayraster.c)。本项目在 Rust 中按几何关系独立实现，未链接 Qt。曲线按 0.25 像素的偏差阈值细分，顶点对齐至 1/64 像素，边缘面积用 1/256 像素单位计算。对每行存储相邻像素的面积差，只做一次前缀求和。
 
@@ -822,7 +822,7 @@ Android 15 模拟器通过 SettingsStateConsistencyTest.themeSchemeSelection。�
 
 壁纸设置和概览共用 [Nyxuri 的转场选项](https://github.com/ech678/Nyxuri/blob/31d080ca8c321a322dd05c07cb8f60c8a19fe74d/shell/plugins/wallpaper/WallpaperTransitionSurface.qml)。Android 13 及以上的硬件窗口保留 AGSL。旧系统可选擦除、圆形展开、条纹、光圈绽放、像素化和传送门。它们与淡入淡出一起参与随机选取。关闭动画和时长为零的行为不变。
 
-兼容实现不读取屏幕。Rust 用 [Android NDK 位图接口](https://developer.android.com/ndk/reference/group/bitmap)写入当前图层的预乘颜色和透明度，Canvas 用 [PorterDuff 乘法](https://developer.android.com/reference/android/graphics/PorterDuff.Mode#MULTIPLY)合成两张壁纸。淡入淡出只写一个像素，擦除只写一行或一列。圆形边缘逐行找交点，实心区域直接填色。条纹分别计算进入图和退出图的阴影。颜色按参考帧测得的量化方式先截取 12 位小数，再取最接近的 8 位值，恰在中点时向下。
+兼容实现不读取屏幕。Rust 用 [Android NDK 位图接口](https://developer.android.com/ndk/reference/group/bitmap)写入当前图层的预乘颜色和透明度，Canvas 用 [PorterDuff 乘法](https://developer.android.com/reference/android/graphics/PorterDuff.Mode#MULTIPLY)合成两张壁纸。淡入淡出只写一个像素，擦除只写一行或一列。圆形边缘逐行找交点，实心区域直接填色。条纹以画面中心为原点旋转，分别计算进入图和退出图的阴影。像素中心由纹理步长与半步偏移确定，边缘距离用向量长度的平方乘以长度的倒数计算。颜色按参考帧测得的量化方式先截取 12 位小数，再取最接近的 8 位值，恰在中点时向下。
 
 像素化从 WallpaperImageView 缓存已排版的图片。对每一块在中心取样，非平铺模式的边界外填黑，平铺模式按对应方向重复。前四分之三只生成降低分辨率的网格，最后四分之一才逐像素混入原图。
 

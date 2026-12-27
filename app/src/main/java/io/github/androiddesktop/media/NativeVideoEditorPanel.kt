@@ -136,6 +136,13 @@ class NativeVideoEditorPanel(
     private lateinit var undoButton: MaterialButton
     private lateinit var redoButton: MaterialButton
     private var previewPlayer: CompositionPlayer? = null
+    private var renderedProject: VideoEditorProject? = null
+    internal var previewPending = false
+        private set
+    private val applyPreview = Runnable {
+        previewPending = false
+        rebuildPreview()
+    }
     private var previewSurface: Surface? = null
     private var foreground = true
     private var wantsPlayback = false
@@ -421,8 +428,12 @@ class NativeVideoEditorPanel(
             main.post {
                 if (disposed) return@post
                 result.onSuccess { clip ->
-                    if (initial) { project = project.add(clip).let { it.markExported(it.revision, it.clips, it.outputResolution) }; rebuildPreview(); refreshControls() }
-                    else mutate { it.add(clip) }
+                    if (initial) {
+                        project = project.add(clip).let { it.markExported(it.revision, it.clips, it.outputResolution) }
+                        rebuildPreview()
+                        refreshControls()
+                        if (workbench.mobile && selectedSection == null) workbench.reveal(editStrip)
+                    } else mutate { it.add(clip) }
                 }.onFailure { status.text = activity.getString(R.string.video_editor_loading_failed, it.localizedMessage) }
             }
         }
@@ -435,7 +446,8 @@ class NativeVideoEditorPanel(
             if (next == project) return
             previous.addLast(project); if (previous.size > 80) previous.removeFirst()
             future.clear(); project = next; savedPositionMs = project.selected?.let { project.offsetUs(it.id) / 1000 } ?: 0
-            rebuildPreview(); refreshControls()
+            requestPreview()
+            refreshControls()
         } catch (failure: IllegalArgumentException) { status.text = failure.localizedMessage }
     }
 
@@ -453,7 +465,8 @@ class NativeVideoEditorPanel(
         val snapshot = previous.removeLast()
         project = snapshot.copy(revision = project.revision + 1, savedRevision = project.savedRevision,
             savedClips = project.savedClips, savedOutputResolution = project.savedOutputResolution)
-        rebuildPreview(); refreshControls()
+        requestPreview()
+        refreshControls()
     }
     fun redo() {
         if (future.isEmpty()) return
@@ -461,7 +474,8 @@ class NativeVideoEditorPanel(
         val snapshot = future.removeLast()
         project = snapshot.copy(revision = project.revision + 1, savedRevision = project.savedRevision,
             savedClips = project.savedClips, savedOutputResolution = project.savedOutputResolution)
-        rebuildPreview(); refreshControls()
+        requestPreview()
+        refreshControls()
     }
 
     private fun commitRange() {
@@ -473,15 +487,39 @@ class NativeVideoEditorPanel(
         else refreshControls()
     }
 
+    // Media3 tears down each sequence player when the composition changes.
+    // Keep every edit in history but submit only the last edit in a display frame.
+    private fun requestPreview() {
+        if (previewPending || !foreground || disposed) return
+        previewPending = true
+        postOnAnimation(applyPreview)
+    }
+
+    private fun cancelPreviewUpdate() {
+        removeCallbacks(applyPreview)
+        previewPending = false
+        renderedProject = null
+    }
+
     private fun rebuildPreview() {
         if (!foreground || disposed) return
-        if (project.clips.isEmpty()) { previewPlayer?.stop(); return }
+        if (project.clips.isEmpty()) {
+            renderedProject = null
+            previewPlayer?.stop()
+            return
+        }
+        val shown = renderedProject
+        if (shown != null && shown.clips == project.clips && shown.outputResolution == project.outputResolution) {
+            previewPlayer?.seekTo(savedPositionMs)
+            return
+        }
         if (previewPlayer == null) {
             previewPlayer = CompositionPlayer.Builder(activity).setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
                 .build().apply {
                     addListener(object : Player.Listener {
                         override fun onPlayerError(error: PlaybackException) {
+                            renderedProject = null
                             status.text = activity.getString(R.string.video_editor_preview_failed, error.errorCodeName)
                         }
                         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -496,7 +534,8 @@ class NativeVideoEditorPanel(
         val player = requireNotNull(previewPlayer)
         player.setComposition(VideoCompositionFactory.create(project), savedPositionMs.coerceAtMost(project.durationUs / 1000))
         attachOutput(texture.width, texture.height)
-        player.prepare()
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        renderedProject = project
         if (wantsPlayback) player.play() else player.pause()
     }
 
@@ -627,6 +666,7 @@ class NativeVideoEditorPanel(
         if (disposed || foreground == value) return
         foreground = value
         if (!value) {
+            cancelPreviewUpdate()
             main.removeCallbacks(ticker)
             previewPlayer?.let { savedPositionMs = it.currentPosition; it.release() }
             previewPlayer = null; texture.keepScreenOn = false
@@ -636,6 +676,7 @@ class NativeVideoEditorPanel(
     override fun dispose() {
         if (disposed) return
         disposed = true; cancelExport(); pendingAfterExport = null
+        cancelPreviewUpdate()
         clips.adapter = null
         main.removeCallbacks(ticker); importer.shutdownNow()
         previewPlayer?.release(); previewPlayer = null

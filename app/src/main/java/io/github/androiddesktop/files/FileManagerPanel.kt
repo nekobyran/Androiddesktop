@@ -214,6 +214,7 @@ class FileManagerPanel(
         controller.addAccessListener(accessListener)
         sort = loadSortPreference()
         toolbar = buildToolbar()
+        pathView.setMobileLayout(mobile)
         directoryBody = buildBody()
         windowContent.addView(toolbar, LayoutParams(-1, -2))
         windowContent.addView(directoryBody, LayoutParams(-1, 0, 1f))
@@ -228,6 +229,8 @@ class FileManagerPanel(
         val usePhone = mode == DesktopDisplayMode.Android
         if (mobile == usePhone) return
         mobile = usePhone
+        // Hidden desktop tabs may receive a shortcut before their next measurement.
+        pathView.setMobileLayout(mobile)
         responsiveMode = -1
         if (mobile) {
             locationPicker.dismissDropDown()
@@ -508,7 +511,6 @@ class FileManagerPanel(
     private var lastUltra = false
 
     private fun applyResponsiveLayout() {
-        pathView.setMobileLayout(mobile)
         val focused = searchInput.hasFocus()
         if (compactLayout && (focused || searchInput.text?.isNotEmpty() == true)) shortSearchVisible = true
         fun move(view: View, parent: LinearLayout, index: Int, weight: Float, width: Int) {

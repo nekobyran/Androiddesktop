@@ -35,14 +35,20 @@ fn weights(old: f32, new: f32) -> Rgba {
     [gray, gray, gray, 255 - channel(old)]
 }
 
+// Keep the texel step and the half-texel offset separate. Their sum can
+// round differently from dividing a pre-offset screen position by the size.
+fn center_uv(index: usize, step: f32) -> f32 {
+    index as f32 * step + 0.5 * step
+}
+
 fn wipe(pixels: Pixels, p: f32, direction: f32) {
     let reverse = direction < 0.5 || (1.5..2.5).contains(&direction);
     let soft = 0.00599;
     let edge = p * 1.01198 - soft;
     let edge = if reverse { 1.0 - edge } else { edge };
-    let size = pixels.data.len() as f32;
+    let step = (pixels.data.len() as f32).recip();
     for (i, dst) in pixels.data.iter_mut().enumerate() {
-        let t = ramp(edge - soft, edge + soft, (i as f32 + 0.5) / size);
+        let t = ramp(edge - soft, edge + soft, center_uv(i, step));
         *dst = if reverse {
             weights(1.0 - t, t)
         } else {
@@ -78,7 +84,7 @@ fn radial(pixels: Pixels, p: f32, kind: i32, x: f32, y: f32) {
         ([255; 4], [0; 4])
     };
     for (j, row) in pixels.data.chunks_exact_mut(pixels.width).enumerate() {
-        let dy = ((j as f32 + 0.5) / height - cy) / squash;
+        let dy = (center_uv(j, height.recip()) - cy) / squash;
         let yy = dy * dy;
         if dy.abs() >= high {
             row.fill(outside);
@@ -99,8 +105,16 @@ fn radial(pixels: Pixels, p: f32, kind: i32, x: f32, y: f32) {
         row[left..right].fill(inside);
         let mut edge = |a: usize, b: usize| {
             for (i, dst) in row[a..b].iter_mut().enumerate() {
-                let dx = (((a + i) as f32 + 0.5) / width - cx) * aspect;
-                let t = ramp(low, high, (dx * dx + yy).sqrt());
+                let dx = (center_uv(a + i, width.recip()) - cx) * aspect;
+                // Match the fragment distance operation, including the rounding
+                // of the inverse length. A sample at the origin has no direction.
+                let d2 = dx * dx + yy;
+                let distance = if d2 == 0.0 {
+                    0.0
+                } else {
+                    d2 * d2.sqrt().recip()
+                };
+                let t = ramp(low, high, distance);
                 *dst = if kind == PORTAL {
                     weights(1.0 - t, t)
                 } else {
@@ -115,29 +129,29 @@ fn radial(pixels: Pixels, p: f32, kind: i32, x: f32, y: f32) {
 
 fn stripes(pixels: Pixels, p: f32, angle: f32, count: f32) {
     let (sin, cos) = angle.to_radians().sin_cos();
-    let min = (-sin).min(0.0) + cos.min(0.0);
-    let max = (-sin).max(0.0) + cos.max(0.0);
-    let span = max - min + 0.01596;
-    let width = pixels.width as f32;
+    // Rotate about the image center, with one travel range for both directions.
+    let lane_center = (cos + sin) * 0.5;
+    let normal_center = (cos - sin) * 0.5;
+    let span = sin.abs() + cos.abs() + 0.01596;
+    let step_x = (pixels.width as f32).recip();
+    let step_y = (pixels.height as f32).recip();
     for (j, row) in pixels.data.chunks_exact_mut(pixels.width).enumerate() {
-        let v = (j as f32 + 0.5) / pixels.height as f32;
+        let v = center_uv(j, step_y);
+        let row_lane = lane_center + (v - 0.5) * sin;
         for (i, dst) in row.iter_mut().enumerate() {
-            let u = (i as f32 + 0.5) / width;
-            let lane = u * cos + v * sin;
+            let u = center_uv(i, step_x);
+            let lane = (u - 0.5) * cos + row_lane;
             let odd = ((lane * count).floor() as i32 & 1) != 0;
             let delay = lane.clamp(0.0, 1.0) * 0.1;
             let part = smooth((p - delay) / 0.9);
-            let edge = if odd {
-                max + 0.00798 - part * span
-            } else {
-                min - 0.00798 + part * span
-            };
-            let delta = v * cos - u * sin - edge;
+            let normal = v * cos - u * sin - normal_center;
+            let edge = part * span - 0.5 * span;
+            let delta = (if odd { -normal } else { normal }) - edge;
             let strength = 1.0 - (2.0 * part - 1.0).abs();
             let mut light = 1.0 - p * 0.1 * strength;
             if delta.abs() >= 0.009975 {
                 let level = channel(light);
-                *dst = if odd == (delta > 0.0) {
+                *dst = if delta < 0.0 {
                     [level, level, level, 255]
                 } else {
                     [0, 0, 0, 255 - level]
@@ -145,9 +159,8 @@ fn stripes(pixels: Pixels, p: f32, angle: f32, count: f32) {
             } else {
                 let shadow = 1.0 - smooth(delta.abs() / 0.009975);
                 light *= 1.0 - strength * 0.2 * shadow;
-                let t = smooth((delta + 0.00399) / 0.00798);
-                let new = if odd { t } else { 1.0 - t };
-                *dst = weights((1.0 - new) * light, new * light);
+                let old = smooth((delta + 0.00399) / 0.00798);
+                *dst = weights(old * light, (1.0 - old) * light);
             }
         }
     }

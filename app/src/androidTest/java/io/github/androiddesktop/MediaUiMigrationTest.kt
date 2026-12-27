@@ -326,8 +326,8 @@ class MediaUiMigrationTest {
                 panel.width == panel.mediaDp(320) && nav.atBottomOf(panel) &&
                     nav.menu.size() == 4 && (0 until nav.menu.size()).all { i ->
                         val item = nav.findViewById<View>(nav.menu.getItem(i).itemId)
-                        val rect = Rect()
-                        item.getGlobalVisibleRect(rect) && rect.width() == item.width
+                        val start = (item.parent as View).left + item.left
+                        item.width > 0 && start >= 0 && start + item.width <= nav.width
                     } && panel.findOne<Slider>().visibleInPanel()
             }
             main {
@@ -572,6 +572,11 @@ class MediaUiMigrationTest {
                     val view = create(activity)
                     panel = view
                     view.applyBuiltinMode(DesktopDisplayMode.Desktop)
+                    // Managed windows already consume the physical display's insets.
+                    // These test panels have their own bounds, sometimes taller than the display.
+                    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(view) { _, _ ->
+                        androidx.core.view.WindowInsetsCompat.CONSUMED
+                    }
                     activity.addContentView(view, view.size(width, height))
                 }
                 checkPanel(checkNotNull(panel))
@@ -584,7 +589,7 @@ class MediaUiMigrationTest {
 
     private fun NativeVideoEditorPanel.playerReady(): Boolean {
         val player = javaClass.getDeclaredField("previewPlayer").apply { isAccessible = true }.get(this)
-        return (player as? CompositionPlayer)?.playbackState == Player.STATE_READY
+        return !previewPending && (player as? CompositionPlayer)?.playbackState == Player.STATE_READY
     }
 
     private fun View.size(w: Int, h: Int) = (layoutParams ?: ViewGroup.LayoutParams(-2, -2)).apply {

@@ -47,6 +47,9 @@ internal class VideoClipStrip(
         tiles.setHasStableIds(true)
         adapter = tiles
         setPadding(mediaDp(8), mediaDp(4), mediaDp(4), mediaDp(4))
+        // Reserve the card before the asynchronous first frame arrives. Otherwise
+        // the row grows underneath the action strip after it has scrolled into view.
+        minimumHeight = paddingTop + frameHeight + 2 * mediaDp(6) + paddingBottom
         clipToPadding = false
         if (AppMotion.reducedMotion(activity)) itemAnimator = null
     }

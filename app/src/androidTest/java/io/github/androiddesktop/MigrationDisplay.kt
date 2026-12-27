@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import com.google.android.material.textfield.TextInputLayout
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 
@@ -45,3 +46,20 @@ internal val ViewGroup.descendants: Sequence<View>
             if (child is ViewGroup) yieldAll(child.descendants)
         }
     }
+
+/**
+ * Material 1.13 inserts the leading icon spacer from its global layout callback.
+ * Views measured outside a window never receive that callback from ViewRoot.
+ */
+internal fun View.finishDetachedInputLayout() {
+    if (isAttachedToWindow || this !is ViewGroup) return
+    val fields = descendants.filterIsInstance<TextInputLayout>().filter { it.width > 0 }.toList()
+    if (fields.isEmpty()) return
+    fields.forEach { field ->
+        field.onGlobalLayout()
+        field.editText?.requestLayout()
+    }
+    measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+    layout(left, top, right, bottom)
+}

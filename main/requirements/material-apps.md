@@ -143,6 +143,10 @@ Android 15 模拟器调试包在 240 dpi 下通过两项控件验收。文本窗
 
 桌面文件预览和播放器共用 [Media3 的 TextureView 布局](../../app/src/main/res/layout/androiddesktop_media_player_view.xml)。在 Android 12 真机上，从原有 VideoView 预览打开视频时，系统在窗口缩放期间更新 SurfaceView 位置，渲染线程在设置矩阵时崩溃。现在文件预览先读取缩略图，点击播放后才建立播放实例。切换标签、关闭预览或进入完整播放器时释放它。实现参考 [Media3 显示表面说明](https://developer.android.com/media/media3/ui/surface)和 [PlayerView 源码](https://github.com/androidx/media/blob/1.11.0/libraries/ui/src/main/java/androidx/media3/ui/PlayerView.java)。这个选择服务于可缩放和相互覆盖的窗口，不涉及系统视频解码器的替换。
 
+在同一台 Android 12 真机上，点按测试片预览的播放键后进入完整播放器。Media3 日志按顺序记录了预览初始化、同一预览实例释放和另一播放实例初始化。[播放结束时的原图](../../test/longterm/ui-real-video-handoff.png)显示进度已到终点。该片为本地无声测试素材，未用用户视频。
+
+连续点按入点、出点和重置时，[CompositionPlayer 切换合成内容](https://github.com/androidx/media/blob/1.11.0/libraries/transformer/src/main/java/androidx/media3/transformer/CompositionPlayer.java#L1560-L1605)会释放上一组播放器。设备日志曾报告播放器释放超时。编辑器现在逐次保存可撤销的历史，只在下一帧把这一帧的最终结果送给播放器。剪辑和输出配置均未改变时直接定位。时间线按缩略图和间距预留卡片高度，避免异步读取片段时把下方按钮推出屏幕。
+
 ### 其他入口
 
 | 入口 | 来源及范围 |
@@ -198,7 +202,7 @@ Git 暂存区中的 58 份输入均与上游原件逐字节相同。前 43 份�
 
 ### 真机核对范围
 
-验收使用独立应用 ID 后缀 `.builtinui` 和 AndroidJUnitRunner。本次 Android 12 真机拒绝在私有虚拟显示区域启动 Activity，使用 `privatePanel=false` 在实体屏幕上运行。正式包未被替换。IDE 使用独立的主题和字体配置。路径以 `ui-real-` 开头的图片截取真机前台的应用区域，其他界面图由测试包按控件实际尺寸绘制，视频画面取自 TextureView。两者均不拉伸到设备屏幕。选择器、浏览器、文档、终端和录屏的测试输入均由测试包生成。
+验收使用独立应用 ID 后缀 `.builtinui` 和 AndroidJUnitRunner。本次 Android 12 真机拒绝在私有虚拟显示区域启动 Activity，使用 `privatePanel=false` 在实体屏幕上运行。正式包未被替换。IDE 使用独立的主题和字体配置。路径以 `ui-real-` 开头的图片截取真机前台的应用区域，其他界面图由测试包按控件实际尺寸绘制，视频画面取自 TextureView。两者均不拉伸到设备屏幕。离屏输入框按 [Material 1.13 的布局回调](https://github.com/material-components/material-components-android/blob/84c0e6d6d493fcf176d2099683245b78afbeb78d/lib/java/com/google/android/material/textfield/TextInputLayout.java)留出图标位置，工具面板按自身窗口边界处理系统栏。选择器、浏览器、文档、终端和录屏的测试输入均由测试包生成。
 
 | 用例 | 验收内容 | 证据边界 |
 | --- | --- | --- |
