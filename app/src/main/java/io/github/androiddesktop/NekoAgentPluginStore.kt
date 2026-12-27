@@ -6,17 +6,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
+import java.net.URI
 import java.util.zip.ZipInputStream
 
 /**
  * NEKO AGENT 插件（参考 DeepSeek Harness 的“插件贡献工具 + UI”思路）。
  *
  * 安装源支持两种：
- *  1. 单 JSON：{id,name,version,description,theme:{...},html,script,tools:[{name,description,parameters}]}
+ *  1. 单 JSON：{id,name,version,description,theme:{...},html,script,tools:[{name,description,parameters}],provider:{...}}
  *  2. ZIP：根 manifest.json + 可选 panel.html、main.js（其它条目仅在内存读取，不解包到路径）
  *
  * 安全边界：不落盘解压、解压总量上限防 zip bomb、id/工具名 ASCII 白名单、
- * theme 仅接受白名单颜色键且值为 3/6/8 位十六进制，禁止任何 CSS 代码。
+ * theme 仅接受白名单颜色键且值为 3/6/8 位十六进制，禁止任何 CSS 代码、
+ * provider 仅接受公开目录字段，不接受凭据、请求头或登录方式。
  */
 internal data class NekoAgentPlugin(
     val id: String,
@@ -29,6 +31,7 @@ internal data class NekoAgentPlugin(
     val script: String,
     val tools: JSONArray,
     val webSearch: Boolean,
+    val provider: JSONObject? = null,
 )
 
 /** Installed user plugins available to the trusted Web application host. */
@@ -71,10 +74,12 @@ object NekoSharedPlugins {
 
     fun list(context: Context): JSONArray = JSONArray().also { array ->
         NekoAgentPluginStore(context).committedList().filter { it.enabled }.forEach { plugin ->
-            array.put(JSONObject().put("id", plugin.id).put("name", plugin.name)
+            val item = JSONObject().put("id", plugin.id).put("name", plugin.name)
                 .put("version", plugin.version).put("description", plugin.description)
                 .put("theme", plugin.theme).put("html", plugin.html).put("script", plugin.script)
-                .put("tools", plugin.tools).put("webSearch", plugin.webSearch))
+                .put("tools", plugin.tools).put("webSearch", plugin.webSearch)
+            plugin.provider?.let { item.put("provider", it) }
+            array.put(item)
         }
     }
 }
@@ -109,10 +114,12 @@ internal class NekoAgentPluginStore(context: Context) {
     )
 
     private fun signature(plugin: NekoAgentPlugin?): String? = plugin?.let {
-        JSONObject().put("id", it.id).put("name", it.name).put("version", it.version)
+        val value = JSONObject().put("id", it.id).put("name", it.name).put("version", it.version)
             .put("description", it.description).put("enabled", it.enabled).put("theme", it.theme)
             .put("html", it.html).put("script", it.script).put("tools", it.tools)
-            .put("webSearch", it.webSearch).toString()
+            .put("webSearch", it.webSearch)
+        it.provider?.let { provider -> value.put("provider", provider) }
+        value.toString()
     }
 
     private fun checkTools(parsed: NekoAgentPlugin, existing: List<NekoAgentPlugin>) {
@@ -193,7 +200,7 @@ internal class NekoAgentPluginStore(context: Context) {
         val content = JSONObject().put("id", plugin.id).put("name", plugin.name).put("version", plugin.version)
             .put("description", plugin.description).put("enabled", plugin.enabled).put("theme", plugin.theme)
             .put("html", plugin.html).put("script", plugin.script).put("tools", plugin.tools)
-            .put("webSearch", plugin.webSearch).toString()
+            .put("webSearch", plugin.webSearch).apply { plugin.provider?.let { put("provider", it) } }.toString()
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
         try { stream.write(content.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
@@ -306,8 +313,9 @@ internal class NekoAgentPluginStore(context: Context) {
         val script = obj.optString("script", "")
         val theme = validateTheme(obj.optJSONObject("theme"))
         val tools = validateTools(obj.optJSONArray("tools"))
-        require(html.isNotBlank() || script.isNotBlank() || tools.length() > 0 || theme.length() > 0) {
-            "插件至少需要 html、script、tools 或 theme 之一"
+        val provider = if (obj.has("provider")) validateProvider(obj.opt("provider")) else null
+        require(html.isNotBlank() || script.isNotBlank() || tools.length() > 0 || theme.length() > 0 || provider != null) {
+            "插件至少需要 html、script、tools、theme 或 provider 之一"
         }
         return NekoAgentPlugin(
             id = id,
@@ -320,7 +328,37 @@ internal class NekoAgentPluginStore(context: Context) {
             script = script,
             tools = tools,
             webSearch = obj.optBoolean("webSearch", false),
+            provider = provider,
         )
+    }
+
+    private fun validateProvider(raw: Any?): JSONObject {
+        val provider = raw as? JSONObject ?: throw IllegalArgumentException("provider 必须是对象")
+        val keys = provider.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            require(key in PROVIDER_KEYS) { "provider 非法键：$key" }
+        }
+        val protocol = provider.opt("protocol") as? String
+            ?: throw IllegalArgumentException("provider.protocol 必须是 $PROVIDER_PROTOCOL")
+        require(protocol == PROVIDER_PROTOCOL) { "provider.protocol 必须是 $PROVIDER_PROTOCOL" }
+        val endpoint = provider.opt("endpoint") as? String
+            ?: throw IllegalArgumentException("provider.endpoint 必须是字符串")
+        val uri = runCatching { URI(endpoint) }.getOrNull()
+        require(uri != null && uri.isAbsolute && uri.scheme.equals("https", ignoreCase = true) &&
+            !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
+            "provider.endpoint 必须是无用户名、密码、query 或 fragment 的 HTTPS 地址"
+        }
+        val models = JSONArray()
+        if (provider.has("models")) {
+            val rawModels = provider.opt("models") as? JSONArray ?: throw IllegalArgumentException("provider.models 必须是数组")
+            for (index in 0 until rawModels.length()) {
+                val model = rawModels.opt(index) as? String ?: throw IllegalArgumentException("provider.models[$index] 必须是字符串")
+                require(MODEL_ID_RE.matches(model)) { "provider.models[$index] 格式无效" }
+                models.put(model)
+            }
+        }
+        return JSONObject().put("protocol", protocol).put("endpoint", endpoint).put("models", models)
     }
 
     private fun validateTheme(raw: JSONObject?): JSONObject {
@@ -403,6 +441,7 @@ internal class NekoAgentPluginStore(context: Context) {
             .put("script", plugin.script)
             .put("tools", plugin.tools)
             .put("webSearch", plugin.webSearch)
+            .apply { plugin.provider?.let { put("provider", it) } }
         val atomic = AtomicFile(pluginFile(plugin.id)!!)
         val stream = atomic.startWrite()
         try {
@@ -431,6 +470,7 @@ internal class NekoAgentPluginStore(context: Context) {
             script = obj.optString("script", ""),
             tools = obj.optJSONArray("tools") ?: JSONArray(),
             webSearch = obj.optBoolean("webSearch", false),
+            provider = if (obj.has("provider")) validateProvider(obj.opt("provider")) else null,
         )
     }.getOrNull()
 
@@ -456,9 +496,12 @@ internal class NekoAgentPluginStore(context: Context) {
 
         private const val DIR_NAME = "neko_agent_plugins"
         private const val MAX_TOTAL_BYTES = 2L * 1024 * 1024
+        private const val PROVIDER_PROTOCOL = "openai-compatible"
         internal val ID_RE = Regex("^[a-z][a-z0-9-]{0,27}$")
         internal val TOOL_RE = Regex("^[a-z][a-z0-9_]{0,24}$")
+        private val MODEL_ID_RE = Regex("^[A-Za-z0-9._:/-]{1,128}$")
         internal val COLOR_RE = Regex("^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+        private val PROVIDER_KEYS = setOf("protocol", "endpoint", "models")
         internal val THEME_KEYS = setOf(
             "rail", "sidebar", "surface", "panel", "composer", "text",
             "muted", "accent", "accentText", "bubble", "border",

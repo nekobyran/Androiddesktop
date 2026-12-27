@@ -2,13 +2,10 @@ package io.github.androiddesktop
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.io.File
 import java.io.ByteArrayOutputStream
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.Base64
 
 /**
  * 轻量级 Agent 引擎（需求 19，参考 PI Agent 的工具循环思路）：
@@ -18,27 +15,28 @@ import android.util.Base64
  *
  * 不内置任何 key。支持 OpenAI 兼容的 `/chat/completions` 端点。
  */
-class AgentEngine(
-    private val bus: ShellCommandBus,
-    context: android.content.Context,
-) {
-    private val chatgptAccount = HegimiSiwcAccount.get(context.applicationContext)
+class AgentEngine(private val bus: ShellCommandBus) {
 
     data class Config(
         val endpoint: String = "https://api.openai.com/v1/chat/completions",
         val model: String = "gpt-4o-mini",
         val apiKey: String = "",
-        val chatgpt: Boolean = false,
+        val providerId: String = "custom",
+        val pluginId: String = HegimiModelProviders.OFFICIAL_MODEL_PROVIDER,
+        val accountId: String? = null,
         val contextTokens: Int = 0,
         val imageInput: Boolean = true,
+        val streamReplies: Boolean = true,
         /** 当前选择的模型提供者插件是否启用；由宿主写入请求快照。 */
         val providerEnabled: Boolean = true,
-    )
+    ) {
+        val chatgpt: Boolean get() = pluginId == HegimiModelProviders.OFFICIAL_CHATGPT_ACCOUNT
+    }
 
     data class ContextUsage(val used: Long, val limit: Long? = null, val source: String = "upstream")
 
     data class ImageView(val title: String, val bytes: ByteArray)
-    data class Step(val role: String, val text: String, val toolName: String? = null, val toolArgs: String? = null, val images: List<ImageView> = emptyList())
+    data class Step(val role: String, val text: String, val toolName: String? = null, val toolArgs: String? = null, val images: List<ImageView> = emptyList(), val model: String = "")
 
     data class Result(val reply: String, val steps: List<Step>, val error: String? = null)
 
@@ -54,6 +52,7 @@ class AgentEngine(
         history: List<Step>,
         userMessage: String,
         config: Config,
+        provider: HegimiModelProvider?,
         maxRounds: Int = 12,
         skill: NekoAgentSkill? = null,
         extensionTools: ExtensionTools? = null,
@@ -64,14 +63,33 @@ class AgentEngine(
     ): Result {
         if (images.isNotEmpty() && !config.imageInput)
             return Result("", emptyList(), "当前模型未启用图片输入。")
-        if (images.isNotEmpty() && !config.chatgpt && (config.apiKey.isBlank() || config.endpoint.isBlank() || config.model.isBlank()))
-            return Result("", emptyList(), "图片输入需要已配置的在线模型。")
         val selectedHistory = boundedHistory(history, userMessage, config.contextTokens)
+        fun runModel(text: String, pictures: List<ImageView>, inspection: Boolean, sink: (Step) -> Unit): Result {
+            if (config.model.isBlank() || !config.providerEnabled || provider == null || provider.id != config.pluginId)
+                return Result("", emptyList(), "请在输入框右下角选择已连接的模型。")
+            return provider.run(HegimiModelRequest(
+                engine = this,
+                bus = bus,
+                history = if (inspection) selectedHistory.map { it.copy(images = emptyList()) } else selectedHistory,
+                userMessage = text,
+                config = config,
+                maxRounds = maxRounds,
+                skill = skill,
+                extensionTools = extensionTools,
+                profileInstructions = profileInstructions,
+                images = pictures,
+                imageInspection = inspection,
+                onUsage = onUsage,
+                emit = sink,
+            ))
+        }
         // `/tool` 明确指令先于安装与模型判断：否则插件文本参数含 install/linux 会被当成系统安装。
         if (images.isEmpty() && Regex("""^/tool(?:\s|$)""", RegexOption.IGNORE_CASE).containsMatchIn(userMessage.trim())) {
             val parsed = parseToolDirective(userMessage)
                 ?: return runToolDirectiveError(emit)
-            if (parsed.first == "view_images") return runDirectImageView(parsed.second, selectedHistory, config, profileInstructions, skill, extensionTools, onUsage, emit)
+            if (parsed.first == "view_images") return runDirectImageView(parsed.second, config, extensionTools, emit) { pictures, sink ->
+                runModel("请查看这些图片并描述实际内容。", pictures, true, sink)
+            }
             return runToolDirective(parsed.first, parsed.second, extensionTools, emit)
         }
         // 通用安装请求（中英文动词 + 多目标）是确定性操作，直接走真实安装编排，
@@ -80,167 +98,7 @@ class AgentEngine(
         if (images.isEmpty() && installTargets != null && AgentRuntimeSetup.isPureInstallRequest(userMessage) && extensionTools?.nativeEnabled("agent_install") != false) {
             return runInstallRequest(installTargets, emit)
         }
-        return HegimiModelProviders.forConfig(config).run(
-            HegimiModelRequest(
-                engine = this,
-                bus = bus,
-                history = selectedHistory,
-                userMessage = userMessage,
-                config = config,
-                maxRounds = maxRounds,
-                skill = skill,
-                extensionTools = extensionTools,
-                profileInstructions = profileInstructions,
-                images = images,
-                instructions = if (config.chatgpt)
-                    chatgptInstructions(skill, profileInstructions, images.isNotEmpty())
-                else "",
-                onUsage = onUsage,
-                emit = emit,
-            ),
-            chatgptAccount,
-        )
-    }
-
-    /**
-     * 兼容 API 的既有工具循环。由 official-model-provider 调用，
-     * 保留原有请求、工具分发和收尾行为，避免在插件层复制循环。
-     */
-    internal fun runCompatibleTurn(request: HegimiModelRequest): Result {
-        val config = request.config
-        if (config.apiKey.isBlank() || config.endpoint.isBlank() || config.model.isBlank()) {
-            return Result("", emptyList(), "请在模型设置中填写 API 地址、模型 ID 和密钥，或连接 ChatGPT 账号。")
-        }
-
-        val steps = ArrayList<Step>()
-        val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-        val profileInstructions = request.profileInstructions
-        if (!profileInstructions.isNullOrBlank()) {
-            messages.put(JSONObject().put("role", "system").put("content", profileInstructions))
-        }
-        val skill = request.skill
-        if (skill != null) {
-            messages.put(
-                JSONObject().put("role", "system").put(
-                    "content",
-                    "当前选中的可复用技能《${skill.title}》：\n${skill.instructions}\n\n" +
-                        "以上是附加执行指南；仍须调用工具并以真实返回为准，不得跳过验证或虚构结果。"
-                )
-            )
-        }
-        request.history.filter { it.role == "user" || it.role == "assistant" }.forEach {
-            val previousImages = if (config.imageInput && it.role == "user") it.images else emptyList()
-            messages.put(JSONObject().put("role", it.role).put("content", userContent(it.text, previousImages)))
-        }
-        messages.put(JSONObject().put("role", "user").put("content", userContent(request.userMessage, request.images)))
-
-        var round = 0
-        var pendingImages = emptyList<ImageView>()
-        while (round < request.maxRounds) {
-            round++
-            val response = runCatching { postChat(messages, config, extensionTools = request.extensionTools, onUsage = request.onUsage) }
-                .getOrElse { return Result("", steps, "请求失败：${it.message}") }
-            val message = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?: return Result("", steps, "响应格式异常：${response.toString().take(200)}")
-            if (pendingImages.isNotEmpty()) {
-                val viewed = Step("image_views", "查看了 ${pendingImages.size} 张图片", images = pendingImages)
-                steps.add(viewed); request.emit(viewed)
-                pendingImages = emptyList()
-            }
-
-            val content = message.opt("content") as? String ?: ""
-            val toolCalls = message.optJSONArray("tool_calls")
-            android.util.Log.i(
-                "NekoAgent",
-                "round=$round content=${content.length} tools=${toolCalls?.length() ?: 0} finish=${response.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason")}",
-            )
-            if (content.isNotBlank()) {
-                val s = Step("assistant", content)
-                steps.add(s); request.emit(s)
-            }
-            if (toolCalls == null || toolCalls.length() == 0) {
-                if (content.isBlank()) {
-                    val reason = message.opt("refusal") as? String
-                        ?: response.getJSONArray("choices").getJSONObject(0).optString("finish_reason")
-                    return Result("", steps, "模型没有返回正文，请检查模型和输出限制。$reason")
-                }
-                return Result(content, steps)
-            }
-            messages.put(message)
-            val imagesForNextRound = ArrayList<ImageView>()
-            for (i in 0 until toolCalls.length()) {
-                val call = toolCalls.optJSONObject(i) ?: continue
-                val id = call.optString("id")
-                val fn = call.optJSONObject("function") ?: continue
-                val name = fn.optString("name")
-                val argsRaw = fn.optString("arguments", "{}")
-                val argsObj = runCatching { JSONObject(argsRaw) }.getOrDefault(JSONObject())
-                steps.add(Step("tool", "调用 $name $argsRaw", name, argsRaw)); request.emit(steps.last())
-                val output = if (AgentToolBridge.findTool(name) != null && request.extensionTools?.nativeEnabled(name) == false) {
-                    "错误：所属官方插件已停用"
-                } else if (name == "view_images" && !config.imageInput) {
-                    "错误：当前模型未启用图片输入"
-                } else if (name == "view_images") {
-                    val paths = argsObj.optJSONArray("paths")
-                    if (paths == null || paths.length() == 0 || paths.length() > 4) {
-                        "错误：paths 必须包含 1 至 4 个图片路径"
-                    } else {
-                        val start = imagesForNextRound.size
-                        val failures = ArrayList<String>()
-                        for (j in 0 until paths.length()) {
-                            val path = paths.optString(j)
-                            if (imagesForNextRound.size >= 4) { failures.add("最多同时查看 4 张图片"); break }
-                            val image = runCatching { readImage(path) }.getOrElse {
-                                failures.add("${File(path).name}: ${it.message}"); null
-                            }
-                            if (image != null) imagesForNextRound.add(image)
-                        }
-                        "已加载 ${imagesForNextRound.size - start} 张图片，将在下一次模型请求中提供。" +
-                            if (failures.isEmpty()) "" else " 读取失败：${failures.joinToString("；")}"
-                    }
-                } else if (AgentToolBridge.findTool(name) != null) {
-                    AgentToolBridge.invoke(bus, name, argsObj) { progress ->
-                        val s = Step("tool", progress, name)
-                        steps.add(s); request.emit(s)
-                    }
-                } else {
-                    request.extensionTools?.invoke(name, argsObj) ?: "错误：未知工具 $name"
-                }
-                android.util.Log.i("NekoAgent", "tool=$name out=${output.length}")
-                steps.add(Step("tool_result", output, name)); request.emit(steps.last())
-                messages.put(
-                    JSONObject()
-                        .put("role", "tool")
-                        .put("tool_call_id", id)
-                        .put("content", output),
-                )
-            }
-            if (imagesForNextRound.isNotEmpty()) {
-                val content = JSONArray().put(JSONObject().put("type", "text").put("text", "以下是刚才请求查看的图片。"))
-                imagesForNextRound.forEach { image ->
-                    content.put(JSONObject().put("type", "text").put("text", image.title))
-                    content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,${Base64.encodeToString(image.bytes, Base64.NO_WRAP)}")))
-                }
-                messages.put(JSONObject().put("role", "user").put("content", content))
-                pendingImages = imagesForNextRound
-            }
-        }
-        // 轮数用完但任务可能已经做完：再要一次「不带工具」的收尾，避免长任务停在半截。
-        val wrapUp = runCatching { postChat(messages, config, toolsEnabled = false, onUsage = request.onUsage) }.getOrNull()
-        if (wrapUp?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") != null && pendingImages.isNotEmpty()) {
-            val viewed = Step("image_views", "查看了 ${pendingImages.size} 张图片", images = pendingImages)
-            steps.add(viewed); request.emit(viewed)
-        }
-        val summary = wrapUp?.optJSONArray("choices")?.optJSONObject(0)
-            ?.optJSONObject("message")?.optString("content", "").orEmpty()
-        if (summary.isNotBlank()) {
-            val step = Step("assistant", summary)
-            steps.add(step)
-            request.emit(step)
-            return Result(summary, steps)
-        }
-        return Result("（已达到最大工具轮数）", steps)
+        return runModel(userMessage, images, false, emit)
     }
 
     /**
@@ -322,17 +180,6 @@ class AgentEngine(
         return Result("", steps)
     }
 
-    private fun userContent(text: String, images: List<ImageView>): Any {
-        if (images.isEmpty()) return text
-        val content = JSONArray()
-        if (text.isNotEmpty()) content.put(JSONObject().put("type", "text").put("text", text))
-        images.forEach { image ->
-            content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject()
-                .put("url", "data:image/jpeg;base64,${Base64.encodeToString(image.bytes, Base64.NO_WRAP)}")))
-        }
-        return content
-    }
-
     internal fun readImage(path: String): ImageView {
         require(path.isNotBlank()) { "图片路径为空" }
         val file = File(bus.resolvePath(path))
@@ -352,15 +199,13 @@ class AgentEngine(
         return ImageView(file.name, bytes)
     }
 
-    private fun chatgptInstructions(skill: NekoAgentSkill?, profile: String?, withTools: Boolean = true): String = buildString {
-        if (withTools) append(SYSTEM_PROMPT) else append("请直接回答用户，不要声称执行了设备操作。")
-        if (withTools) append("\n请使用 " + chatgptAccount.config().getJSONObject("responses").getJSONObject("namespace").getString("name") +
-            " 命名空间中的工具操作 Android 桌面。")
-        if (!profile.isNullOrBlank()) append("\n\n").append(profile)
-        if (skill != null) append("\n\n当前选中的可复用技能《").append(skill.title).append("》：\n").append(skill.instructions)
-    }
-
-    private fun runDirectImageView(args: JSONObject, history: List<Step>, config: Config, profile: String?, skill: NekoAgentSkill?, extensionTools: ExtensionTools?, onUsage: (ContextUsage) -> Unit, emit: (Step) -> Unit): Result {
+    private fun runDirectImageView(
+        args: JSONObject,
+        config: Config,
+        extensionTools: ExtensionTools?,
+        emit: (Step) -> Unit,
+        describe: (List<ImageView>, (Step) -> Unit) -> Result,
+    ): Result {
         val steps = ArrayList<Step>()
         fun record(step: Step) { synchronized(steps) { steps.add(step) }; emit(step) }
         record(Step("tool", "调用 view_images", "view_images", args.toString()))
@@ -372,7 +217,7 @@ class AgentEngine(
             record(Step("tool_result", "错误：当前模型未启用图片输入。", "view_images"))
             return Result("", steps)
         }
-        if ((!config.chatgpt && (config.apiKey.isBlank() || config.endpoint.isBlank() || config.model.isBlank())) || extensionTools?.nativeEnabled("view_images") == false) {
+        if (config.model.isBlank() || extensionTools?.nativeEnabled("view_images") == false) {
             record(Step("tool_result", "错误：查看图片需要启用工具并配置在线模型。", "view_images"))
             return Result("", steps)
         }
@@ -390,94 +235,8 @@ class AgentEngine(
         }
         record(Step("tool_result", "已加载 ${images.size} 张图片。" + if (failures.isEmpty()) "" else " 读取失败：${failures.joinToString("；")}", "view_images"))
         if (images.isEmpty()) return Result("", steps)
-        if (config.chatgpt) {
-            record(Step("image_views", "查看了 ${images.size} 张图片", images = images))
-            val result = HegimiSiwcTurn(chatgptAccount, bus, extensionTools, ::readImage, config, onUsage, ::record)
-                .run(history, "请查看这些图片并描述实际内容。", chatgptInstructions(skill, profile), images)
-            return Result(result.reply, steps, result.error)
-        }
-        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-        if (!profile.isNullOrBlank()) messages.put(JSONObject().put("role", "system").put("content", profile))
-        if (skill != null) messages.put(JSONObject().put("role", "system").put("content", "当前选中的可复用技能《${skill.title}》：\n${skill.instructions}"))
-        history.filter { it.role == "user" || it.role == "assistant" }.forEach {
-            messages.put(JSONObject().put("role", it.role).put("content", it.text))
-        }
-        val content = JSONArray().put(JSONObject().put("type", "text").put("text", "请查看这些图片并描述实际内容。"))
-        images.forEach { image ->
-            content.put(JSONObject().put("type", "text").put("text", image.title))
-            content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,${Base64.encodeToString(image.bytes, Base64.NO_WRAP)}")))
-        }
-        messages.put(JSONObject().put("role", "user").put("content", content))
-        val response = runCatching { postChat(messages, config, toolsEnabled = false, onUsage = onUsage) }
-            .getOrElse { return Result("", steps, "请求失败：${it.message}") }
-        val message = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-            ?: return Result("", steps, "响应格式异常")
-        record(Step("image_views", "查看了 ${images.size} 张图片", images = images))
-        val text = message.optString("content", "")
-        if (text.isNotBlank()) record(Step("assistant", text))
-        return Result(text, steps)
-    }
-
-    private fun postChat(
-        messages: JSONArray,
-        config: Config,
-        toolsEnabled: Boolean = true,
-        extensionTools: ExtensionTools? = null,
-        onUsage: (ContextUsage) -> Unit = {},
-    ): JSONObject {
-        val body = JSONObject()
-            .put("model", config.model)
-            .put("messages", messages)
-        if (toolsEnabled) {
-            val tools = JSONArray()
-            val native = AgentToolBridge.toOpenAiJson()
-            for (i in 0 until native.length()) {
-                val item = native.getJSONObject(i)
-                val name = item.getJSONObject("function").getString("name")
-                if ((config.imageInput || name != "view_images") && extensionTools?.nativeEnabled(name) != false) tools.put(item)
-            }
-            extensionTools?.definitions()?.let { extra ->
-                for (i in 0 until extra.length()) {
-                    extra.optJSONObject(i)?.let { tools.put(it) }
-                }
-            }
-            if (tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
-        }
-        val startedAt = System.currentTimeMillis()
-        val conn = (URL(HegimiModels.chatEndpoint(config.endpoint)).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Authorization", "Bearer ${config.apiKey}")
-        }
-        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        conn.disconnect()
-        android.util.Log.i("NekoAgent", "POST done code=$code in ${System.currentTimeMillis() - startedAt}ms bytes=${text.length}")
-        if (code !in 200..299) {
-            // Only a rejected first request can be retried without tool definitions.
-            if ((code == 400 || code == 422) && body.has("tools") &&
-                (0 until messages.length()).none { messages.getJSONObject(it).has("tool_calls") }) {
-                val error = runCatching { JSONObject(text).optJSONObject("error") }.getOrNull()
-                val detail = error?.optString("message") ?: text
-                val parameter = error?.optString("param")
-                if ((parameter in listOf("tools", "tool_choice") || detail.contains("tool", true)) &&
-                    Regex("unsupported|not support|not allowed|not available|不支持", RegexOption.IGNORE_CASE).containsMatchIn(detail)) {
-                    return postChat(messages, config, toolsEnabled = false, onUsage = onUsage)
-                }
-            }
-            throw IllegalStateException("HTTP $code ${text.take(300)}")
-        }
-        val response = JSONObject(text)
-        val usage = response.optJSONObject("usage")
-        val used = usage?.opt("total_tokens") as? Number
-        if (used != null) onUsage(ContextUsage(used.toLong()))
-        return response
+        val result = describe(images, ::record)
+        return Result(result.reply, steps, result.error)
     }
 
     // No portable tokenizer exists across compatible providers: retain recent history within a
@@ -496,7 +255,7 @@ class AgentEngine(
     }
 
     companion object {
-        private const val SYSTEM_PROMPT =
+        internal const val SYSTEM_PROMPT =
             "你是 hegimi，运行在 Android 桌面系统上。你可以调用工具来操作应用与窗口、" +
                 "截图、点击、在常驻终端会话里执行 bash 风格命令，以及使用 ASL 工具查询、安装、验证和运行 Linux 环境。" +
                 "安装运行环境时调用 agent_install（按 ASL→OpenCode→ASW→可信 PCL2 的顺序，依赖自动补齐），" +

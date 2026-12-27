@@ -1,60 +1,133 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * NEKO AGENT 的 LLM 配置持久化（endpoint / model / key）。
- *
- * 安全边界：key 仅保存在应用私有 SharedPreferences，不写日志、不上传。
- */
+/** Private Android persistence. Public catalogs never contain bearer credentials. */
 class NekoAgentConfigStore(context: Context) {
-    private val prefs = context.applicationContext
-        .getSharedPreferences("neko_agent_config", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("neko_agent_config", Context.MODE_PRIVATE)
+    private val vault = HegimiCredentialVault("hegimi_provider_credentials_v1")
 
-    fun load(): AgentEngine.Config {
-        val chatgpt = prefs.getBoolean(KEY_CHATGPT, false)
-        return withOptions(AgentEngine.Config(
-            endpoint = prefs.getString(KEY_ENDPOINT, null) ?: AgentEngine.Config().endpoint,
-            model = selectedModel(chatgpt),
-            apiKey = prefs.getString(KEY_API_KEY, null).orEmpty(),
-            chatgpt = chatgpt,
-        ))
+    init {
+        if (!prefs.contains(PREFERENCES)) migrate(HegimiSiwcAccount.get(context))
     }
 
-    fun selectedModel(chatgpt: Boolean): String = if (chatgpt)
-        prefs.getString(KEY_CHATGPT_MODEL, null).orEmpty()
-    else prefs.getString(KEY_MODEL, null) ?: AgentEngine.Config().model
+    internal fun records() = JSONObject(prefs.getString(RECORDS, "{}")!!)
+    internal fun preferences() = JSONObject(prefs.getString(PREFERENCES, "{}")!!)
+    internal fun hasKey(id: String) = prefs.contains("credential.$id")
 
-    private fun key(config: AgentEngine.Config): String =
-        (if (config.chatgpt) "chatgpt" else "api:${config.endpoint}") + "\n" + config.model
-
-    fun withOptions(config: AgentEngine.Config, defaultImage: Boolean = true): AgentEngine.Config {
-        val all = JSONObject(prefs.getString(KEY_MODEL_OPTIONS, "{}") ?: "{}")
-        val options = all.optJSONObject(key(config))
-        return config.copy(contextTokens = options?.optInt("contextTokens", 0) ?: 0,
-            imageInput = options?.optBoolean("imageInput", defaultImage) ?: defaultImage)
+    internal fun apiKey(id: String): String {
+        val encrypted = prefs.getString("credential.$id", null) ?: return ""
+        return vault.decode(encrypted).getString("key")
     }
 
-    fun save(config: AgentEngine.Config) {
-        val options = JSONObject(prefs.getString(KEY_MODEL_OPTIONS, "{}") ?: "{}")
-        options.put(key(config), JSONObject().put("contextTokens", config.contextTokens).put("imageInput", config.imageInput))
-        val edit = prefs.edit()
-            .putString(KEY_ENDPOINT, config.endpoint)
-            .putString(KEY_MODEL_OPTIONS, options.toString())
-            .putString(KEY_API_KEY, config.apiKey)
-            .putBoolean(KEY_CHATGPT, config.chatgpt)
-        if (!config.chatgpt || config.model.isNotBlank())
-            edit.putString(if (config.chatgpt) KEY_CHATGPT_MODEL else KEY_MODEL, config.model)
+    internal fun put(id: String, record: JSONObject, secret: String? = null) {
+        val edit = prefs.edit().putString(RECORDS, records().put(id, record).toString())
+        if (secret != null) edit.putString("credential.$id", vault.encode(JSONObject().put("key", secret)))
         edit.apply()
     }
 
-    companion object {
-        private const val KEY_ENDPOINT = "endpoint"
-        private const val KEY_MODEL = "model"
-        private const val KEY_CHATGPT_MODEL = "chatgpt_model"
-        private const val KEY_MODEL_OPTIONS = "model_options"
-        private const val KEY_API_KEY = "api_key"
-        private const val KEY_CHATGPT = "chatgpt"
+    internal fun forget(id: String, preferences: JSONObject) {
+        val next = records().apply { remove(id) }
+        val options = modelOptions().apply { remove(id) }
+        prefs.edit().remove("credential.$id").putString(RECORDS, next.toString())
+            .putString(OPTIONS, options.toString()).putString(PREFERENCES, preferences.toString()).apply()
+    }
+
+    internal fun setPreferences(value: JSONObject) {
+        prefs.edit().putString(PREFERENCES, value.toString()).apply()
+    }
+
+    private fun modelOptions() = JSONObject(prefs.getString(OPTIONS, "{}")!!)
+
+    internal fun withOptions(config: AgentEngine.Config, item: JSONObject): AgentEngine.Config {
+        val value = modelOptions().optJSONObject(config.providerId)?.optJSONObject(config.model)
+        val limit = value?.optInt("contextTokens") ?: 0
+        return config.copy(
+            contextTokens = limit.takeIf { it > 0 } ?: item.optInt("contextTokens", 0),
+            streamReplies = config.chatgpt || value?.optBoolean("streamReplies", true) != false,
+            imageInput = item.optBoolean("imageInput", true) && (value?.optBoolean("imageInput", true) ?: true),
+        )
+    }
+
+    internal fun saveOptions(config: AgentEngine.Config) {
+        val all = modelOptions()
+        val provider = all.optJSONObject(config.providerId) ?: JSONObject()
+        provider.put(config.model, JSONObject().put("contextTokens", config.contextTokens)
+            .put("imageInput", config.imageInput)
+            .put("streamReplies", config.streamReplies))
+        prefs.edit().putString(OPTIONS, all.put(config.providerId, provider).toString()).apply()
+    }
+
+    /** Host configuration import, also used by local instrumentation. */
+    fun save(config: AgentEngine.Config) {
+        val id = config.providerId
+        if (config.apiKey.isBlank()) {
+            forget(id, JSONObject())
+            return
+        }
+        put(id, JSONObject().put("plugin", config.pluginId).put("name", "自定义 API")
+            .put("endpoint", config.endpoint)
+            .put("manual", JSONArray().put(config.model)), config.apiKey)
+        saveOptions(config)
+        setPreferences(JSONObject().put("selected", selection(id, config.model)))
+    }
+
+    fun load(): AgentEngine.Config {
+        val selected = preferences().optJSONObject("selected") ?: return AgentEngine.Config(model = "")
+        val id = selected.getString("provider")
+        val record = records().optJSONObject(id) ?: return AgentEngine.Config(model = "")
+        val model = selected.getString("model")
+        return withOptions(AgentEngine.Config(providerId = id, pluginId = record.getString("plugin"),
+            endpoint = record.optString("endpoint"), model = model, apiKey = apiKey(id)), JSONObject())
+    }
+
+    private fun selection(id: String, model: String) = JSONObject().put("provider", id).put("model", model)
+
+    private fun migrate(account: HegimiSiwcAccount) {
+        val records = JSONObject()
+        val next = JSONObject()
+        val edit = prefs.edit()
+        val secret = prefs.getString("api_key", null).orEmpty()
+        val endpoint = prefs.getString("endpoint", null) ?: AgentEngine.Config().endpoint
+        val apiModel = prefs.getString("model", null) ?: AgentEngine.Config().model
+        val accountId = account.activeAccountId()
+        if (secret.isNotBlank()) {
+            val manual = JSONArray()
+            if (MODEL_ID.matches(apiModel)) {
+                manual.put(apiModel)
+                if (!prefs.getBoolean("chatgpt", false)) next.put("selected", selection("custom", apiModel))
+            }
+            records.put("custom", JSONObject().put("name", "自定义 API")
+                .put("plugin", HegimiModelProviders.OFFICIAL_MODEL_PROVIDER)
+                .put("endpoint", endpoint).put("manual", manual))
+            edit.putString("credential.custom", vault.encode(JSONObject().put("key", secret)))
+        }
+        if (accountId != null && prefs.getBoolean("chatgpt", false)) {
+            val model = account.legacyModel() ?: prefs.getString("chatgpt_model", null).orEmpty()
+            if (MODEL_ID.matches(model)) next.put("selected", selection("chatgpt.$accountId", model))
+        }
+        val old = JSONObject(prefs.getString("model_options", "{}")!!)
+        val options = JSONObject()
+        old.keys().forEach { key ->
+            val provider = when (key.substringBefore('\n')) {
+                "chatgpt" -> accountId?.let { "chatgpt.$it" }
+                "api:$endpoint" -> "custom"
+                else -> null
+            } ?: return@forEach
+            val entry = options.optJSONObject(provider) ?: JSONObject()
+            options.put(provider, entry.put(key.substringAfter('\n'), old.get(key)))
+        }
+        listOf("endpoint", "api_key", "model", "chatgpt_model", "chatgpt", "model_options").forEach { edit.remove(it) }
+        edit.putString(RECORDS, records.toString()).putString(PREFERENCES, next.toString())
+            .putString(OPTIONS, options.toString()).apply()
+    }
+
+    internal companion object {
+        private const val RECORDS = "providers"
+        private const val PREFERENCES = "picker"
+        private const val OPTIONS = "provider_options"
+        val MODEL_ID = Regex("[A-Za-z0-9._:/-]{1,128}")
     }
 }

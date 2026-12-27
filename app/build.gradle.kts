@@ -15,8 +15,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 191
-        versionName = "0.8.0"
+        versionCode = 193
+        versionName = "0.8.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -168,6 +168,7 @@ androidComponents {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(files("libs/ainavol-embedded-agent-v1-api24.aar"))
+    implementation(files("libs/ainavol-model-picker-v1-api24.aar"))
     implementation("com.github.junrar:junrar:8.1.2")
     val media3Version = "1.11.0"
     implementation("androidx.media3:media3-exoplayer:$media3Version")

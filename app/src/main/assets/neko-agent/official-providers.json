@@ -1,0 +1,108 @@
+[
+  {
+    "id": "official-openai",
+    "name": "OpenAI",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://api.openai.com/v1"
+    }
+  },
+  {
+    "id": "official-claude",
+    "name": "Anthropic Claude",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://api.anthropic.com/v1",
+      "anthropicCatalogVersion": "2026-10-21"
+    }
+  },
+  {
+    "id": "official-deepseek",
+    "name": "DeepSeek",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://api.deepseek.com/v1"
+    }
+  },
+  {
+    "id": "official-opencode",
+    "name": "OpenCode",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://opencode.ai/inference/openai/v1"
+    }
+  },
+  {
+    "id": "official-moonshot",
+    "name": "Kimi",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://api.moonshot.cn/v1"
+    }
+  },
+  {
+    "id": "official-zhipu",
+    "name": "智谱 GLM",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://open.bigmodel.cn/api/paas/v4"
+    }
+  },
+  {
+    "id": "official-siliconflow",
+    "name": "硅基流动",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://api.siliconflow.cn/v1"
+    }
+  },
+  {
+    "id": "official-mistral",
+    "name": "Mistral AI",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://api.mistral.ai/v1"
+    }
+  },
+  {
+    "id": "official-openrouter",
+    "name": "OpenRouter",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://openrouter.ai/api/v1"
+    }
+  },
+  {
+    "id": "official-gemini",
+    "name": "Google Gemini",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai"
+    }
+  },
+  {
+    "id": "official-groq",
+    "name": "Groq",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://api.groq.com/openai/v1"
+    }
+  },
+  {
+    "id": "official-ollama",
+    "name": "Ollama 本机",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "http://127.0.0.1:11434/v1",
+      "local": true
+    }
+  },
+  {
+    "id": "official-model-provider",
+    "name": "自定义兼容 API",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": ""
+    }
+  }
+]

@@ -75,7 +75,7 @@ internal class HegimiAinavolTurn(
         var host = 0L
         var operation = 0L
         try {
-            val model = config.model.ifBlank { account.selectedModel() ?: "" }
+            val model = config.model
             if (model.isBlank()) return result(error = "请先选择 ChatGPT 模型。")
             if (!account.isConnected()) return result(error = "请先连接 ChatGPT 账号。")
             val endpoint = account.config().optString(

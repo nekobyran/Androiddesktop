@@ -44,6 +44,28 @@ internal class NekoAgentImageViews(context: Context) {
         return "data:image/jpeg;base64," + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
     }
 
+    internal fun saveSnapshot(sessionId: String, frame: android.graphics.Bitmap): String {
+        val bytes = java.io.ByteArrayOutputStream()
+        try {
+            check(frame.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes)) { "无法编码网页画面" }
+        } finally { frame.recycle() }
+        val directory = sessionDirectory(sessionId)
+        check(directory.isDirectory || directory.mkdirs()) { "无法保存网页画面" }
+        require(directory.listFiles().orEmpty().sumOf { it.length() } + bytes.size() <= 20L * 1024 * 1024) {
+            "本会话图片已达 20 MiB 上限"
+        }
+        val key = UUID.randomUUID().toString()
+        File(directory, "$key.png").outputStream().use { bytes.writeTo(it) }
+        return "page:$key"
+    }
+
+    internal fun readSnapshot(sessionId: String, ref: String): String {
+        val id = ref.removePrefix("page:")
+        require(id.matches(ID)) { "批注图不存在" }
+        val file = File(sessionDirectory(sessionId), "$id.png")
+        return "data:image/png;base64," + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+    }
+
     fun deleteSession(sessionId: String) { sessionDirectory(sessionId).deleteRecursively() }
 
     fun deleteAttachments(sessionId: String, attachments: List<Attachment>) {

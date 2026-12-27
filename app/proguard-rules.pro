@@ -1,6 +1,8 @@
 # JNI symbols are derived from these class and method names, so R8 must not rename them.
 -keep class io.github.androiddesktop.DesktopCoreNative { *; }
 -keep class io.github.androiddesktop.RemotePairingNative { *; }
+-keep class io.github.androiddesktop.HegimiGoalsNative { native <methods>; }
+-keep class io.github.androiddesktop.HegimiReplyPlugin { native <methods>; }
 
 # Launched by name through app_process.
 -keep class io.github.androiddesktop.ShellCoreMain {

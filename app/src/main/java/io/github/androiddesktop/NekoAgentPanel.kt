@@ -49,9 +49,11 @@ class NekoAgentPanel(
     context: Context,
     private val bus: ShellCommandBus,
     private val workspace: NekoAgentWorkspace,
-    private val configStore: NekoAgentConfigStore? = null,
+    configStore: NekoAgentConfigStore = NekoAgentConfigStore(context),
+    browserFactory: HegimiBrowserFactory? = null,
     private val onStatus: (String) -> Unit = {},
     private val onPickImage: ((Uri?, String?) -> Unit) -> Unit = { done -> done(null, null) },
+    private val onPickFile: ((Uri?, String?) -> Unit) -> Unit = { done -> done(null, null) },
     private val onPickPlugin: ((Uri) -> Unit) -> Unit = {},
     private val onPickChatgptAuth: ((Uri) -> Unit) -> Unit = {},
     private val onWebAppAction: (Int, String, String, JSONObject, (JSONObject) -> Unit) -> Unit =
@@ -59,7 +61,9 @@ class NekoAgentPanel(
     private val onWebAppAgentResult: (Int, String, JSONObject) -> Unit = { _, _, _ -> },
 ) : FrameLayout(context) {
 
-    private val engine = AgentEngine(bus, context)
+    private var activeId: String = ""
+    private val sessions = ArrayList<Session>()
+    private val engine = AgentEngine(bus)
     private val imageViews = NekoAgentImageViews(context)
     private val userImages = NekoAgentUserImages(engine, imageViews)
     private val skillLibrary = NekoAgentSkillLibrary(context)
@@ -82,13 +86,23 @@ class NekoAgentPanel(
                 .bufferedReader(Charsets.UTF_8).use { it.readText() },
         )
     }
-    private val officialPlugins = listOf(
+    private val chatgptAccount = HegimiChatGptPlugin(context)
+    private val providers = HegimiProviderCatalog(context, configStore, chatgptAccount,
+        installed = ::providerContributions,
+        changed = { NekoSharedPlugins.notifyChanged() }, report = ::notice)
+    private val config get() = providers.active
+    private val goals = HegimiGoalsPlugin(context)
+    private var sharedBrowserInstance: String? = null
+    private val contributions = HegimiWorkspacePlugins(this, workspace, onPickFile, browserFactory,
+        share = ::shareWorkspacePage, manage = { runCatching { showPluginManager() } }, invalidate = ::invalidateWebAppSource,
+        activeSession = { activeId }, emit = ::postEvent, update = ::sendState, notice = ::notice)
+    private val officialPlugins = providers.plugins + HegimiWorkspacePlugins.plugins + listOf(
+        Triple(HegimiReplyPlugin.ID, "回复排版", "阅读表格、复制代码或把回复中的列表转为计划草稿"),
         Triple("official-commands", "自定义命令", "在快捷操作中编辑模板，用斜杠命令和参数生成提示词"),
         Triple("official-session-tools", "会话分支与摘录", "从指定消息创建独立会话，或按范围复制 Markdown 记录"),
         Triple(OFFICIAL_LINUX_PANEL_ID, "ASL Linux 面板", "显示 Linux 环境状态与安装入口"),
         Triple(OFFICIAL_ACTIVITY_PANEL_ID, "工具活动面板", "显示当前会话的工具活动并打开工具列表"),
         Triple(OFFICIAL_CHATGPT_PANEL_ID, "ChatGPT 账号", "登录账号、选择模型、发起对话并查看计划用量"),
-        Triple(HegimiModelProviders.id(false), "兼容 API 模型", "配置服务地址与密钥、选择模型并发起对话"),
         Triple(OFFICIAL_EXTENSIONS_PANEL_ID, "hegimi 扩展", "模型上下文、OpenCode、开发者列表与电脑操作速度"),
         Triple("official-desktop", "桌面与浏览器", "应用、窗口、浏览器及电脑操作工具"),
         Triple("official-terminal", "终端与运行环境", "终端、Linux 和运行环境安装工具"),
@@ -101,27 +115,14 @@ class NekoAgentPanel(
     }
     private fun nativeEnabled(name: String) = officialPluginPrefs.getBoolean(nativePlugin(name), true)
     private val linuxEnvironment = bus.linuxEnvironment()
-    private val chatgptAccount = HegimiSiwcAccount.get(context)
-    private data class AccountConnection(val id: String, val connected: Boolean)
-    private var accountConnection = AccountConnection(
-        chatgptAccount.activeAccountId().orEmpty(),
-        chatgptAccount.isConnected(),
-    )
     private val chatgptListener: () -> Unit = {
         runOnUi {
-            val next = AccountConnection(
-                chatgptAccount.activeAccountId().orEmpty(),
-                chatgptAccount.isConnected(),
-            )
-            if (next != accountConnection) {
-                accountConnection = next
-                clearModels()
-                if (config.chatgpt) {
-                    val nextConfig = config.copy(model = chatgptAccount.selectedModel().orEmpty())
-                    config = configStore?.withOptions(nextConfig) ?: nextConfig.copy(contextTokens = 0, imageInput = true)
-                }
-                // Refresh the ChatGPT catalog on login/reconnect without changing the API source.
-                if (next.connected) refreshModels(config.copy(chatgpt = true))
+            chatgptAccount.updateView()?.let { previous ->
+                providers.cancel(previous)
+                sessions.filter { it.busy && it.usageSource == previous }
+                    .forEach { stopTurn(it, announce = false) }
+                providers.sync()
+                if (chatgptAccount.connected) providers.refresh(chatgptAccount.providerId)
             }
             sendState()
         }
@@ -129,16 +130,7 @@ class NekoAgentPanel(
     private val sessionPrefs = context.applicationContext
         .getSharedPreferences("neko_agent_sessions", Context.MODE_PRIVATE)
 
-    private var config: AgentEngine.Config = configStore?.load() ?: AgentEngine.Config()
-    private var models = emptyList<HegimiModels.Item>()
-    private var modelsLoading = false
-    private var modelsError = ""
-    private var modelsSource = ""
-    private var modelsPendingSource = ""
-    private var modelsRequest = 0
     @Volatile private var lastOpenCodeStatus = ""
-    private val sessions = ArrayList<Session>()
-    private var activeId: String = ""
 
     private val webView = WebView(context)
     private val portLock = Any()
@@ -167,7 +159,24 @@ class NekoAgentPanel(
         if (isAttachedToWindow) sendState()
     }
 
-    private val pluginChangeListener: () -> Unit = { sendState() }
+    private fun providerContributions(): List<NekoAgentPlugin> =
+        pluginStore.committedList().filter { it.provider != null }.map { installed ->
+            val running = runtimePlugins[installed.id]
+            installed.copy(enabled = installed.enabled && running?.enabled == true &&
+                installed.provider.toString() == running.provider.toString())
+        }
+
+    private val pluginChangeListener: () -> Unit = {
+        runOnUi {
+            if (!disposed) {
+                providers.sync()
+                sessions.filter { it.busy && it.usageSource.isNotBlank() && !providers.permits(it.usageSource, it.usageModel) }
+                    .forEach { stopTurn(it, announce = false) }
+                contributions.sync()
+                sendState()
+            }
+        }
+    }
 
     init {
         NekoSharedPlugins.addChangeListener(pluginChangeListener)
@@ -178,12 +187,12 @@ class NekoAgentPanel(
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) refreshDisplayProfile()
         }
         loadSessions()
+        providers.sync()
         configureWebView()
         refreshDisplayProfile()
         webView.loadUrl(MAIN_PAGE)
-        chatgptAccount.addListener(chatgptListener)
-        chatgptAccount.refresh()
-        if (config.chatgpt && chatgptAccount.isConnected()) refreshModels(config)
+        chatgptAccount.attach(chatgptListener)
+        if (chatgptAccount.connected) providers.refresh(chatgptAccount.providerId)
         val servers = mcp.servers()
         for (i in 0 until servers.length()) checkMcp(servers.getJSONObject(i).getString("id"))
     }
@@ -258,8 +267,8 @@ class NekoAgentPanel(
         val stream = runCatching { context.assets.open(asset) }.getOrNull()
             ?: return denied("text/plain", 404, "Not Found")
         return WebResourceResponse(
-            MIME_TYPES[path] ?: "application/octet-stream",
-            ENCODINGS[path],
+            MIME_TYPES.getValue(path.substringAfterLast('.')),
+            if (path.endsWith(".ttf")) null else "utf-8",
             200,
             "OK",
             mapOf("Cache-Control" to "no-store"),
@@ -295,6 +304,7 @@ class NekoAgentPanel(
     }
 
     private fun closePort() {
+        contributions.hideBrowser()
         val port = synchronized(portLock) {
             if (disposed) pluginHostReady.cancel(false)
             else if (pluginHostReady.isDone) pluginHostReady = CompletableFuture()
@@ -329,6 +339,9 @@ class NekoAgentPanel(
 
     private fun handlePageMessage(text: String) {
         val message = runCatching { JSONObject(text) }.getOrNull() ?: return
+        if (message.optString("action").startsWith("workspace-note-") &&
+            (!contributions.enabled(HegimiWorkspacePlugins.NOTES) ||
+                message.optString("sessionId") != activeId)) return
         when (val action = message.optString("action")) {
             "ready" -> {
                 pageReady = true
@@ -344,6 +357,8 @@ class NekoAgentPanel(
             "delete-profile" -> deleteProfile(message.optString("id"))
             "select-profile" -> selectProfile(message.optString("id"))
             "create-subagent-session" -> createSubagentSession(message)
+            "workspace-plugin" -> contributions.handle(message)
+            "goal-save" -> saveGoal(message)
             "workspace-refresh" -> previewWorkspace(message.optString("artifactId"))
             "load-image-view" -> loadImageView(message.optString("sessionId"), message.optString("attachmentId"))
             "pick-user-image" -> pickUserImage(message.optString("sessionId"))
@@ -357,36 +372,21 @@ class NekoAgentPanel(
                 if (!workspace.deleteNote(activeId, message.optString("id"))) notice("批注不存在或已删除", error = true)
                 sendState()
             }
-            "workspace-note-send" -> workspace.noteText(activeId, message.optString("id"))?.let { handleSend(it) }
+            "workspace-note-send" -> workspace.noteText(activeId, message.optString("id"))?.let {
+                handleSend(it, message.getString("sessionId"), expected = message)
+            }
             "select-session" -> selectSession(message.optString("id"))
             "rename-session" -> renameSession(message.optString("id"), message.optString("title"))
             "delete-session" -> deleteSession(message.optString("id"))
             "send" -> handleSend(message.optString("text"), message.optString("sessionId", activeId),
-                message.optString("requestId"), includePending = true)
+                message.optString("requestId"), includePending = true, expected = message)
             "stop" -> stopTurn()
             "plugin-linux-setup" -> {
                 if (officialPluginPrefs.getBoolean(OFFICIAL_LINUX_PANEL_ID, true) && runtimePlugins[OFFICIAL_LINUX_PANEL_ID]?.enabled == true) {
                     startLinuxSetup()
                 } else notice("Linux 面板未启用", error = true)
             }
-            "save-config" -> saveConfig(message)
-            "refresh-models" -> refreshModels()
-            "gpt-use" -> {
-                if (!chatgptAccount.pluginEnabled()) {
-                    notice("请先启用 ChatGPT 账号插件", error = true); return
-                }
-                val next = config.copy(chatgpt = true,
-                    model = chatgptAccount.selectedModel().orEmpty())
-                config = if (config.chatgpt) next else configStore?.withOptions(next) ?: next
-                clearModels()
-                configStore?.save(config)
-                notice("已切换到 ChatGPT 对话")
-                if (chatgptAccount.isConnected()) refreshModels(config) else sendState()
-            }
-            "gpt-refresh" -> chatgptAccount.refresh()
-            "gpt-login" -> chatgptAccount.login()
-            "gpt-cancel" -> chatgptAccount.cancel()
-            "gpt-logout" -> chatgptAccount.logout()
+            "model-provider" -> providers.handle(message)
             "plugin-chatgpt-action" -> handleChatgptAction(message)
             "plugin-extensions-action" -> handleExtensionsAction(message)
             "save-skill" -> saveSkill(message)
@@ -495,10 +495,14 @@ class NekoAgentPanel(
                     } finally {
                         pending.done.complete(Unit)
                     }
+                    if (runtimePlugins[id]?.provider != null) providers.sync()
                     sendState()
                 }
             }
-            "plugin-runtime-remove" -> { runtimePlugins.remove(message.optString("pluginId")); sendState() }
+            "plugin-runtime-remove" -> {
+                if (runtimePlugins.remove(message.optString("pluginId"))?.provider != null) providers.sync()
+                sendState()
+            }
             "save-mcp" -> runCatching { mcp.save(message.optString("id").trim(), message.optString("url").trim(), message.optString("token").trim()) }
                 .onSuccess { checkMcp(message.optString("id").trim()) }
                 .onFailure { notice("MCP 配置失败：${it.message}", error = true) }
@@ -524,9 +528,10 @@ class NekoAgentPanel(
                 .put("sessionId", activeId)
                 .put("busy", activeSession()?.busy == true)
                 .put("profiles", profilesJson())
-                .put("workspace", workspace.state(activeId))
-                .put("config", configJson())
-                .put("models", modelsJson())
+                .put("workspace", contributions.state(activeId))
+                .put("goals", if (contributions.enabled(HegimiWorkspacePlugins.GOALS)) goals.state(activeId) else JSONObject.NULL)
+                .put("config", providers.configJson())
+                .put("models", providers.json())
                 .put("contextUsage", contextUsageJson())
                 .put("chatgpt", chatgptState())
                 .put("extensions", extensionsJson())
@@ -543,13 +548,22 @@ class NekoAgentPanel(
 
     private fun sessionsJson(): JSONArray {
         val array = JSONArray()
+        val formatted = contributions.enabled(HegimiReplyPlugin.ID)
+        // The sidebar only previews subagents belonging to the active conversation.
+        val family = activeSession()?.parentSessionId ?: activeId
         sessions.forEach { session ->
             val messages = JSONArray()
-            session.messages.forEach { message ->
+            val includeHistory = session.id == activeId || session.parentSessionId == family
+            if (includeHistory) session.messages.forEach { message ->
                 messages.put(
                     JSONObject()
                         .put("role", message.role)
                         .put("text", message.text)
+                        .put("attribution", message.attribution)
+                        .apply {
+                            if (session.id == activeId && formatted && message.role == "assistant")
+                                put("presentation", message.presentation)
+                        }
                         .put("toolName", message.toolName)
                         .put("toolArgs", message.toolArgs)
                         .put("attachments", attachmentsJson(message.attachments)),
@@ -564,6 +578,7 @@ class NekoAgentPanel(
                     .put("parentSessionId", session.parentSessionId ?: "")
                     .put("subagent", session.parentSessionId != null)
                     .put("busy", session.busy)
+                    .put("partial", if (session.id == activeId) session.partial.toString() else "")
                     .put("pendingImages", attachmentsJson(session.pendingImages))
                     .put("pendingImageLoading", session.pendingImageLoading)
                     .put("messages", messages),
@@ -579,43 +594,27 @@ class NekoAgentPanel(
         }
     }
 
-    private fun providerEnabled(chatgpt: Boolean): Boolean =
-        officialPluginPrefs.getBoolean(HegimiModelProviders.id(chatgpt), true)
+    private fun canSendImages() = config.providerEnabled && config.imageInput
 
-    private fun configJson(): JSONObject = JSONObject()
-        .put("providerEnabled", providerEnabled(false))
-        .put("chatgptEnabled", providerEnabled(true))
-        .put("endpoint", config.endpoint)
-        .put("model", config.model)
-        .put("hasKey", config.apiKey.isNotBlank())
-        .put("chatgpt", config.chatgpt)
-        .put("contextTokens", config.contextTokens)
-        .put("imageInput", effectiveImageInput())
-
-    private fun modelSource(value: AgentEngine.Config): String =
-        if (value.chatgpt) "chatgpt" else "api:${value.endpoint}"
-
-    private fun effectiveImageInput(): Boolean {
-        if (!config.imageInput || !providerEnabled(config.chatgpt)) return false
-        return modelsSource != modelSource(config) || models.none { it.id == config.model && it.imageInput == false }
-    }
-
-    private fun canSendImages(): Boolean = effectiveImageInput() &&
-        (if (config.chatgpt) chatgptAccount.isConnected() else config.apiKey.isNotBlank() && config.endpoint.isNotBlank() && config.model.isNotBlank())
-
-    private fun modelsJson(): JSONObject {
-        val items = JSONArray()
-        val source = modelSource(config)
-        if (modelsSource == source) models.forEach { items.put(it.json()) }
-        return JSONObject().put("loading", modelsLoading && modelsPendingSource == source).put("items", items)
-            .put("error", if (modelsPendingSource == source) modelsError else "")
+    private fun saveGoal(message: JSONObject) {
+        if (!contributions.enabled(HegimiWorkspacePlugins.GOALS) || message.optString("sessionId") != activeId) return
+        try {
+            val next = goals.apply(activeId, message.getJSONObject("value"))
+            postEvent(JSONObject().put("event", "goal-saved").put("sessionId", activeId)
+                .put("revision", next.getLong("revision")))
+        } catch (error: IllegalArgumentException) {
+            notice(error.message?.substringAfter(": ") ?: "请检查目标和计划。", true)
+        } catch (_: IllegalStateException) {
+            notice("无法保存计划。", true)
+        }
+        sendState()
     }
 
     private fun contextUsageJson(): JSONObject {
         val session = activeSession()
         val usage = session?.contextUsage?.takeIf {
-            session.usageModel == config.model && session.usageSource == modelSource(config) &&
-                (!config.chatgpt || session.usageAccountId == chatgptAccount.activeAccountId())
+            session.usageModel == config.model && session.usageSource == config.providerId &&
+                (!config.chatgpt || session.usageAccountId == chatgptAccount.activeAccountId)
         }
         val limit = usage?.limit ?: config.contextTokens.toLong().takeIf { it > 0 }
         return JSONObject().put("used", usage?.used ?: JSONObject.NULL)
@@ -624,14 +623,8 @@ class NekoAgentPanel(
     }
 
     private fun chatgptState(): JSONObject {
-        val state = chatgptAccount.stateJson()
-        val selected = chatgptAccount.selectedModel().orEmpty()
-        val list = JSONArray()
-        if (modelsSource == "chatgpt") models.forEach { list.put(it.json()) }
-        return state.put("models", list).put("modelLoading", modelsLoading && modelsPendingSource == "chatgpt")
-            .put("modelError", if (modelsPendingSource == "chatgpt") modelsError else "")
-            .put("selectedModel", selected).put("usingChatgptPlan", config.chatgpt && chatgptAccount.isConnected())
-            .put("contextUsage", if (config.chatgpt && chatgptAccount.isConnected()) contextUsageJson() else
+        return providers.accountState(chatgptAccount.state)
+            .put("contextUsage", if (config.chatgpt && chatgptAccount.connected) contextUsageJson() else
                 JSONObject().put("used", JSONObject.NULL).put("limit", JSONObject.NULL)
                     .put("source", "unavailable").put("limitSource", "unavailable"))
     }
@@ -641,41 +634,10 @@ class NekoAgentPanel(
             runtimePlugins[OFFICIAL_CHATGPT_PANEL_ID]?.enabled != true) {
             notice("ChatGPT 账号插件未启用", error = true); return
         }
-        val params = message.optJSONObject("params") ?: JSONObject()
-        val id = params.optString("accountId").ifBlank { null }
-        when (message.optString("operation")) {
-            "chatgpt-connect" -> chatgptAccount.login(id, params.optBoolean("enablePlan", false))
-            "chatgpt-import-file" -> runCatching { onPickChatgptAuth(chatgptAccount::importAuthFile) }
-                .onFailure { notice("无法打开授权文件选择器", error = true) }
-            "chatgpt-cancel" -> chatgptAccount.cancel()
-            "chatgpt-select-account" -> if (id != null) chatgptAccount.selectAccount(id) else notice("请选择账号", error = true)
-            "chatgpt-disconnect" -> chatgptAccount.logout(id)
-            "chatgpt-acknowledge-plan" -> runCatching { chatgptAccount.acknowledgePlan() }
-                .onFailure { chatgptAccount.reportError("storage_error", "无法保存提示状态") }
-            "chatgpt-refresh-models" -> {
-                if (!chatgptAccount.isConnected()) notice("请先连接 ChatGPT 账号", error = true)
-                else refreshModels(config.copy(chatgpt = true))
-            }
-            "chatgpt-select-model" -> {
-                val model = params.optString("model")
-                if (modelsSource != "chatgpt" || models.none { it.id == model } || !chatgptAccount.isConnected())
-                    notice("请先刷新并选择当前账号支持的模型", error = true)
-                else {
-                    val saved = runCatching { chatgptAccount.selectModel(model) }
-                    if (saved.isFailure) { notice("无法保存当前账号的模型：" + saved.exceptionOrNull()?.message, error = true); return }
-                    val next = config.copy(chatgpt = true, model = model)
-                    config = configStore?.withOptions(next) ?: next
-                    configStore?.save(config)
-                    notice("已选择 ChatGPT 模型")
-                    sendState()
-                }
-            }
-            "chatgpt-open-usage" -> runCatching {
-                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                    Uri.parse(chatgptAccount.config().getString("usage_url"))))
-            }.onFailure { notice("无法打开 ChatGPT 用量页", error = true) }
-            else -> notice("不支持的账号操作", error = true)
-        }
+        chatgptAccount.handle(message, providers::handle, onPickChatgptAuth, { uri ->
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }, ::notice)
     }
 
     private fun handleExtensionsAction(message: JSONObject) {
@@ -685,8 +647,9 @@ class NekoAgentPanel(
         }
         val params = message.optJSONObject("params") ?: JSONObject()
         when (message.optString("operation")) {
-            "models-refresh" -> refreshModels()
-            "save-config" -> saveConfig(JSONObject()
+            "models-refresh" -> providers.handle(JSONObject().put("operation", "refresh").put("provider", config.providerId))
+            "save-config" -> providers.handle(JSONObject().put("operation", "options")
+                .put("provider", config.providerId).put("model", config.model)
                 .put("contextTokens", params.optInt("contextTokens", config.contextTokens))
                 .put("imageInput", params.optBoolean("imageInput", config.imageInput)))
             "opencode-status" -> checkOpenCode(verify = false)
@@ -781,7 +744,7 @@ class NekoAgentPanel(
                 .put("url", "https://github.com/magpie-community/plugins").put("install", ""))
         return JSONObject()
             .put("config", JSONObject()
-                .put("endpoint", config.endpoint)
+                .put("endpoint", config.endpoint.substringBefore('?'))
                 .put("model", config.model)
                 .put("chatgpt", config.chatgpt)
                 .put("contextTokens", config.contextTokens)
@@ -862,6 +825,7 @@ class NekoAgentPanel(
                 return@forEach
             }
             val tools = JSONArray()
+            if (id == HegimiWorkspacePlugins.GOALS) tools.put(JSONObject().put("name", "update_plan"))
             AgentToolBridge.tools.filter { nativePlugin(it.name) == id }.forEach { tools.put(JSONObject().put("name", it.name)) }
             array.put(JSONObject().put("id", id).put("name", name).put("description", description)
                 .put("version", "内置").put("official", true).put("enabled", officialPluginPrefs.getBoolean(id, true))
@@ -881,7 +845,7 @@ class NekoAgentPanel(
                     .put("html", plugin.html)
                     .put("script", plugin.script)
                     .put("tools", plugin.tools)
-                    .put("webSearch", plugin.webSearch),
+                    .put("webSearch", plugin.webSearch).put("provider", plugin.provider),
             )
         }
         return array
@@ -940,6 +904,7 @@ class NekoAgentPanel(
                             Message(
                                 role = message.optString("role"),
                                 text = message.optString("text"),
+                                attribution = message.optString("attribution"),
                                 toolName = message.optString("toolName"),
                                 toolArgs = message.optString("toolArgs"),
                                 attachments = readAttachments(message.optJSONArray("attachments")),
@@ -973,6 +938,7 @@ class NekoAgentPanel(
                     JSONObject()
                         .put("role", message.role)
                         .put("text", message.text)
+                        .put("attribution", message.attribution)
                         .put("toolName", message.toolName)
                         .put("toolArgs", message.toolArgs)
                         .put("attachments", attachmentsJson(message.attachments)),
@@ -1044,6 +1010,16 @@ class NekoAgentPanel(
     }
 
     /** Create an editable conversation linked to the exact Web window selected by the user. */
+    private fun shareWorkspacePage(source: NekoWebAppSource): Result<Unit> = runCatching {
+        val session = activeSession() ?: error("会话已关闭")
+        sharedBrowserInstance = source.instanceId
+        session.webAppSource = source.copy(selection = "")
+        val quote = listOf(source.title, source.url, source.selection).filter { it.isNotBlank() }.joinToString("\n")
+        saveSessions()
+        sendState()
+        postEvent(JSONObject().put("event", "workspace-share").put("sessionId", session.id).put("text", quote))
+    }
+
     fun showWebAppDraft(source: NekoWebAppSource) {
         runOnUi {
             require(source.windowId >= 0 && source.instanceId.isNotBlank()) { "Web 应用窗口身份无效" }
@@ -1186,6 +1162,8 @@ class NekoAgentPanel(
         if (sessions.none { it.id == id }) return
         sessions.firstOrNull { it.id == id }?.let { stopTurn(it, announce = false) }
         imageViews.deleteSession(id)
+        goals.remove(id)
+        contributions.remove(id)
         sessions.removeAll { it.id == id }
         if (sessions.isEmpty()) sessions.add(Session(UUID.randomUUID().toString(), "新聊天"))
         if (activeId == id) activeId = sessions.first().id
@@ -1277,7 +1255,7 @@ class NekoAgentPanel(
         sendState()
     }
 
-    private fun handleSend(text: String, sessionId: String = activeId, requestId: String = "", includePending: Boolean = false) {
+    private fun handleSend(text: String, sessionId: String = activeId, requestId: String = "", includePending: Boolean = false, expected: JSONObject? = null) {
         fun respond(accepted: Boolean) {
             if (requestId.isNotBlank()) postEvent(JSONObject()
                 .put("event", if (accepted) "send-accepted" else "send-rejected")
@@ -1291,6 +1269,21 @@ class NekoAgentPanel(
             notice("本会话仍在处理，请稍候。", error = true)
             return respond(false)
         }
+        val snapshot = try { providers.requestConfig() } catch (_: java.security.GeneralSecurityException) {
+            notice("无法读取模型凭据，请重新连接供应商。", true)
+            return respond(false)
+        }
+        if (expected != null && (expected.optString("provider") != snapshot.providerId ||
+                expected.optString("model") != snapshot.model)) {
+            notice("模型已更改，请确认后重新发送。", true)
+            sendState()
+            return respond(false)
+        }
+        if (!snapshot.providerEnabled && !clean.startsWith("/tool ", true) &&
+            !(AgentRuntimeSetup.detectInstallTargets(clean) != null && AgentRuntimeSetup.isPureInstallRequest(clean))) {
+            notice("请先在右下角选择已连接的模型。", true)
+            return respond(false)
+        }
         if (attachments.isNotEmpty() && !canSendImages()) {
             notice("请先启用模型图片输入并配置在线模型。", error = true)
             return respond(false)
@@ -1301,26 +1294,29 @@ class NekoAgentPanel(
             session.title = clean.replace('\n', ' ').take(28).ifBlank { "图片" }
         }
         saveSessions()
-        sendState()
-        runTurn(clean, session, attachments)
+        runTurn(clean, session, attachments, snapshot)
         respond(true)
     }
 
-    private fun runTurn(userText: String, session: Session, attachments: List<NekoAgentImageViews.Attachment>) {
+    private fun runTurn(userText: String, session: Session, attachments: List<NekoAgentImageViews.Attachment>, configSnapshot: AgentEngine.Config) {
         // 本轮 user 消息已写入；这里只传「本轮之前」的上下文，避免引擎里重复追加。
         val historyMessages = session.messages.dropLast(1)
             .filter { it.role == "user" || it.role == "assistant" }
         val skill = selectedSkill(session)
-        // 配置在 UI 线程取快照，后台线程不再读可变字段。
-        val configSnapshot = config.copy(imageInput = effectiveImageInput(), providerEnabled = providerEnabled(config.chatgpt))
+        val driver = providers.selectedDriver()
+        val providerName = providers.configJson().optString("providerName")
         val turnWebSource = session.webAppSource
-        val turnExtensions = NekoExtensionTools(turnWebSource)
-        val profileInstructions = profiles.list().firstOrNull { it.id == session.profileId }?.markdown.orEmpty()
+        val turnExtensions = NekoExtensionTools(turnWebSource, session.id)
+        val profile = profiles.list().firstOrNull { it.id == session.profileId }?.markdown.orEmpty()
+        val plan = if (contributions.enabled(HegimiWorkspacePlugins.GOALS))
+            goals.instructions(session.id, driver?.allowsTools(attachments.isNotEmpty()) == true && !userText.startsWith("/tool ", true)) else null
+        val profileInstructions = listOfNotNull(profile.takeIf { it.isNotBlank() }, plan).joinToString("\n\n")
         val token = ++session.turnToken
         session.contextUsage = null
         session.usageModel = configSnapshot.model
-        session.usageSource = modelSource(configSnapshot)
-        session.usageAccountId = if (configSnapshot.chatgpt) chatgptAccount.activeAccountId() else null
+        session.usageSource = configSnapshot.providerId
+        session.usagePlugin = configSnapshot.pluginId
+        session.usageAccountId = configSnapshot.accountId
         session.busy = true
         sendState()
         val thread = Thread({
@@ -1341,6 +1337,7 @@ class NekoAgentPanel(
                     history = history,
                     userMessage = userText,
                     config = configSnapshot,
+                    provider = driver,
                     skill = skill,
                     extensionTools = turnExtensions,
                     profileInstructions = profileInstructions,
@@ -1354,6 +1351,10 @@ class NekoAgentPanel(
                     } },
                 ) { step ->
                     if (token != session.turnToken) return@ask
+                    if (step.role == "assistant_delta") {
+                        runOnUi { if (!disposed && token == session.turnToken) streamDelta(session, token, step.text) }
+                        return@ask
+                    }
                     val savedImages = if (step.role == "image_views") runCatching { imageViews.save(session.id, step.images) } else null
                     if (step.role == "assistant") lastAssistant = step.text
                     if (step.role == "tool" && !step.toolArgs.isNullOrBlank()) {
@@ -1376,6 +1377,7 @@ class NekoAgentPanel(
                             saveSessions(); sendState()
                             return@runOnUi
                         }
+                        if (step.role == "assistant") session.clearPartial()
                         val toolName = step.toolName.orEmpty()
                         if (step.role == "tool_result") {
                             workspace.toolResult(session.id, toolName, step.text)
@@ -1383,7 +1385,8 @@ class NekoAgentPanel(
                         val imageTool = step.role == "tool" && toolName == "view_images"
                         session.messages.add(
                             Message(step.role, if (imageTool) "调用 view_images" else step.text, toolName,
-                                if (imageTool) "" else step.toolArgs.orEmpty(), savedImages?.getOrNull().orEmpty()),
+                                if (imageTool) "" else step.toolArgs.orEmpty(), savedImages?.getOrNull().orEmpty(),
+                                if (step.model.isBlank()) "" else "$providerName · ${step.model}"),
                         )
                         saveSessions()
                         sendState()
@@ -1395,7 +1398,9 @@ class NekoAgentPanel(
             runOnUi {
                 if (disposed || token != session.turnToken) return@runOnUi
                 session.busy = false
+                session.clearPartial()
                 session.turnThread = null
+                session.turnDriver = null
                 if (result.error != null) {
                     workspace.finishTurn(session.id, result.error)
                     session.messages.add(Message("error", result.error.orEmpty()))
@@ -1415,14 +1420,35 @@ class NekoAgentPanel(
                             !runCatching { JSONObject(response).optBoolean("ok", false) }.getOrDefault(false)))
                     val message = JSONObject().put("ok", result.error == null && !directToolFailure)
                         .put("title", "hegimi").put("text", response)
-                    runCatching { onWebAppAgentResult(turnWebSource.windowId, turnWebSource.instanceId, message) }
+                    runCatching {
+                                if (turnWebSource.instanceId == sharedBrowserInstance)
+                                    contributions.browser?.agentResult(turnWebSource.instanceId, message)
+                                else onWebAppAgentResult(turnWebSource.windowId, turnWebSource.instanceId, message)
+                            }
                         .onFailure { notice("无法回传 Web 应用：${it.message}", error = true) }
                 }
             }
         }, "neko-agent-turn")
         thread.isDaemon = true
         session.turnThread = thread
+        session.turnDriver = driver
         thread.start()
+    }
+
+    /** Batch text on display frames. Only a finished assistant message enters history. */
+    private fun streamDelta(session: Session, token: Int, delta: String) {
+        session.partial.append(delta)
+        if (session.frameScheduled) return
+        session.frameScheduled = true
+        webView.postOnAnimation {
+            if (disposed || token != session.turnToken) return@postOnAnimation
+            session.frameScheduled = false
+            val start = session.delivered
+            if (activeId != session.id || start == session.partial.length) return@postOnAnimation
+            postEvent(JSONObject().put("event", "assistant-progress").put("sessionId", session.id)
+                .put("start", start).put("delta", session.partial.substring(start)))
+            session.delivered = session.partial.length
+        }
     }
 
     private fun stopTurn() {
@@ -1432,10 +1458,9 @@ class NekoAgentPanel(
     private fun stopTurn(session: Session, announce: Boolean = true) {
         if (!session.busy && session.turnThread == null) return
         session.turnToken++
+        session.clearPartial()
         workspace.finishTurn(session.id, "本轮已停止；后台任务可能继续")
-        session.turnThread?.let { it.interrupt(); chatgptAccount.cancelThread(it) }
-        session.turnThread = null
-        session.busy = false
+        session.cancelRequest()
         if (announce) notice("已停止本轮请求；后台共享安装可能继续")
         sendState()
     }
@@ -1549,112 +1574,6 @@ class NekoAgentPanel(
         sendState()
     }
 
-    private fun saveConfig(message: JSONObject) {
-        val endpoint = message.optString("endpoint").trim().ifBlank { config.endpoint }
-        val newKey = message.optString("apiKey").trim()
-        if (endpoint != config.endpoint && newKey.isEmpty() && config.apiKey.isNotBlank() &&
-            !android.net.Uri.parse(endpoint).let { url ->
-                val old = android.net.Uri.parse(config.endpoint)
-                url.scheme == old.scheme && url.authority == old.authority
-            }) {
-            notice("服务地址已更换，请填写该服务的密钥。", error = true)
-            return
-        }
-        val apiKey = newKey.ifBlank { config.apiKey }
-        val chatgpt = message.optBoolean("chatgpt", config.chatgpt)
-        if (!providerEnabled(chatgpt)) {
-            notice("请先启用所选模型服务插件", error = true)
-            return
-        }
-        val sourceChanged = chatgpt != config.chatgpt || (!chatgpt && endpoint != config.endpoint)
-        val suppliedModel = message.optString("model").trim()
-        val model = when {
-            suppliedModel.isNotBlank() -> suppliedModel
-            chatgpt -> chatgptAccount.selectedModel().orEmpty()
-            message.has("model") -> ""
-            else -> config.model
-        }
-        if (chatgpt && model.isNotBlank() && model != chatgptAccount.selectedModel()) {
-            if (modelsSource != "chatgpt" || models.none { it.id == model }) {
-                notice("请先从当前 ChatGPT 账号刷新并选择模型", error = true); return
-            }
-            val saved = runCatching { chatgptAccount.selectModel(model) }
-            if (saved.isFailure) { notice("无法保存当前账号的模型：" + saved.exceptionOrNull()?.message, error = true); return }
-        }
-        var next = config.copy(endpoint = endpoint, model = model, apiKey = apiKey, chatgpt = chatgpt)
-        if (sourceChanged || model != config.model) {
-            val defaultImage = models.firstOrNull { it.id == model && modelsSource == modelSource(next) }?.imageInput ?: true
-            next = configStore?.withOptions(next, defaultImage) ?: next.copy(contextTokens = 0, imageInput = defaultImage)
-        }
-        val credentialsChanged = apiKey != config.apiKey
-        val contextTokens = message.optInt("contextTokens", next.contextTokens)
-        if (contextTokens != 0 && contextTokens < 1024) {
-            notice("上下文窗口需为 0（自动）或至少 1024 tokens。", error = true)
-            return
-        }
-        config = next.copy(contextTokens = contextTokens, imageInput = message.optBoolean("imageInput", next.imageInput))
-        if (sourceChanged || credentialsChanged) clearModels()
-        configStore?.save(config)
-        notice("模型配置已保存")
-        if (message.optBoolean("discover") && (!chatgpt || chatgptAccount.isConnected())) refreshModels()
-        else sendState()
-    }
-
-    private fun clearModels() {
-        modelsRequest++
-        models = emptyList()
-        modelsLoading = false
-        modelsError = ""
-        modelsSource = ""
-        modelsPendingSource = ""
-    }
-
-    private fun refreshModels(snapshot: AgentEngine.Config = config) {
-        if (!providerEnabled(snapshot.chatgpt)) {
-            notice("请先启用所选模型服务插件", error = true)
-            return
-        }
-        val source = modelSource(snapshot)
-        modelsPendingSource = source
-        val request = ++modelsRequest
-        modelsLoading = true
-        modelsError = ""
-        sendState()
-        Thread({
-            val result = runCatching { HegimiModels.fetch(snapshot, chatgptAccount) }
-            runOnUi {
-                if (request != modelsRequest) return@runOnUi
-                modelsLoading = false
-                result.onSuccess { items ->
-                    models = items
-                    modelsSource = source
-                    if (items.isEmpty()) modelsError = "当前连接没有可选模型。"
-                    else if (source == "chatgpt") applyChatgptModelSelection(items)
-                }.onFailure { error -> modelsError = error.message ?: "无法获取模型列表。" }
-                sendState()
-            }
-        }, "hegimi-model-list").apply { isDaemon = true; start() }
-    }
-
-    /**
-     * 账号模型列表加载完成后恢复仍有效的已保存模型；否则按目录默认项、首项依次回退。
-     * 只在 ChatGPT 已是当前对话来源时写 config；API 来源不会被隐式切到 ChatGPT。
-     */
-    private fun applyChatgptModelSelection(items: List<HegimiModels.Item>) {
-        if (items.isEmpty() || !chatgptAccount.isConnected()) return
-        val saved = chatgptAccount.selectedModel()
-        val selected = items.firstOrNull { it.id == saved } ?: items.firstOrNull { it.isDefault } ?: items.first()
-        val failure = runCatching { chatgptAccount.selectModel(selected.id) }.exceptionOrNull()
-        if (failure != null) {
-            modelsError = failure.message ?: "无法保存 ChatGPT 模型"
-            return
-        }
-        if (!config.chatgpt) return
-        val next = config.copy(model = selected.id)
-        config = configStore?.withOptions(next, selected.imageInput ?: true) ?: next
-        configStore?.save(config)
-    }
-
     // ---------------------------------------------------------------------
     // Linux 环境
     // ---------------------------------------------------------------------
@@ -1750,17 +1669,12 @@ class NekoAgentPanel(
     }
 
     private fun providerChanged(id: String, enabled: Boolean) {
-        val chatgpt = id == OFFICIAL_CHATGPT_PANEL_ID
-        if (!chatgpt && id != HegimiModelProviders.id(false)) return
-        if (chatgpt) chatgptAccount.pluginChanged(enabled)
+        if (id == OFFICIAL_CHATGPT_PANEL_ID) chatgptAccount.pluginChanged(enabled)
         runOnUi {
-            if (!enabled) {
-                val source = if (chatgpt) "chatgpt" else "api:"
-                if (modelsSource.startsWith(source) || modelsPendingSource.startsWith(source)) clearModels()
-                sessions.filter { it.busy && it.usageSource.startsWith(source) }
-                    .forEach { stopTurn(it, announce = false) }
-            }
-            sendState()
+            providers.changedPlugin(id)
+            contributions.sync()
+            if (!enabled) sessions.filter { it.busy && it.usagePlugin == id }
+                .forEach { stopTurn(it, announce = false) }
         }
     }
 
@@ -1785,7 +1699,8 @@ class NekoAgentPanel(
         Thread({
             val result = runCatching { withPluginMutation { pluginStore.remove(id) } }
             runOnUi {
-                result.onFailure { notice("插件删除失败：${it.message}", error = true) }
+                result.onSuccess { providers.removePlugin(id) }
+                    .onFailure { notice("插件删除失败，${it.message}", error = true) }
                 broadcastPluginState()
             }
         }, "neko-plugin-remove").apply { isDaemon = true }.start()
@@ -1801,14 +1716,14 @@ class NekoAgentPanel(
         .put("id", plugin.id).put("name", plugin.name).put("version", plugin.version)
         .put("description", plugin.description).put("enabled", plugin.enabled)
         .put("theme", plugin.theme).put("html", plugin.html).put("script", plugin.script)
-        .put("tools", plugin.tools).put("webSearch", plugin.webSearch)
+        .put("tools", plugin.tools).put("webSearch", plugin.webSearch).put("provider", plugin.provider)
 
     private fun parseRuntimePlugin(obj: JSONObject): NekoAgentPlugin = NekoAgentPlugin(
         id = obj.getString("id"), name = obj.getString("name"), version = obj.getString("version"),
         description = obj.optString("description"), enabled = obj.optBoolean("enabled", true),
         theme = obj.optJSONObject("theme") ?: JSONObject(), html = obj.optString("html"),
         script = obj.optString("script"), tools = obj.optJSONArray("tools") ?: JSONArray(),
-        webSearch = obj.optBoolean("webSearch", false),
+        webSearch = obj.optBoolean("webSearch", false), provider = obj.optJSONObject("provider"),
     )
 
     private fun setRuntimePlugin(plugin: NekoAgentPlugin) {
@@ -2021,13 +1936,26 @@ class NekoAgentPanel(
                     }
                   }
                 },
-                "webSearch": {"type": "boolean", "description": "可选能力：声明后插件脚本可用 context.searchWeb(query)"}
+                "webSearch": {"type": "boolean", "description": "声明后插件脚本可用 context.searchWeb(query)"},
+                "provider": {
+                  "type": "object",
+                  "description": "兼容服务声明。密钥只能由用户在供应商设置中填写。",
+                  "required": ["protocol", "endpoint"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "protocol": {"type": "string", "enum": ["openai-compatible"]},
+                    "endpoint": {"type": "string", "description": "不含用户信息、查询参数和片段的 HTTPS 服务地址"},
+                    "models": {"type": "array", "items": {"type": "string"}}
+                  }
+                }
               }
             }
             """.trimIndent(),
         )
         val properties = packageSchema.getJSONObject("properties")
         properties.getJSONObject("id").put("pattern", NekoAgentPluginStore.ID_RE.pattern)
+        properties.getJSONObject("provider").getJSONObject("properties").getJSONObject("models")
+            .getJSONObject("items").put("pattern", NekoAgentConfigStore.MODEL_ID.pattern)
         properties.getJSONObject("tools").getJSONObject("items").getJSONObject("properties")
             .getJSONObject("name").put("pattern", NekoAgentPluginStore.TOOL_RE.pattern)
         val theme = JSONObject()
@@ -2087,9 +2015,18 @@ class NekoAgentPanel(
     }
 
     /** 引擎扩展工具：把插件本地工具调用转发到页面，并等待 plugin-result。 */
-    private inner class NekoExtensionTools(private val webSource: NekoWebAppSource? = null) : AgentEngine.ExtensionTools {
+    private inner class NekoExtensionTools(
+        private val webSource: NekoWebAppSource? = null,
+        private val sessionId: String? = null,
+    ) : AgentEngine.ExtensionTools {
         override fun nativeEnabled(name: String): Boolean = this@NekoAgentPanel.nativeEnabled(name)
         override fun definitions(): JSONArray = buildPluginToolDefinitions().also { all ->
+            if (contributions.enabled(HegimiWorkspacePlugins.GOALS)) {
+                val definition = goals.definition().apply { remove("type") }
+                if (sessionId != null) definition.put("description", definition.getString("description") +
+                    " 当前计划 revision 为 " + goals.state(sessionId).getLong("revision") + "。")
+                all.put(JSONObject().put("type", "function").put("function", definition))
+            }
             val extra = managementDefinitions(); for (i in 0 until extra.length()) all.put(extra.get(i))
             val remote = mcp.definitions(); for (i in 0 until remote.length()) all.put(remote.get(i))
             val properties = JSONObject()
@@ -2110,6 +2047,11 @@ class NekoAgentPanel(
         }
 
         override fun invoke(name: String, args: JSONObject): String? {
+            if (name == "update_plan") {
+                if (sessionId == null || !contributions.enabled(HegimiWorkspacePlugins.GOALS))
+                    return "未启用目标与计划。"
+                return goals.invoke(sessionId, args).also { sendState() }
+            }
             if (name == "web_app_action") return if (officialPluginPrefs.getBoolean("official-desktop", true)) {
                 runWebAppAction(webSource, args)
             } else JSONObject().put("ok", false).put("error", "所属官方插件已停用").toString()
@@ -2165,7 +2107,12 @@ class NekoAgentPanel(
                 return@runOnUi
             }
             try {
-                onWebAppAction(source.windowId, source.instanceId, action, args) { result -> response.complete(result) }
+                if (source.instanceId == sharedBrowserInstance) {
+                    val browser = contributions.browser
+                    if (browser == null || !contributions.enabled(HegimiWorkspacePlugins.BROWSER))
+                        response.complete(JSONObject().put("ok", false).put("error", "侧栏浏览器已关闭"))
+                    else browser.agentAction(source.instanceId, action, args) { result -> response.complete(result) }
+                } else onWebAppAction(source.windowId, source.instanceId, action, args) { result -> response.complete(result) }
             } catch (error: Exception) {
                 response.complete(JSONObject().put("ok", false).put("error", error.message ?: "Web 应用操作失败"))
             }
@@ -2227,10 +2174,13 @@ class NekoAgentPanel(
         if (disposed) return
         sessions.forEach {
             if (it.busy) workspace.finishTurn(it.id, "Agent 已关闭；后台任务可能继续")
-            it.turnToken++; it.turnThread?.let { thread -> thread.interrupt(); chatgptAccount.cancelThread(thread) }; it.turnThread = null; it.busy = false
+            it.turnToken++
+            it.cancelRequest()
         }
         disposed = true
-        chatgptAccount.removeListener(chatgptListener)
+        providers.dispose()
+        contributions.dispose()
+        chatgptAccount.detach(chatgptListener)
         NekoSharedPlugins.removeChangeListener(pluginChangeListener)
         pendingDrafts.clear()
         pendingPluginManager = false
@@ -2251,7 +2201,10 @@ class NekoAgentPanel(
         val toolName: String = "",
         val toolArgs: String = "",
         val attachments: List<NekoAgentImageViews.Attachment> = emptyList(),
-    )
+        val attribution: String = "",
+    ) {
+        val presentation by lazy(LazyThreadSafetyMode.NONE) { HegimiReplyPlugin.presentation(text) }
+    }
 
     private class Session(
         val id: String,
@@ -2268,9 +2221,29 @@ class NekoAgentPanel(
         var contextUsage: AgentEngine.ContextUsage? = null
         var usageModel = ""
         var usageSource = ""
+        var usagePlugin = ""
+        val partial = StringBuilder()
+        var frameScheduled = false
+        var delivered = 0
+        fun clearPartial() {
+            partial.setLength(0)
+            delivered = 0
+            frameScheduled = false
+        }
         var usageAccountId: String? = null
         var busy = false
         var turnThread: Thread? = null
+        var turnDriver: HegimiModelProvider? = null
+
+        fun cancelRequest() {
+            turnThread?.let { thread ->
+                thread.interrupt()
+                turnDriver?.cancel(thread)
+            }
+            turnDriver = null
+            turnThread = null
+            busy = false
+        }
     }
 
     private companion object {
@@ -2291,62 +2264,22 @@ class NekoAgentPanel(
         val pluginExecutionGate = NekoSharedPlugins.executionGate
 
         /** 只服务打包页面自身需要的资源，路径逐一对应 assets。 */
-        val ASSET_WHITELIST = mapOf(
-            "/agent/index.html" to "neko-agent/index.html",
-            "/agent/agent.css" to "neko-agent/agent.css",
-            "/agent/agent.js" to "neko-agent/agent.js",
-            "/agent/agent-motion.js" to "neko-agent/agent-motion.js",
-            "/agent/agent-profiles.js" to "neko-agent/agent-profiles.js",
-            "/agent/agent-profiles.css" to "neko-agent/agent-profiles.css",
-            "/agent/agent-workspace.js" to "neko-agent/agent-workspace.js",
-            "/agent/agent-workspace.css" to "neko-agent/agent-workspace.css",
-            "/agent/agent-settings.js" to "neko-agent/agent-settings.js",
-            "/agent/official-model-provider.js" to "neko-agent/official-model-provider.js",
-            "/agent/official-commands.js" to "neko-agent/official-commands.js",
-            "/agent/official-session-tools.js" to "neko-agent/official-session-tools.js",
-            "/agent/agent-settings.css" to "neko-agent/agent-settings.css",
-            "/agent/plugin-frame.html" to "neko-agent/plugin-frame.html",
-            "/agent/plugin-frame.js" to "neko-agent/plugin-frame.js",
+        val ASSET_WHITELIST = listOf(
+            "index.html", "agent.css", "agent.js", "agent-motion.js",
+            "agent-profiles.js", "agent-profiles.css", "agent-workspace.js", "agent-workspace.css",
+            "agent-settings.js", "agent-settings.css", "agent-clipboard.js",
+            "official-model-provider.js", "official-workbench.js", "official-goals.js",
+            "official-commands.js", "official-session-tools.js", "official-replies.js", "official-replies.css",
+            "plugin-frame.html", "plugin-frame.js",
+        ).associate { "/agent/$it" to "neko-agent/$it" } + mapOf(
             "/agent/InterVariable.ttf" to "dms/InterVariable.ttf",
             "/agent/dms/InterVariable.ttf" to "dms/InterVariable.ttf",
         )
         val MIME_TYPES = mapOf(
-            "/agent/index.html" to "text/html",
-            "/agent/agent.css" to "text/css",
-            "/agent/agent.js" to "application/javascript",
-            "/agent/agent-motion.js" to "application/javascript",
-            "/agent/agent-profiles.js" to "application/javascript",
-            "/agent/agent-profiles.css" to "text/css",
-            "/agent/agent-workspace.js" to "application/javascript",
-            "/agent/agent-workspace.css" to "text/css",
-            "/agent/agent-settings.js" to "application/javascript",
-            "/agent/official-model-provider.js" to "application/javascript",
-            "/agent/official-commands.js" to "application/javascript",
-            "/agent/official-session-tools.js" to "application/javascript",
-            "/agent/agent-settings.css" to "text/css",
-            "/agent/plugin-frame.html" to "text/html",
-            "/agent/plugin-frame.js" to "application/javascript",
-            "/agent/InterVariable.ttf" to "font/ttf",
-            "/agent/dms/InterVariable.ttf" to "font/ttf",
-        )
-        val ENCODINGS = mapOf<String, String?>(
-            "/agent/index.html" to "utf-8",
-            "/agent/agent.css" to "utf-8",
-            "/agent/agent.js" to "utf-8",
-            "/agent/agent-motion.js" to "utf-8",
-            "/agent/agent-profiles.js" to "utf-8",
-            "/agent/agent-profiles.css" to "utf-8",
-            "/agent/agent-workspace.js" to "utf-8",
-            "/agent/agent-workspace.css" to "utf-8",
-            "/agent/agent-settings.js" to "utf-8",
-            "/agent/official-model-provider.js" to "utf-8",
-            "/agent/official-commands.js" to "utf-8",
-            "/agent/official-session-tools.js" to "utf-8",
-            "/agent/agent-settings.css" to "utf-8",
-            "/agent/plugin-frame.html" to "utf-8",
-            "/agent/plugin-frame.js" to "utf-8",
-            "/agent/InterVariable.ttf" to null,
-            "/agent/dms/InterVariable.ttf" to null,
+            "html" to "text/html",
+            "css" to "text/css",
+            "js" to "application/javascript",
+            "ttf" to "font/ttf",
         )
     }
 }
