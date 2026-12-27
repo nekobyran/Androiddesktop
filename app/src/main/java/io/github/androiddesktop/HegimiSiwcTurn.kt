@@ -25,10 +25,10 @@ internal class HegimiSiwcTurn(
     private fun result(reply: String = "", error: String? = null) = AgentEngine.Result(reply, steps.toList(), error)
 
     fun run(history: List<AgentEngine.Step>, userMessage: String, instructions: String,
-        images: List<AgentEngine.ImageView> = emptyList()): AgentEngine.Result {
+        images: List<AgentEngine.ImageView>, imageInspection: Boolean): AgentEngine.Result {
         if (!account.pluginEnabled()) return result(error = "请先启用 ChatGPT 账号插件。")
         if (!account.isConnected()) return result(error = "请先连接 ChatGPT 并授权使用 ChatGPT 计划。")
-        if (config.model.isBlank() || config.model != account.selectedModel())
+        if (config.model.isBlank() || config.accountId != account.activeAccountId())
             return result(error = "请先从当前 ChatGPT 账号刷新并选择模型。")
         val input = JSONArray()
         history.filter { it.role == "user" || it.role == "assistant" }.forEach { item ->
@@ -36,7 +36,7 @@ internal class HegimiSiwcTurn(
         }
         input.put(message("user", userMessage, images))
         // Text-only sessions must not disclose or authorize desktop tools.
-        val tools = if (images.isEmpty()) JSONArray() else toolDefinitions()
+        val tools = if (images.isEmpty() || imageInspection) JSONArray() else toolDefinitions()
         val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
         val completedCalls = HashSet<String>()
         try {
@@ -51,6 +51,7 @@ internal class HegimiSiwcTurn(
                     .put("description", responseSpec.getJSONObject("namespace").getString("description"))
                     .put("tools", tools)))
                 val response = execute(request)
+                if (imageInspection) record(AgentEngine.Step("image_views", "查看了 ${images.size} 张图片", images = images))
                 account.clearResponseError()
                 response.optJSONObject("usage")?.let { usage ->
                     val used = (usage.opt("total_tokens") as? Number)?.toLong()
@@ -68,7 +69,7 @@ internal class HegimiSiwcTurn(
                                 content.optJSONObject(index)?.takeIf { it.optString("type") == "output_text" }
                                     ?.optString("text")?.takeIf { it.isNotBlank() }
                             }.joinToString("")
-                            if (text.isNotBlank()) { texts.add(text); record(AgentEngine.Step("assistant", text)) }
+                            if (text.isNotBlank()) { texts.add(text); record(AgentEngine.Step("assistant", text, model = config.model)) }
                         }
                         "function_call" -> {
                             check(item.optString("namespace") == namespace) { "工具命名空间不匹配" }
@@ -81,7 +82,7 @@ internal class HegimiSiwcTurn(
                     val text = texts.joinToString("\n")
                     return if (text.isNotBlank()) result(text) else result(error = "模型未返回文本。")
                 }
-                check(tools.length() > 0) { "纯文本对话不允许调用工具。" }
+                check(tools.length() > 0) { "本次请求未授权调用工具。" }
                 for (call in calls) {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     val name = call.getString("name")
@@ -170,7 +171,7 @@ internal class HegimiSiwcTurn(
         try {
             conn.instanceFollowRedirects = false
             conn.requestMethod = "POST"; conn.connectTimeout = 20_000; conn.readTimeout = 120_000; conn.doOutput = true
-            account.authorizeRequest(conn)
+            account.authorizeRequest(conn, config.accountId)
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "text/event-stream")
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -192,14 +193,14 @@ internal class HegimiSiwcTurn(
                     (if (requestId.isBlank()) "" else " · 请求 " + requestId)
                 throw SiwcResponseFailure(code, message)
             }
-            val reader = conn.inputStream.bufferedReader(Charsets.UTF_8)
-            val data = StringBuilder()
             var completed: JSONObject? = null
-            fun event() {
-                if (data.isEmpty()) return
-                val event = JSONObject(data.toString())
-                data.setLength(0)
+            conn.inputStream.readHegimiEvents { data ->
+                val event = JSONObject(data)
                 when (event.optString("type")) {
+                    "response.output_text.delta" -> {
+                        val delta = event.getString("delta")
+                        if (delta.isNotEmpty()) emit(AgentEngine.Step("assistant_delta", delta))
+                    }
                     "response.completed" -> {
                         val response = event.getJSONObject("response")
                         check(response.optString("status") == "completed") { "响应未完成" }
@@ -220,19 +221,8 @@ internal class HegimiSiwcTurn(
                             (if (requestId.isBlank()) "" else " · 请求 " + requestId))
                     }
                 }
+                completed != null
             }
-            reader.use {
-                while (completed == null) {
-                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                    val line = it.readLine() ?: break
-                    if (line.isEmpty()) event()
-                    else if (line.startsWith("data:")) {
-                        if (data.isNotEmpty()) data.append('\n')
-                        data.append(line.substring(5).trimStart())
-                    }
-                }
-            }
-            if (completed == null && data.isNotEmpty()) event()
             return completed ?: throw SiwcResponseFailure("stream_incomplete", "连接结束但未收到 response.completed。")
         } finally { account.finishRequest(conn); conn.disconnect() }
     }

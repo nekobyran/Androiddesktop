@@ -1,12 +1,12 @@
 import { changePage } from "./agent-motion.js";
-import { contextUsageText, modelSourceEnabled, officialModelProvider } from "./official-model-provider.js";
+import { contextUsageText, officialModelProvider } from "./official-model-provider.js";
 
-export { contextUsageText, modelSourceEnabled };
+export { contextUsageText };
 
 const pages = [
   { title: "服务", items: [
-    officialModelProvider.page,
-    { id: "account", title: "ChatGPT 账号与用量", icon: "history", terms: "ChatGPT GPT 登录 授权 模型 用量 余额" },
+    ...officialModelProvider.pages,
+    { id: "account", title: "ChatGPT 账号与用量", short: "ChatGPT", icon: "history", terms: "ChatGPT GPT 登录 授权 模型 用量 余额" },
   ] },
   { title: "工作区", items: [
     { id: "personalization", title: "个性化", icon: "compose", terms: "AGENT.md 人格 提示词 子代理" },
@@ -43,11 +43,12 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     return control;
   }
 
-  function pageContent(id, body) {
-    if (id === officialModelProvider.page.id) {
+  function pageContent(id, body, selectPage, provider) {
+    if (officialModelProvider.pages.some(item => item.id === id)) {
       return officialModelProvider.createPage({
         make, icon, button, field, inputField, showDialog, notice, send, getState, actions, row, group, select,
-      }).render(body);
+        selectPage, provider,
+      }, id, body);
     }
     if (id === "account") {
       body.append(group("ChatGPT 账号", row("账号与用量", "连接 ChatGPT、选择模型并查看用量状态。",
@@ -64,7 +65,7 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     return () => {};
   }
 
-  function open(initial = "models") {
+  function open(initial = "models", provider) {
     if (!getState()) return;
     const shell = make("div", "settings-shell");
     const nav = make("nav", "settings-nav");
@@ -79,7 +80,7 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     body.setAttribute("aria-labelledby", "settings-page-title");
     const tabs = [];
     let selectedId = "";
-    function selectPage(item) {
+    function selectPage(item, provider) {
       if (selectedId === item.id) return;
       selectedId = item.id;
       changePage(body, () => {
@@ -90,7 +91,8 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
         const title = make("h3", "", item.title);
         title.id = "settings-page-title";
         body.replaceChildren(title);
-        paintPage = pageContent(item.id, body);
+        paintPage = pageContent(item.id, body, (name, id) =>
+          selectPage(tabs.find(x => x.item.id === name).item, id), provider);
         paintPage(getState());
         body.scrollTop = 0;
         return body;
@@ -101,7 +103,11 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
       category.append(make("div", "settings-category-label", page.title));
       for (const item of page.items) {
         const control = button("", () => selectPage(item), "settings-nav-tab");
-        control.append(icon(item.icon), make("span", "", item.title));
+        control.append(icon(item.icon), make("span", item.short ? "nav-full" : "", item.title));
+        if (item.short) {
+          control.setAttribute("aria-label", item.title);
+          control.append(make("span", "nav-short", item.short));
+        }
         tabs.push({ item, control, category });
         category.append(control);
       }
@@ -120,9 +126,9 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     });
     nav.append(searchBox, categories, empty);
     shell.append(nav, body);
-    selectPage(tabs.find(({ item }) => item.id === initial)?.item || tabs[0].item);
+    selectPage(tabs.find(({ item }) => item.id === initial)?.item || tabs[0].item, provider);
     showDialog("settings", "hegimi 设置", shell);
   }
 
-  return { open, update: (next, previous) => paintPage(next, previous) };
+  return { open, openAccount: actions.openChatgptAccount, update: (next, previous) => paintPage(next, previous) };
 }

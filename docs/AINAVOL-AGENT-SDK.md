@@ -2,6 +2,8 @@
 
 ## 版本
 
+模型选择扩展固定为 AinaVol `model-picker-v0.2.3`，对应源码提交 `2a9a291ad9dba34d9db79ecd202b93e8d8a73f75`。Androiddesktop 通过 `app/libs/ainavol-model-picker-v1-api24.aar` 接入。它与原 Agent SDK 共享 API 24 的最低版本及四种 ABI，无需替换或重新签名原来的工具插件。
+
 - AAR：`app/libs/ainavol-embedded-agent-v1-api24.aar`
 - JNI ABI：v1，最低 API 24，ABI：`arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64`
 - Java 入口：`ai.ainavol.sdk.EmbeddedAgentNative`
@@ -28,15 +30,32 @@ AAR 由 AinaVol 的 `sdk/android-agent` 同源码构建；升级时替换 AAR �
 7. 结算后调用 `nativeCheckpoint` 保存会话；冷接续重新授权并核对工具绑定。
 8. 取消、关闭和撤销都由同一宿主处理，未确认帧保留票据。
 
-## 当前状态
+## 原嵌入 SDK 的验收历史
 
 - AAR 已加入 Android 工程并随 APK 打包；`:app:compileDebugKotlin` 和 `:app:assembleDebug` 通过，`app-arm64-v8a-debug.apk` 包含 `lib/arm64-v8a/libainavol_embedded_agent.so`。
 - Android 12 ARM64 真机以 `.ainavolqa` 安装包运行 `AinavolEmbeddedAgentSdkTest`，JNI v1 版本查询、宿主打开/关闭和仅有 Agent Profile 的文本轮 `nativePrepare` 通过；测试包随后卸载。
 - 从 0.0.11 起，ChatGPT 计划的文本和图片请求共用现有的 `HegimiSiwcTurn`。纯文本轮不提供设备工具。账号插件接收流式终态和用量。共享核心的 `nativePrepare` 验收只覆盖请求准备，不代表已验证计划扣费。
 - 请求遵循 [OpenAI 的模型与推理说明](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。限额响应头字段参考 [OpenAI Codex](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/rate_limits.rs)。只在服务返回已用百分比和窗口时长时显示剩余比例，未返回时使用官方用量页。
-- 正式签名 `official.agent-loop`、`official.browser-actions`、hegimi 真实在线模型回合仍待完成。
+- 正式签名 `official.agent-loop`、`official.browser-actions` 和真实付费账号联验未包含在本次模型选择扩展中。
+
 ## 模型服务插件
 
-内置插件参考 [OpenCode 的插件启停方式](https://opencode.ai/docs/plugins/)。在 hegimi 的插件管理中可以分别启停「兼容 API 模型」和「ChatGPT 账号」。两者都停用后，模型设置页保留插件管理入口。
+[连接、使用和插件清单](../main/requirements/hegimi-agent.md) 与 Android 原生授权各自独立。内置兼容服务由 `official-providers.json` 声明，用户插件通过 `provider` 字段注册。只有 `official-chatgpt-account` 能选择账号协议。密钥和令牌由宿主使用 Android Keystore 分开保护。
 
-宿主通过 HegimiModelProviders 注册 official-model-provider 与 official-chatgpt-account。前者使用兼容 API，后者使用账号授权和计划用量。模型列表与请求按同一插件分发。official-model-provider.js 提供设置页面，账号面板由 official-chatgpt-account.json 提供。密钥和账号令牌由 Android 宿主管理，不会随设置状态返回页面。这里使用的是 hegimi 的内置插件接口，不加载 OpenCode 的 npm 包。
+`HegimiProviderCatalog` 向 AinaVol 的 `ModelPickerNative.nativeResolveModels` 传递无凭据的插件标识、可用状态、模型标识、偏好和操作。Rust 的 `ainavol_agent_model::picker` 只返回可用的精确配对。宿主使用这个结果绑定同一份目录和请求适配器。禁用、断开或刷新时不会静默改用其他计费来源。
+
+模型选择扩展只处理目录和路由。原嵌入 SDK 的包验签、操作票据和检查点格式保持不变。Hegimi 本地面板及兼容服务使用已有 Android 插件合同，不属于签名 APKG。兼容请求由 `HegimiCompatibleTurn` 和 `HegimiChatTransport` 处理，账号请求由 `HegimiSiwcTurn` 处理。两者共用分段事件读取和逐帧显示机制，收到完成信号才把正式回复存入会话。
+
+## Androiddesktop 0.8.2 联验范围
+
+AinaVol 的两项 Rust 路由用例通过。四种 ABI 的模型选择扩展均已构建，Android 15 的 x86_64 模拟器通过真实应用入口加载 JNI v1。验收使用 WebView 124 和两个只监听回环地址的测试服务。
+
+| 场景 | 实际观察 |
+| --- | --- |
+| 迁移与选择 | 旧配置中的明文密钥已移除。两个服务提供同一模型 ID 时，切换前后收到请求的服务及凭据均与所选连接一致。停用当前模型后没有改用另一家 |
+| 触屏与输入法 | 1080 × 2400 屏幕上点开模型列表不会自动弹出键盘。点搜索框后，列表底边为 1975，键盘顶边为 2039。输入 `code` 后实际触摸选中 `qa/code`，选择器收起并显示来源 |
+| 回复与计划 | 分段工具参数收齐后更新步骤。正文在结束前可见，未完成的文字未写入历史。Markdown 列表只生成草稿，用户目标保留 |
+| 工作区 | 原生文件选择器能打开应用文档，文本批注带行号，PDF 可翻到第二页。内置浏览器打开本机网页并保留截图批注的来源 |
+| 插件与授权 | 安装和重新启用第三方声明式供应商后，连接表单使用清单地址，密钥为空。ChatGPT 插件生成了授权请求，停用时结束等待 |
+
+设备用例为 `HegimiAgentPluginCreationTest#providerWorkbench`。触屏搜索和原生文件选择器另用模拟器实际操作检查。授权验证止于系统浏览器启动前，不涉及真实账号登录、付费推理或额度结算。其他架构只报告构建和打包结果。

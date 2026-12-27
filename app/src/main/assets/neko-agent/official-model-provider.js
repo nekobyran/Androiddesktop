@@ -1,323 +1,429 @@
-/**
- * Built-in model UI plugin.
- *
- * Plugin contract
- * - id: "official-model-provider"
- * - page: settings navigation entry { id, title, icon, terms }
- * - createPage(host): { render(body) => (next, previous) => void }
- * - host: { make, icon, button, field, inputField, showDialog, notice, send,
- *   getState, actions, row, group, select }
- * - config.providerEnabled gates the compatible API source.
- * - config.chatgptEnabled gates the ChatGPT account source.
- * Missing flags mean enabled, so older hosts keep the previous behavior.
- */
-export const OFFICIAL_MODEL_PROVIDER_ID = "official-model-provider";
-
-const OFFICIAL_CHATGPT_ACCOUNT_ID = "official-chatgpt-account";
-
-const sourceLabels = Object.freeze({
-  api: "兼容 API",
-  chatgpt: "ChatGPT 账号",
-});
-
+// Provider rows and the composer use the same scoped identities as Ainavol.
+// Interaction reference: anomalyco/opencode v1.4.0, packages/app/src/components.
 const formatTokens = new Intl.NumberFormat("zh-CN");
-
-export const OFFICIAL_MODEL_PROVIDER_PAGE = Object.freeze({
-  id: "models",
-  title: "模型与上下文",
-  icon: "detail",
-  terms: "API 上游 Token 图片 输入 来源 连接 发现 模型 上下文 停用",
-});
+const providers = state => state?.models?.providers || [];
+const ready = p => p.enabled && p.connected;
+const isCurrent = (state, p, m) => state.config.providerId === p.id && state.config.model === m.id;
+const matches = (query, ...parts) => parts.join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+const metadata = m => [m.name !== m.id ? m.id : "", m.contextTokens > 0 ? formatTokens.format(m.contextTokens) + " tokens" : "",
+  m.imageInput === true ? "可看图" : m.imageInput === false ? "仅文本" : ""].filter(Boolean).join(" · ");
 
 export function contextUsageText(usage) {
   const { used, limit } = usage || {};
-  if (!Number.isFinite(used)) {
-    return limit > 0 ? `用量未报告 · 上限 ${formatTokens.format(limit)} tokens` : "用量和上限未报告";
+  if (!Number.isFinite(used)) return limit > 0 ? `上限 ${formatTokens.format(limit)} tokens` : "暂无用量数据";
+  const amount = (usage.source === "estimated" ? "约 " : "") + formatTokens.format(used);
+  return limit > 0 ? `${amount} / ${formatTokens.format(limit)} tokens` : `${amount} tokens`;
+}
+
+export const officialModelProvider = {
+  id: "official-model-provider",
+  pages: [
+    { id: "providers", title: "供应商", icon: "plugin", terms: "服务商 登录 连接 密钥 provider connect OpenAI ChatGPT Anthropic Claude OpenCode DeepSeek Kimi Moonshot 智谱 GLM Mistral 硅基流动 SiliconFlow Gemini OpenRouter Groq Ollama 本机 自定义 API 地址" },
+    { id: "models", title: "模型管理", icon: "detail", terms: "模型列表 启用 停用 搜索 管理 models 上游" },
+    { id: "context", title: "模型偏好", icon: "settings", terms: "Token 图片 输入 视觉 上下文 context" },
+  ],
+  createPage(host, id, body) {
+    const send = (operation, params) => host.send("model-provider", { operation, ...params });
+    const ui = { ...host, dispatch: send, body };
+    if (id === "providers") return connectionPage(ui);
+    if (id === "models") return modelsPage(ui);
+    return optionsPage(ui);
+  },
+};
+
+function searchBox({ make, icon, inputField }, hint) {
+  const box = make("label", "provider-search");
+  const input = inputField("", "search");
+  input.placeholder = hint;
+  input.setAttribute("aria-label", hint);
+  box.append(icon("search"), input);
+  return { box, input };
+}
+
+function switchFor({ make, inputField }, name, checked, apply) {
+  const label = make("label", "settings-switch");
+  const toggle = inputField("", "checkbox");
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-label", name);
+  toggle.checked = checked;
+  toggle.addEventListener("change", () => apply(toggle.checked));
+  label.append(toggle, make("span"));
+  return label;
+}
+
+function identity(ui, p) {
+  const badge = ui.make("span", "provider-mark", p.name.slice(0, 1).toUpperCase());
+  badge.setAttribute("aria-hidden", "true");
+  return badge;
+}
+
+function connectionPage(ui) {
+  const { make, button, group, field, inputField, row, actions, getState, dispatch, body, selectPage } = ui;
+  const search = searchBox(ui, "搜索供应商");
+  const pane = make("div", "provider-connections");
+  const form = make("form", "provider-form");
+  form.autocomplete = "off";
+  const add = button("添加自定义供应商", () => edit(), "small primary");
+  const bar = make("div", "provider-bar");
+  bar.append(search.box, add);
+  body.append(bar, form, pane);
+  let editing;
+  let previous = "";
+  let pending;
+  function reset() {
+    form.replaceChildren();
+    form.onsubmit = null;
+    editing = undefined;
+    pending = undefined;
   }
-  const amount = usage.source === "estimated" ? `约 ${formatTokens.format(used)}` : formatTokens.format(used);
-  return limit > 0 ? `${amount} / ${formatTokens.format(limit)} tokens` : `${amount} tokens · 上限未报告`;
-}
+  function edit(p) {
+    reset();
+    editing = p?.id || "";
+    const custom = !p || p.custom;
+    const name = inputField(p?.name || "");
+    name.placeholder = "例如 工作服务";
+    name.maxLength = 64;
+    const address = inputField(p?.endpoint || "", "url");
+    address.placeholder = "https://example.com/v1";
+    address.autocomplete = "off";
+    address.spellcheck = false;
+    address.readOnly = !custom;
+    const secret = inputField("", "password");
+    secret.placeholder = p?.connected ? "已配置，留空沿用" : "填入此服务的密钥";
+    secret.autocomplete = "new-password";
+    const manual = inputField((p?.manual || []).join(", "));
+    manual.spellcheck = false;
+    manual.placeholder = "可选，用逗号分隔多个模型 ID";
+    const fields = make("div", "provider-fields");
+    if (custom) fields.append(field("供应商名称", name));
+    fields.append(field("服务地址", address));
+    if (!p?.local) fields.append(field("API 密钥", secret));
+    fields.append(field("手动添加模型", manual));
+    const submit = make("button", "small primary", "保存并获取模型");
+    submit.type = "submit";
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (custom && !name.value.trim()) return name.focus();
+      if (!address.value.trim() || !address.validity.valid) return address.focus();
+      if (!p?.local && !secret.value.trim() && (!p?.connected || address.value.trim() !== p.endpoint)) return secret.focus();
+      pending = { id: editing, ids: providers(getState()).map(x => x.id) };
+      dispatch("connect", { provider: editing, name: name.value.trim(), endpoint: address.value.trim(),
+        apiKey: secret.value.trim(), manual: [...new Set(manual.value.split(/[,，\s]+/).filter(Boolean))] });
+      secret.value = "";
+    };
+    const footer = make("div", "provider-bar provider-end");
+    footer.append(button("取消", reset), submit);
+    form.append(group(p?.name || "自定义兼容 API", fields,
+      make("p", "muted settings-status", p?.local
+        ? "请先在此设备上启动 Ollama。此连接不会附带密钥。"
+        : "密钥由设备保管，插件无法读取。仅连接你信任的服务。"), footer));
+    form.scrollIntoView({ block: "nearest" });
+    (custom ? name : p?.local ? manual : secret).focus();
+  }
 
-export function modelSourceEnabled(config, source = config?.chatgpt ? "chatgpt" : "api") {
-  if (source === "api") return config?.providerEnabled !== false;
-  if (source === "chatgpt") return config?.chatgptEnabled !== false;
-  return false;
-}
-
-export const officialModelProvider = Object.freeze({
-  id: OFFICIAL_MODEL_PROVIDER_ID,
-  name: "模型与上下文",
-  kind: "settings-page",
-  page: OFFICIAL_MODEL_PROVIDER_PAGE,
-  createPage: createModelProviderPage,
-});
-
-export function createModelProviderPage(host) {
-  const { make, button, field, inputField, notice, send, getState, actions, row, group, select } = host;
-
-  const source = select("对话方式", []);
-  let switchTarget = "";
-  const switchButton = button("", () => {
-    if (!switchTarget) return;
-    source.value = switchTarget;
-    syncSourceFields({ resetModel: true });
-    source.focus();
-  }, "small");
-  switchButton.hidden = true;
-
-  const sourceRow = row("对话方式", "选择可用的模型来源。已停用的来源不会保存或刷新。", source, switchButton);
-  const sourceStatus = make("p", "settings-status muted");
-  sourceStatus.setAttribute("role", "status");
-  sourceStatus.hidden = true;
-
-  const endpoint = inputField("", "url");
-  endpoint.autocomplete = "off";
-  const apiKey = inputField("", "password");
-  apiKey.autocomplete = "new-password";
-  const model = inputField();
-  model.autocomplete = "off";
-  const endpointFields = make("div", "settings-fields");
-  endpointFields.append(field("API 地址", endpoint), field("API 密钥", apiKey));
-  const connectionFields = make("div", "settings-fields");
-  connectionFields.append(field("当前模型 ID", model));
-
-  const saveConnection = button("保存连接设置", connect, "small primary");
-  const connectionGroup = group("连接", sourceRow, sourceStatus, endpointFields, connectionFields,
-    row("应用连接", "保存后自动获取模型。兼容 API 可先留空模型 ID。", saveConnection));
-
-  const refresh = button("从上游获取模型", refreshModels, "small primary");
-  const modelList = select("上游模型", []);
-  const useModel = button("设为当前模型", () => {
-    const config = getState()?.config || {};
-    if (!modelList.value || source.value !== sourceOf(config) || !modelSourceEnabled(config, sourceOf(config))) {
-      notice("当前来源不可用，请先切换到可用来源并保存连接。", true);
-      return;
+  function connection(p) {
+    const count = p.items.filter(item => item.enabled).length;
+    const description = !p.enabled ? "插件已停用" : p.loading ? "正在获取模型…" :
+      p.error || (p.connected ? `${count} 个模型已启用` : p.chatgpt ? "通过浏览器登录或导入授权文件" : p.endpoint);
+    const controls = [];
+    if (!p.enabled) controls.push(button("启用插件", () => ui.send("toggle-plugin", { id: p.plugin, enabled: true })));
+    else {
+      if (p.connected) controls.push(button("管理模型", () => selectPage("models", p.id)));
+      if (p.chatgpt) controls.push(button(p.connected ? "账号与用量" : "登录 ChatGPT", actions.openChatgptAccount,
+        p.connected ? "small" : "small primary"));
+      else controls.push(button(p.connected ? "编辑" : "连接", () => edit(p)));
+      if (p.connected && !p.chatgpt) controls.push(button("断开", () => {
+        reset();
+        form.append(group("断开 " + p.name, row(p.local ? "移除此设备上的连接" : "移除此连接和保存在设备上的密钥", "不会删除对话记录。",
+          button("取消", reset), button("确认断开", () => { dispatch("disconnect", { provider: p.id }); reset(); }, "small danger"))));
+        form.scrollIntoView({ block: "nearest" });
+      }, "small provider-quiet"));
     }
-    send("save-config", { model: modelList.value });
-  });
-  const listRow = row("可用模型", "", modelList, useModel);
-  endpoint.addEventListener("input", () => {
-    const config = getState()?.config || {};
-    const changed = endpoint.value.trim() !== (config.endpoint || "");
-    if (changed) model.value = "";
-    listRow.hidden = changed || source.value !== sourceOf(config) ||
-      !modelList.options.length || !modelSourceEnabled(config, sourceOf(config));
-  });
-  const status = make("p", "settings-status muted");
-  status.setAttribute("role", "status");
-  modelList.addEventListener("change", () => {
-    const config = getState()?.config || {};
-    useModel.disabled = !modelList.value || modelList.value === config.model ||
-      source.value !== sourceOf(config) || !modelSourceEnabled(config, sourceOf(config));
-  });
-  const modelsGroup = group("上游模型", row("模型列表", "读取当前服务可用的模型。", refresh), listRow, status);
+    const line = row(p.name, description, ...controls);
+    line.prepend(identity(ui, p));
+    if (p.error) line.classList.add("provider-error");
+    return line;
+  }
+  function render(state) {
+    const all = providers(state);
+    const rows = all.filter(p => matches(search.input.value, p.name, p.endpoint, p.plugin));
+    const sets = [rows.filter(ready), rows.filter(p => !ready(p))];
+    pane.replaceChildren();
+    sets.forEach((list, i) => {
+      if (list.length) pane.append(group(i ? "更多供应商" : "已连接", ...list.map(connection)));
+    });
+    if (!rows.length) pane.append(make("p", "muted", "没有匹配的供应商"));
+    add.disabled = !state.models.customEnabled;
+    if (add.disabled) pane.append(row("自定义兼容 API 已停用", "", button("插件管理", actions.plugins)));
+    if (pending && all.some(p => p.connected && (pending.id ? pending.id === p.id : !pending.ids.includes(p.id)))) reset();
+    else if (editing !== undefined && (editing ? !all.some(p => p.id === editing && p.enabled) : add.disabled)) reset();
+  }
+  if (ui.provider === officialModelProvider.id && getState().models.customEnabled) edit();
+  else if (ui.provider) {
+    const selected = providers(getState()).find(p => p.id === ui.provider);
+    if (selected?.enabled && !selected.chatgpt) edit(selected);
+  }
+  search.input.addEventListener("input", () => render(getState()));
+  return state => {
+    const key = JSON.stringify(state.models);
+    if (key !== previous || pending) render(state);
+    previous = key;
+  };
+}
 
+function modelsPage(ui) {
+  const { make, button, select, row, group, getState, dispatch, body, selectPage } = ui;
+  const search = searchBox(ui, "搜索模型 ID、名称或供应商");
+  const filter = select("按供应商筛选", []);
+  const bar = make("div", "provider-bar");
+  bar.append(search.box, filter);
+  const list = make("div", "provider-list");
+  const connect = button("连接供应商", () => selectPage("providers"));
+  body.append(bar, list, connect);
+  let previous = "";
+  let focused = ui.provider || "";
+  function render(state) {
+    const all = providers(state).filter(ready);
+    if (!all.some(p => p.id === focused)) focused = "";
+    filter.replaceChildren(new Option("全部供应商", ""), ...all.map(p => new Option(p.name, p.id)));
+    filter.value = focused;
+    filter.disabled = !all.length;
+    const nodes = [];
+    const focusedKey = document.activeElement?.closest("[data-model-key]")?.dataset.modelKey;
+    const before = body.scrollTop;
+    for (const p of all) {
+      if (focused && focused !== p.id) continue;
+      const items = p.items.filter(m => matches(search.input.value, p.name, m.id, m.name));
+      if (!items.length && search.input.value) continue;
+      const count = items.filter(m => m.enabled).length;
+      const refresh = button(p.loading ? "获取中…" : "刷新", () => dispatch("refresh", { provider: p.id }));
+      refresh.disabled = p.loading;
+      const controls = [refresh];
+      if (items.length) controls.unshift(button(count === items.length ? "全部停用" : "全部启用", () =>
+        dispatch("set-enabled", { provider: p.id, models: items.map(m => m.id), enabled: count !== items.length })));
+      const header = row(p.name, items.length ? `已启用 ${count} / ${items.length}` : "尚未获取模型", ...controls);
+      header.prepend(identity(ui, p));
+      header.classList.add("provider-heading");
+      const section = make("section", "model-group");
+      section.append(header);
+      if (p.error) section.append(make("p", "settings-error settings-status", p.error));
+      for (const m of items) {
+        const current = isCurrent(state, p, m);
+        const choose = button(current ? "当前模型" : "使用", () => dispatch("select", { provider: p.id, model: m.id }),
+          current ? "small model-current" : "small");
+        choose.disabled = !m.enabled || current;
+        const toggle = switchFor(ui, p.name + " " + m.id, m.enabled, enabled =>
+          dispatch("set-enabled", { provider: p.id, models: [m.id], enabled }));
+        const line = row(m.name || m.id, metadata(m), choose, toggle);
+        line.dataset.modelKey = JSON.stringify([p.id, m.id]);
+        line.classList.add("model-setting");
+        section.append(line);
+      }
+      nodes.push(section);
+    }
+    if (!nodes.length) nodes.push(make("p", "provider-empty", all.length ? "没有匹配的模型" : "先连接供应商，再选择要在输入框中显示的模型。"));
+    list.replaceChildren(...nodes);
+    body.scrollTop = before;
+    if (focusedKey) Array.from(list.querySelectorAll("[data-model-key]")).find(x => x.dataset.modelKey === focusedKey)
+      ?.querySelector("input")?.focus({ preventScroll: true });
+  }
+  search.input.addEventListener("input", () => render(getState()));
+  filter.addEventListener("change", () => { focused = filter.value; render(getState()); });
+  return state => {
+    const key = JSON.stringify([state.models, state.config.providerId, state.config.model]);
+    if (key !== previous) render(state);
+    previous = key;
+  };
+}
+
+function optionsPage(ui) {
+  const { make, button, inputField, group, row, body, dispatch, getState, selectPage } = ui;
   const context = inputField("", "number");
   context.min = "0";
-  context.step = "1";
   context.placeholder = "自动";
-  context.setAttribute("aria-label", "上下文上限（tokens）");
-  const image = inputField("", "checkbox");
-  image.setAttribute("role", "switch");
-  image.setAttribute("aria-label", "允许图片输入");
-  const imageSwitch = make("label", "settings-switch");
-  imageSwitch.append(image, make("span"));
-  const imageDescription = make("p", "settings-status muted");
+  context.setAttribute("aria-label", "上下文上限");
+  const image = switchFor(ui, "允许图片输入", false, () => {});
+  const stream = switchFor(ui, "流式回复", true, () => {});
+  const streaming = row("流式回复", "边生成边显示。服务不支持时可以关闭。", stream);
+  const title = make("p", "settings-usage");
   const usage = make("p", "settings-usage");
-  const saveOptions = button("保存模型设置", () => {
-    const config = getState()?.config || {};
-    if (!modelSourceEnabled(config, sourceOf(config))) {
-      notice("当前模型来源已停用，请先启用或切换来源。", true);
+  const save = button("保存偏好", () => {
+    const limit = Number(context.value);
+    if (!context.validity.valid || !Number.isSafeInteger(limit) || (limit && limit < 1024) || limit > 2147483647) {
+      ui.notice("请填 0 使用自动上限，或填入至少 1,024 的整数。", true);
       return;
     }
-    const contextTokens = context.value === "" ? 0 : Number(context.value);
-    if (context.validity.badInput || !Number.isSafeInteger(contextTokens) ||
-      (contextTokens !== 0 && (contextTokens < 1024 || contextTokens > 2147483647))) {
-      notice("上下文上限需为 0（自动）或至少 1,024 tokens。", true);
-      return;
-    }
-    send("save-config", { contextTokens, imageInput: image.checked });
+    const config = getState().config;
+    dispatch("options", { provider: config.providerId, model: config.model, contextTokens: limit,
+      imageInput: image.querySelector("input").checked, streamReplies: stream.querySelector("input").checked });
   }, "small primary");
-  const optionsGroup = group("模型设置", row("当前上下文", "当前聊天最近一次的服务数据。", usage),
-    row("上下文上限", "按模型保存。留空或填 0 使用服务默认值。", context),
-    row("允许图片输入", "图片随会话发送给所选模型。每轮最多 4 张，每张最大 16 MiB。", imageSwitch), imageDescription,
-    row("应用设置", "", saveOptions));
+  const settings = group("按供应商和模型保存", title, row("本次对话用量", "", usage),
+    row("上下文上限", "按 token 计算，留空使用服务提供的上限。", context),
+    row("允许图片输入", "每轮最多 4 张，模型也需支持图片。", image), streaming, row("应用设置", "", save));
+  const empty = row("还没有选择模型", "", button("管理模型", () => selectPage("models")));
+  body.append(empty, settings);
+  let key;
+  return state => {
+    const c = state.config;
+    empty.hidden = c.connected;
+    settings.hidden = !c.connected;
+    usage.textContent = contextUsageText(state.contextUsage);
+    if (key === JSON.stringify(c)) return;
+    key = JSON.stringify(c);
+    title.textContent = c.providerName + " · " + c.model;
+    context.value = c.contextTokens || "";
+    const item = providers(state).find(p => p.id === c.providerId)?.items.find(m => m.id === c.model);
+    streaming.hidden = c.chatgpt;
+    stream.querySelector("input").checked = c.streamReplies !== false;
+    image.querySelector("input").checked = !!c.imageInput;
+    image.querySelector("input").disabled = item?.imageInput === false;
+  };
+}
 
-  const openPlugins = typeof actions?.plugins === "function"
-    ? actions.plugins
-    : () => notice("请从左侧导航打开插件管理。", true);
-  const unavailableText = make("p", "settings-status muted");
-  const unavailableGroup = group("模型来源",
-    row("启用模型来源", "两个来源都已停用。启用后即可配置连接、发现模型和上下文。",
-      button("打开插件管理", openPlugins, "small primary")),
-    unavailableText);
+// A non-modal popover keeps the conversation visible, including in compact windows.
+export function installModelPicker({ make, icon, button, inputField, getState, send, anchor, openSettings }) {
+  const ui = { make, icon, inputField };
+  const menu = make("section", "model-picker");
+  menu.id = "model-picker";
+  menu.setAttribute("role", "dialog");
+  menu.setAttribute("aria-label", "选择模型");
+  menu.hidden = true;
+  const search = searchBox(ui, "搜索模型或供应商");
+  const list = make("div", "picker-list");
+  const footer = make("div", "picker-footer");
+  const settings = id => { close(false); openSettings(id); };
+  footer.append(button("管理模型", () => settings("models")), button("连接供应商", () => settings("providers")));
+  menu.append(search.box, list, footer);
+  document.body.append(menu);
+  anchor.setAttribute("aria-controls", menu.id);
+  anchor.setAttribute("aria-haspopup", "dialog");
+  anchor.setAttribute("aria-expanded", "false");
 
-  let sourceOptionsKey = "";
-
-  function sourceOf(config) {
-    return config?.chatgpt ? "chatgpt" : "api";
+  function position() {
+    if (menu.hidden) return;
+    const rect = anchor.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.visualViewport?.height || window.innerHeight;
+    const offset = window.visualViewport?.offsetTop || 0;
+    const bottom = Math.min(rect.top - 8, offset + vh - 8);
+    menu.style.maxHeight = Math.max(0, vh - 16) + "px";
+    menu.style.left = Math.max(8, Math.min(rect.right - menu.offsetWidth, vw - menu.offsetWidth - 8)) + "px";
+    menu.style.top = Math.max(offset + 8, bottom - menu.offsetHeight) + "px";
   }
-
-  function sourceText(value) {
-    return sourceLabels[value] || "模型来源";
+  function close(focus = true) {
+    menu.hidden = true;
+    anchor.setAttribute("aria-expanded", "false");
+    if (focus) anchor.focus();
   }
-
-  function renderSourceOptions(config) {
-    const current = sourceOf(config);
-    const api = modelSourceEnabled(config, "api");
-    const chatgpt = modelSourceEnabled(config, "chatgpt");
-    const key = `${api}:${chatgpt}:${current}`;
-    if (key === sourceOptionsKey) return;
-    sourceOptionsKey = key;
-    const previous = source.value;
+  const recentKey = "hegimi.plugin.models.recent";
+  const pair = (p, m) => JSON.stringify([p.id, m.id]);
+  function pick(p, m) {
+    const chosen = pair(p, m);
+    const recent = JSON.parse(localStorage.getItem(recentKey) || "[]").filter(x => x !== chosen);
+    localStorage.setItem(recentKey, JSON.stringify([chosen, ...recent].slice(0, 4)));
+    send("model-provider", { operation: "select", provider: p.id, model: m.id });
+    close();
+  }
+  function render() {
+    const state = getState();
+    if (!state) return;
+    const query = search.input.value;
+    const recent = query ? [] : JSON.parse(localStorage.getItem(recentKey) || "[]");
+    const groups = new Map();
     const entries = [];
-    if (api || current === "api") entries.push(["api", api ? sourceLabels.api : `${sourceLabels.api}（已停用）`, api]);
-    if (chatgpt || current === "chatgpt") {
-      entries.push(["chatgpt", chatgpt ? sourceLabels.chatgpt : `${sourceLabels.chatgpt}（已停用）`, chatgpt]);
+    for (const p of providers(state).filter(ready)) {
+      const group = p.items.filter(m => m.enabled && matches(query, p.name, m.id, m.name)).map(m => ({ p, m }));
+      entries.push(...group);
+      if (group.length) groups.set(p, group);
     }
-    source.replaceChildren(...entries.map(([value, text, enabled]) => {
-      const option = make("option", "", text);
-      option.value = value;
-      option.disabled = !enabled;
-      return option;
-    }));
-    const values = entries.map(([value]) => value);
-    if (values.includes(previous)) source.value = previous;
-    else if (values.includes(current)) source.value = current;
-    else source.value = entries.find(([, , enabled]) => enabled)?.[0] || values[0] || "";
-    source.disabled = !entries.some(([, , enabled]) => enabled);
-  }
-
-  function syncSourceFields({ resetModel = false } = {}) {
-    const config = getState()?.config || {};
-    const current = sourceOf(config);
-    const selected = source.value;
-    const selectedApi = selected === "api";
-    const selectedEnabled = modelSourceEnabled(config, selected);
-    const currentEnabled = modelSourceEnabled(config, current);
-    const hasSource = modelSourceEnabled(config, "api") || modelSourceEnabled(config, "chatgpt");
-    const modelsLoading = getState()?.models?.loading === true;
-    if (resetModel) model.value = selected === current ? (config.model || "") : "";
-    endpointFields.hidden = !selectedApi;
-    connectionFields.hidden = !selectedApi;
-    endpoint.disabled = !selectedApi || !modelSourceEnabled(config, "api");
-    apiKey.disabled = !selectedApi || !modelSourceEnabled(config, "api");
-    model.disabled = !selectedApi || !modelSourceEnabled(config, "api");
-    saveConnection.disabled = !selectedEnabled;
-    saveConnection.title = selectedEnabled ? "" : "当前来源已停用，无法保存";
-    listRow.hidden = selected !== current || !modelList.options.length || !currentEnabled;
-    modelList.disabled = selected !== current || !currentEnabled;
-    refresh.disabled = !selectedEnabled || !hasSource || modelsLoading;
-    useModel.disabled = !modelList.value || modelList.value === config.model || selected !== current || !currentEnabled;
-
-    const alternative = ["api", "chatgpt"].find((value) => value !== current && modelSourceEnabled(config, value));
-    switchTarget = alternative || "";
-    switchButton.hidden = currentEnabled || !alternative || selected === alternative;
-    if (alternative && selected !== alternative) switchButton.textContent = `切换到 ${sourceText(alternative)}`;
-
-    const messages = [];
-    if (!hasSource) messages.push(`当前保存的来源「${sourceText(current)}」已停用。`);
-    else if (!currentEnabled) messages.push(`当前来源「${sourceText(current)}」已停用，保存和刷新不会使用它。`);
-    if (hasSource && selected !== current) messages.push(`尚未应用：保存连接后切换到「${sourceText(selected)}」。`);
-    sourceStatus.textContent = messages.join("");
-    sourceStatus.hidden = !messages.length;
-    sourceStatus.classList.toggle("settings-error", !hasSource);
-
-    unavailableGroup.hidden = hasSource;
-    connectionGroup.hidden = !hasSource;
-    modelsGroup.hidden = !hasSource || !currentEnabled;
-    optionsGroup.hidden = !hasSource || !currentEnabled;
-    unavailableText.textContent = !hasSource
-      ? `当前保存的来源「${sourceText(current)}」已停用。在插件管理中启用「模型提供方」（${OFFICIAL_MODEL_PROVIDER_ID}）或「ChatGPT 账号」（${OFFICIAL_CHATGPT_ACCOUNT_ID}），然后返回此页配置连接。`
-      : "";
-    return { config, selected, hasSource };
-  }
-
-  function connect() {
-    const { config, selected, hasSource } = syncSourceFields();
-    if (!hasSource || !modelSourceEnabled(config, selected)) {
-      notice("当前模型来源已停用，请先启用或切换来源。", true);
-      return;
+    const focusKey = document.activeElement?.dataset.choice;
+    const scroll = list.scrollTop;
+    list.replaceChildren();
+    function choice({ p, m }, showSource) {
+      const current = isCurrent(state, p, m);
+      const control = button("", () => pick(p, m), "picker-choice");
+      control.dataset.choice = pair(p, m);
+      control.setAttribute("aria-pressed", String(current));
+      control.setAttribute("aria-label", p.name + " " + m.id);
+      const label = make("span", "picker-label");
+      label.append(make("strong", "", m.name || m.id));
+      const info = [showSource ? p.name : "", metadata(m)].filter(Boolean).join(" · ");
+      if (info) label.append(make("small", "", info));
+      control.append(label);
+      if (current) control.append(icon("check"));
+      list.append(control);
     }
-    const values = { chatgpt: selected === "chatgpt", model: selected === "api" ? model.value.trim() : "", discover: true };
-    if (!values.chatgpt) {
-      if (!endpoint.value.trim() || !(config.hasKey || apiKey.value.trim())) {
-        notice("填写 API 地址和密钥后即可获取模型。", true);
-        return;
-      }
-      values.endpoint = endpoint.value.trim();
-      if (apiKey.value.trim()) values.apiKey = apiKey.value.trim();
+    const last = recent.map(id => entries.find(({p, m}) => pair(p, m) === id)).filter(Boolean);
+    if (last.length && entries.length > 4) {
+      list.append(make("h4", "", "最近使用"));
+      last.forEach(item => choice(item, true));
     }
-    send("save-config", values);
-    apiKey.value = "";
-  }
-
-  function refreshModels() {
-    const { config, selected } = syncSourceFields();
-    if (!modelSourceEnabled(config, selected)) {
-      notice("当前模型来源已停用，请先启用或切换来源。", true);
-      return;
+    for (const [p, group] of groups) {
+      const title = make("h4");
+      title.append(identity(ui, p), make("span", "", p.name), make("small", "", String(group.length)));
+      list.append(title);
+      group.forEach(item => choice(item, false));
     }
-    if (selected !== sourceOf(config) || (selected === "api" && (apiKey.value || endpoint.value.trim() !== config.endpoint))) connect();
-    else send("refresh-models");
+    if (!entries.length) {
+      const any = providers(state).some(ready);
+      const empty = make("div", "provider-empty");
+      empty.append(make("strong", "", query ? "没有匹配的模型" : any ? "还没有可选模型" : "尚未连接供应商"),
+        make("p", "", query ? "试试模型 ID 或供应商名称" : any ? "在模型管理中刷新目录或启用模型" : "登录 ChatGPT 或连接兼容 API"));
+      list.append(empty);
+    }
+    list.scrollTop = scroll;
+    if (focusKey) Array.from(list.querySelectorAll("button")).find(x => x.dataset.choice === focusKey)?.focus();
+    position();
   }
-
+  anchor.addEventListener("click", event => {
+    if (!menu.hidden) return close();
+    if (!getState()) return;
+    menu.hidden = false;
+    anchor.setAttribute("aria-expanded", "true");
+    search.input.value = "";
+    render();
+    list.scrollTop = 0;
+    const touch = event.pointerType === "touch" || (event.detail > 0 && matchMedia("(pointer: coarse)").matches);
+    if (touch) anchor.focus({ preventScroll: true });
+    else search.input.focus({ preventScroll: true });
+  });
+  search.input.addEventListener("input", render);
+  menu.addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    if (e.key === "Escape") { e.preventDefault(); close(); return; }
+    const items = Array.from(list.querySelectorAll("button"));
+    if (e.key === "Enter" && e.target === search.input) { e.preventDefault(); items[0]?.click(); return; }
+    if (!items.length || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    const index = items.indexOf(document.activeElement);
+    if (e.key === "ArrowUp" && index === 0) search.input.focus();
+    else items[(index + (e.key === "ArrowDown" ? 1 : index === -1 ? 0 : -1) + items.length) % items.length].focus();
+  });
+  document.addEventListener("pointerdown", e => {
+    if (!menu.hidden && !menu.contains(e.target) && !anchor.contains(e.target)) close(false);
+  }, true);
+  document.addEventListener("focusin", e => {
+    if (!menu.hidden && !menu.contains(e.target) && !anchor.contains(e.target)) close(false);
+  });
+  new ResizeObserver(position).observe(anchor);
+  window.addEventListener("resize", position);
+  window.visualViewport?.addEventListener("resize", position);
+  window.visualViewport?.addEventListener("scroll", position);
   return {
-    render(body) {
-      body.append(unavailableGroup, connectionGroup, modelsGroup, optionsGroup);
-      return (next, previous) => {
-        const config = next?.config || {};
-        renderSourceOptions(config);
-        const before = previous?.config;
-        const connectionChanged = !before || sourceOf(config) !== sourceOf(before) ||
-          config.endpoint !== before.endpoint || config.model !== before.model || config.hasKey !== before.hasKey;
-        if (connectionChanged) {
-          source.value = sourceOf(config);
-          endpoint.value = config.endpoint || "";
-          apiKey.placeholder = config.hasKey ? "已配置，留空沿用" : "";
-          model.value = config.model || "";
-        }
-        syncSourceFields();
-        if (connectionChanged || config.contextTokens !== before?.contextTokens || config.imageInput !== before?.imageInput) {
-          context.value = config.contextTokens || "";
-          image.checked = config.imageInput === true;
-        }
-        const items = next?.models?.items || [];
-        const previousItems = previous?.models?.items || [];
-        if (connectionChanged || JSON.stringify(items) !== JSON.stringify(previousItems)) {
-          const selected = connectionChanged ? config.model : modelList.value;
-          modelList.replaceChildren(...items.map((item) => {
-            const capabilities = [
-              item.contextTokens > 0 ? `${formatTokens.format(item.contextTokens)} tokens` : "",
-              item.imageInput === true ? "图片" : "",
-            ].filter(Boolean);
-            const option = make("option", "", [item.name || item.id, ...capabilities].join(" · "));
-            option.value = item.id;
-            return option;
-          }));
-          if (items.some((item) => item.id === selected)) modelList.value = selected;
-        }
-        const currentEnabled = modelSourceEnabled(config, sourceOf(config));
-        refresh.disabled = !!next?.models?.loading || !modelSourceEnabled(config, source.value);
-        refresh.textContent = next?.models?.loading ? "正在读取…" : "从上游获取模型";
-        refresh.setAttribute("aria-busy", String(!!next?.models?.loading));
-        listRow.hidden = source.value !== sourceOf(config) || !items.length || !currentEnabled;
-        useModel.disabled = !modelList.value || modelList.value === config.model ||
-          source.value !== sourceOf(config) || !currentEnabled;
-        status.textContent = next?.models?.error || (items.length ? `已获取 ${items.length} 个模型` : "");
-        status.classList.toggle("settings-error", !!next?.models?.error);
-        status.hidden = !status.textContent;
-        const providerAllowsImages = items.find((item) => item.id === config.model)?.imageInput !== false;
-        image.disabled = !providerAllowsImages || !currentEnabled;
-        if (!providerAllowsImages) image.checked = false;
-        else if (connectionChanged || previousItems.find((item) => item.id === config.model)?.imageInput === false) {
-          image.checked = config.imageInput === true;
-        }
-        imageDescription.textContent = "上游标记该模型不支持图片输入。";
-        imageDescription.hidden = providerAllowsImages;
-        usage.textContent = contextUsageText(next?.contextUsage);
-        syncSourceFields();
-      };
+    update(state, previous) {
+      const c = state.config;
+      const p = providers(state).find(x => x.id === c.providerId);
+      const m = p?.items.find(x => x.id === c.model);
+      const display = c.connected ? m?.name || c.model : "选择模型";
+      anchor.querySelector("#model-label").textContent = display;
+      const source = anchor.querySelector("#model-source");
+      source.textContent = c.providerName || "";
+      source.hidden = !c.connected || providers(state).filter(ready).length < 2;
+      anchor.title = c.connected ? c.providerName + " · " + c.model : "选择模型或连接供应商";
+      anchor.setAttribute("aria-label", "选择模型，" + anchor.title);
+      anchor.querySelector(".connection-dot").classList.toggle("online", c.connected);
+      if (!menu.hidden && (JSON.stringify(previous?.models) !== JSON.stringify(state.models) ||
+          previous?.config.providerId !== c.providerId || previous?.config.model !== c.model)) render();
     },
   };
 }

@@ -9,10 +9,14 @@ internal interface HegimiModelProvider {
     val name: String
 
     /** 模型目录；停用时必须在任何网络或账号访问前失败。 */
-    fun listModels(config: AgentEngine.Config, account: HegimiSiwcAccount): List<HegimiModels.Item>
+    fun listModels(config: AgentEngine.Config): List<HegimiModels.Item>
+
+    fun allowsTools(hasImages: Boolean): Boolean
+
+    fun cancel(thread: Thread)
 
     /** 执行一轮请求；停用时必须在任何网络或账号访问前返回错误。 */
-    fun run(request: HegimiModelRequest, account: HegimiSiwcAccount): AgentEngine.Result
+    fun run(request: HegimiModelRequest): AgentEngine.Result
 }
 
 internal class HegimiModelRequest(
@@ -26,7 +30,7 @@ internal class HegimiModelRequest(
     val extensionTools: AgentEngine.ExtensionTools?,
     val profileInstructions: String?,
     val images: List<AgentEngine.ImageView>,
-    val instructions: String,
+    val imageInspection: Boolean,
     val onUsage: (AgentEngine.ContextUsage) -> Unit,
     val emit: (AgentEngine.Step) -> Unit,
 )
@@ -35,22 +39,12 @@ internal object HegimiModelProviders {
     const val OFFICIAL_MODEL_PROVIDER = "official-model-provider"
     const val OFFICIAL_CHATGPT_ACCOUNT = "official-chatgpt-account"
 
-    private val builtIns: List<HegimiModelProvider> = listOf(
-        HegimiCompatibleModelProvider,
-        HegimiChatGptModelProvider,
-    )
-
-    fun all(): List<HegimiModelProvider> = builtIns
-
-    fun find(id: String): HegimiModelProvider? = builtIns.firstOrNull { it.id == id }
-
-    /** 宿主查询当前对话来源对应的内置 Provider 插件 ID。 */
-    fun id(chatgpt: Boolean): String =
-        if (chatgpt) OFFICIAL_CHATGPT_ACCOUNT else OFFICIAL_MODEL_PROVIDER
-
-    fun forConfig(config: AgentEngine.Config): HegimiModelProvider {
-        val providerId = id(config.chatgpt)
-        return find(providerId) ?: error("未注册模型提供者插件：$providerId")
+    /** Only the host registers the ChatGPT account plugin. Descriptors cannot opt into its credentials. */
+    fun declared(id: String, name: String, declaration: org.json.JSONObject): HegimiModelProvider {
+        require(declaration.getString("protocol") == "openai-compatible") { "不支持的模型协议。" }
+        return HegimiCompatibleModelProvider(id, name,
+            local = declaration.optBoolean("local"),
+            catalogVersion = declaration.optString("anthropicCatalogVersion").ifBlank { null })
     }
 
     fun requireEnabled(config: AgentEngine.Config) {

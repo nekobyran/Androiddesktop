@@ -1378,6 +1378,13 @@ class AndroidDesktopBrowserPanel(
         }
     }
 
+    /** The sidebar uses the same explicit selection and live-document checks as the toolbar. */
+    fun shareActivePage(done: (String?) -> Unit) {
+        handleShellAction("web.sendToAgent", JSONObject()) { result ->
+            done(result.exceptionOrNull()?.message)
+        }
+    }
+
     private fun handleShellAction(method: String, params: JSONObject, done: (Result<Any?>) -> Unit) {
         fun fail(message: String) = done(Result.failure(IllegalStateException(message)))
         fun ok() = done(Result.success(JSONObject()))
