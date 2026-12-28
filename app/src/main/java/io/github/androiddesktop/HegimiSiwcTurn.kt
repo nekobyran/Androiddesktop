@@ -17,6 +17,7 @@ internal class HegimiSiwcTurn(
     private val emit: (AgentEngine.Step) -> Unit,
 ) {
     private val steps = ArrayList<AgentEngine.Step>()
+    private val codex = account.isCodex()
     private val spec = account.config()
     private val responseSpec = spec.getJSONObject("responses")
     private val namespace = responseSpec.getJSONObject("namespace").getString("name")
@@ -26,7 +27,7 @@ internal class HegimiSiwcTurn(
 
     fun run(history: List<AgentEngine.Step>, userMessage: String, instructions: String,
         images: List<AgentEngine.ImageView>, imageInspection: Boolean): AgentEngine.Result {
-        if (!account.pluginEnabled()) return result(error = "请先启用 ChatGPT 账号插件。")
+        if (!account.pluginEnabled()) return result(error = "请先启用 OpenAI 供应商。")
         if (!account.isConnected()) return result(error = "请先连接 ChatGPT 并授权使用 ChatGPT 计划。")
         if (config.model.isBlank() || config.accountId != account.activeAccountId())
             return result(error = "请先从当前 ChatGPT 账号刷新并选择模型。")
@@ -35,8 +36,8 @@ internal class HegimiSiwcTurn(
             input.put(message(item.role, item.text, if (config.imageInput && item.role == "user") item.images else emptyList()))
         }
         input.put(message("user", userMessage, images))
-        // Text-only sessions must not disclose or authorize desktop tools.
-        val tools = if (images.isEmpty() || imageInspection) JSONArray() else toolDefinitions()
+        // SIWC text-only sessions do not offer tools. Codex supports text-driven desktop actions.
+        val tools = if ((!codex && images.isEmpty()) || imageInspection) JSONArray() else toolDefinitions()
         val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
         val completedCalls = HashSet<String>()
         try {
@@ -46,7 +47,8 @@ internal class HegimiSiwcTurn(
                     .put("input", input).put("store", responseSpec.getBoolean("store"))
                     .put("stream", responseSpec.getBoolean("stream"))
                     .put("include", JSONArray().put("reasoning.encrypted_content"))
-                if (tools.length() > 0) request.put("tools", JSONArray().put(JSONObject()
+                if (codex) request.put("tools", tools).put("parallel_tool_calls", false)
+                else if (tools.length() > 0) request.put("tools", JSONArray().put(JSONObject()
                     .put("type", "namespace").put("name", namespace)
                     .put("description", responseSpec.getJSONObject("namespace").getString("description"))
                     .put("tools", tools)))
@@ -72,7 +74,7 @@ internal class HegimiSiwcTurn(
                             if (text.isNotBlank()) { texts.add(text); record(AgentEngine.Step("assistant", text, model = config.model)) }
                         }
                         "function_call" -> {
-                            check(item.optString("namespace") == namespace) { "工具命名空间不匹配" }
+                            check(if (codex) item.optString("namespace").isBlank() else item.optString("namespace") == namespace) { "工具命名空间不匹配" }
                             calls.add(item)
                         }
                     }
@@ -98,7 +100,7 @@ internal class HegimiSiwcTurn(
                         else -> invoke(name, args, viewed)
                     }
                     record(AgentEngine.Step("tool_result", value, name))
-                    input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace)
+                    input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace.takeUnless { codex })
                         .put("call_id", callId).put("output", value))
                     if (viewed.isNotEmpty()) {
                         record(AgentEngine.Step("image_views", "查看了 " + viewed.size + " 张图片", images = viewed))
@@ -167,7 +169,7 @@ internal class HegimiSiwcTurn(
     }
 
     private fun execute(body: JSONObject): JSONObject {
-        val conn = URL(spec.getString("responses_endpoint")).openConnection() as HttpURLConnection
+        val conn = URL(if (codex) HegimiSiwcAccount.CODEX_RESPONSES else spec.getString("responses_endpoint")).openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects = false
             conn.requestMethod = "POST"; conn.connectTimeout = 20_000; conn.readTimeout = 120_000; conn.doOutput = true
@@ -193,6 +195,7 @@ internal class HegimiSiwcTurn(
                     (if (requestId.isBlank()) "" else " · 请求 " + requestId)
                 throw SiwcResponseFailure(code, message)
             }
+            val finishedItems = JSONArray()
             var completed: JSONObject? = null
             conn.inputStream.readHegimiEvents { data ->
                 val event = JSONObject(data)
@@ -201,9 +204,14 @@ internal class HegimiSiwcTurn(
                         val delta = event.getString("delta")
                         if (delta.isNotEmpty()) emit(AgentEngine.Step("assistant_delta", delta))
                     }
+                    "response.output_item.done" -> if (codex) finishedItems.put(event.getJSONObject("item"))
                     "response.completed" -> {
                         val response = event.getJSONObject("response")
                         check(response.optString("status") == "completed") { "响应未完成" }
+                        // Codex may finish the stream with usage only. Execute nothing before completion.
+                        if (finishedItems.length() > 0 && (response.optJSONArray("output")?.length() ?: 0) == 0) {
+                            response.put("output", finishedItems)
+                        }
                         completed = response
                     }
                     "response.failed", "response.incomplete", "error" -> {

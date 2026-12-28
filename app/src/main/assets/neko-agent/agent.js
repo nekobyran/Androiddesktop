@@ -18,7 +18,7 @@ const themeKeys = {
 };
 const OFFICIAL_LINUX_PANEL_ID = "official-linux-panel";
 const OFFICIAL_ACTIVITY_PANEL_ID = "official-activity-panel";
-const OFFICIAL_CHATGPT_PANEL_ID = "official-chatgpt-account";
+const OFFICIAL_CHATGPT_PANEL_ID = "official-openai";
 const OFFICIAL_EXTENSIONS_PANEL_ID = "official-extensions-panel";
 const OFFICIAL_PANEL_KINDS = new Map([
   [OFFICIAL_LINUX_PANEL_ID, "linux"],
@@ -833,7 +833,7 @@ function pluginDestination(plugin) {
   }
   const source = state.models.providers.find(p => p.plugin === plugin.id);
   if (source && !source.enabled) return { group: "模型供应商", address: source.endpoint };
-  if (source?.chatgpt) return { group: "模型供应商", label: "账号", open: agentSettings.openAccount };
+  if (plugin.id === OFFICIAL_CHATGPT_PANEL_ID) return { group: "模型供应商", label: "连接方式", open: () => agentSettings.open("providers", plugin.id) };
   if (source) {
     const manage = source.connected && source.items.length > 0;
     return { group: "模型供应商", address: source.endpoint, label: manage ? "模型" : source.connected ? "编辑" : "连接",
@@ -1224,6 +1224,7 @@ function renderPluginUi() {
   $("sidebar-plugins").hidden = !panels.length;
   $("inspector-plugins").hidden = !panels.length;
   for (const [id, slot] of Object.entries(OFFICIAL_PANEL_SLOTS)) $(slot).hidden = !frames.has(id);
+  if (!frames.has(OFFICIAL_CHATGPT_PANEL_ID) && $("openai-account").open) $("openai-account").close();
   selectPanel(activePlugin, false);
 }
 
@@ -1376,17 +1377,10 @@ const agentProfiles = installAgentProfiles({ $, make, button, controls, send, sh
 const agentSettings = installAgentSettings({ make, icon, button, field, inputField, showDialog, notice, send, getState: () => state, actions: {
   openChatgptAccount: () => {
     const instance = frames.get(OFFICIAL_CHATGPT_PANEL_ID);
-    if (!instance?.ready) { notice("ChatGPT 账号插件未启用或尚未就绪", true); return; }
-    $("dialog").close();
-    agentWorkspace.close();
-    selectPanel("");
-    detailsOpen = true;
-    if (drawerMode()) sidebarOpen = false;
-    applyLayout();
-    const slot = $("official-chatgpt-slot");
-    slot.scrollIntoView({ block: "nearest" });
-    revealPage(slot);
+    if (!instance?.ready) { notice("OpenAI 供应商未启用或尚未就绪", true); return; }
+    $("openai-account").showModal();
     instance.frame.focus();
+    return true;
   },
   profiles: agentProfiles.showSettings,
   skills: showSkills,

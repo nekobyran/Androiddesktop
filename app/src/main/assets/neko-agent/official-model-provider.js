@@ -18,7 +18,7 @@ export function contextUsageText(usage) {
 export const officialModelProvider = {
   id: "official-model-provider",
   pages: [
-    { id: "providers", title: "供应商", icon: "plugin", terms: "服务商 登录 连接 密钥 provider connect OpenAI ChatGPT Anthropic Claude OpenCode DeepSeek Kimi Moonshot 智谱 GLM Mistral 硅基流动 SiliconFlow Gemini OpenRouter Groq Ollama 本机 自定义 API 地址" },
+    { id: "providers", title: "供应商", icon: "plugin", terms: "服务商 登录 连接 密钥 provider connect OpenAI ChatGPT Codex auth.json Anthropic Claude OpenCode DeepSeek Kimi Moonshot 智谱 GLM Mistral 硅基流动 SiliconFlow Gemini OpenRouter Groq Ollama 本机 自定义 API 地址" },
     { id: "models", title: "模型管理", icon: "detail", terms: "模型列表 启用 停用 搜索 管理 models 上游" },
     { id: "context", title: "模型偏好", icon: "settings", terms: "Token 图片 输入 视觉 上下文 context" },
   ],
@@ -121,18 +121,40 @@ function connectionPage(ui) {
     (custom ? name : p?.local ? manual : secret).focus();
   }
 
+  function openAI(api, account) {
+    const lines = make("div", "openai-methods");
+    lines.dataset.provider = "official-openai";
+    if (!api.enabled) {
+      lines.append(row("OpenAI", "插件已停用", button("启用插件", () =>
+        ui.send("toggle-plugin", { id: api.plugin, enabled: true }))));
+      return lines;
+    }
+    const login = button(account.connected ? "账号与用量" : "登录 ChatGPT", actions.openChatgptAccount, "small primary");
+    const file = button("导入 Codex", () => {
+      if (!actions.openChatgptAccount()) return;
+      ui.send("plugin-chatgpt-action", { operation: "chatgpt-import-file", params: {} });
+    });
+    const methods = [login, file];
+    if (account.connected) methods.push(button("管理模型", () => selectPage("models", account.id)));
+    const title = row("OpenAI", account.error || (account.connected
+      ? account.name + " · " + account.items.filter(item => item.enabled).length + " 个模型已启用"
+      : "使用 ChatGPT 账号或 Codex 的 auth.json"), ...methods);
+    title.prepend(identity(ui, api));
+    lines.append(title, connection({ ...api, name: "API 密钥" }),
+      row("兼容接口", "使用独立地址与密钥", button("添加连接", () => edit())));
+    return lines;
+  }
+
   function connection(p) {
     const count = p.items.filter(item => item.enabled).length;
     const description = !p.enabled ? "插件已停用" : p.loading ? "正在获取模型…" :
-      p.error || (p.connected ? `${count} 个模型已启用` : p.chatgpt ? "通过浏览器登录或导入授权文件" : p.endpoint);
+      p.error || (p.connected ? `${count} 个模型已启用` : p.endpoint);
     const controls = [];
     if (!p.enabled) controls.push(button("启用插件", () => ui.send("toggle-plugin", { id: p.plugin, enabled: true })));
     else {
       if (p.connected) controls.push(button("管理模型", () => selectPage("models", p.id)));
-      if (p.chatgpt) controls.push(button(p.connected ? "账号与用量" : "登录 ChatGPT", actions.openChatgptAccount,
-        p.connected ? "small" : "small primary"));
-      else controls.push(button(p.connected ? "编辑" : "连接", () => edit(p)));
-      if (p.connected && !p.chatgpt) controls.push(button("断开", () => {
+      controls.push(button(p.connected ? "编辑" : "连接", () => edit(p)));
+      if (p.connected) controls.push(button("断开", () => {
         reset();
         form.append(group("断开 " + p.name, row(p.local ? "移除此设备上的连接" : "移除此连接和保存在设备上的密钥", "不会删除对话记录。",
           button("取消", reset), button("确认断开", () => { dispatch("disconnect", { provider: p.id }); reset(); }, "small danger"))));
@@ -140,17 +162,20 @@ function connectionPage(ui) {
       }, "small provider-quiet"));
     }
     const line = row(p.name, description, ...controls);
-    line.prepend(identity(ui, p));
+    if (p.id !== "official-openai") line.prepend(identity(ui, p));
     if (p.error) line.classList.add("provider-error");
     return line;
   }
   function render(state) {
     const all = providers(state);
-    const rows = all.filter(p => matches(search.input.value, p.name, p.endpoint, p.plugin));
-    const sets = [rows.filter(ready), rows.filter(p => !ready(p))];
+    const account = all.find(p => p.chatgpt);
+    const rows = all.filter(p => !p.chatgpt && matches(search.input.value, p.name, p.endpoint, p.plugin,
+      p.id === "official-openai" ? "ChatGPT Codex auth.json 登录 账号 密钥 用量" : ""));
+    const connected = p => ready(p) || (p.id === "official-openai" && account && ready(account));
+    const sets = [rows.filter(connected), rows.filter(p => !connected(p))];
     pane.replaceChildren();
     sets.forEach((list, i) => {
-      if (list.length) pane.append(group(i ? "更多供应商" : "已连接", ...list.map(connection)));
+      if (list.length) pane.append(group(i ? "更多供应商" : "已连接", ...list.map(p => p.id === "official-openai" && account ? openAI(p, account) : connection(p))));
     });
     if (!rows.length) pane.append(make("p", "muted", "没有匹配的供应商"));
     add.disabled = !state.models.customEnabled;
@@ -159,6 +184,7 @@ function connectionPage(ui) {
     else if (editing !== undefined && (editing ? !all.some(p => p.id === editing && p.enabled) : add.disabled)) reset();
   }
   if (ui.provider === officialModelProvider.id && getState().models.customEnabled) edit();
+  else if (ui.provider === "official-openai") search.input.value = "OpenAI";
   else if (ui.provider) {
     const selected = providers(getState()).find(p => p.id === ui.provider);
     if (selected?.enabled && !selected.chatgpt) edit(selected);

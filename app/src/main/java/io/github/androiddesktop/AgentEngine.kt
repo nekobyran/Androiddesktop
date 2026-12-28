@@ -30,7 +30,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
         /** 当前选择的模型提供者插件是否启用；由宿主写入请求快照。 */
         val providerEnabled: Boolean = true,
     ) {
-        val chatgpt: Boolean get() = pluginId == HegimiModelProviders.OFFICIAL_CHATGPT_ACCOUNT
+        val chatgpt: Boolean get() = pluginId == HegimiModelProviders.OPENAI && accountId != null
     }
 
     data class ContextUsage(val used: Long, val limit: Long? = null, val source: String = "upstream")

@@ -30,6 +30,14 @@ AAR 由 AinaVol 的 `sdk/android-agent` 同源码构建；升级时替换 AAR �
 7. 结算后调用 `nativeCheckpoint` 保存会话；冷接续重新授权并核对工具绑定。
 8. 取消、关闭和撤销都由同一宿主处理，未确认帧保留票据。
 
+## 0.8.8 的 OpenAI 供应商
+
+宿主只注册 `official-openai`。账号和密钥共用启停状态，连接标识仍各自独立。账号使用 `chatgpt.<本机账号标识>`，API 密钥保留原连接标识。切换模型时由 AinaVol 选择器按连接和模型匹配，凭据不传入选择器。
+
+浏览器授权继续使用 SIWC。导入 Codex 文件走独立的 Codex 模型目录和 Responses 请求。Codex 访问凭据只发往固定的 HTTPS 地址，不跟随重定向。导入时用目录服务验证，不把身份令牌当作访问凭据，也不轮换桌面的刷新令牌。纯文本 Codex 请求可调用已启用工具，图片检查请求不授予工具。
+
+实现参考 [Codex 的文件凭据说明](https://developers.openai.com/codex/auth/)、[Codex 模型目录客户端](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/endpoint/models.rs) 和 [OpenCode 的 OpenAI 连接方式](https://github.com/anomalyco/opencode/blob/45cc6cfee98bf784bdb26404d9c2f7006670bf18/packages/core/src/plugin/provider/openai.ts)。复用宿主网络层，无需在 Android 下载或运行 Codex 命令行。
+
 ## 原嵌入 SDK 的验收历史
 
 - AAR 已加入 Android 工程并随 APK 打包；`:app:compileDebugKotlin` 和 `:app:assembleDebug` 通过，`app-arm64-v8a-debug.apk` 包含 `lib/arm64-v8a/libainavol_embedded_agent.so`。

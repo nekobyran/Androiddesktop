@@ -65,7 +65,8 @@ internal object HegimiModels {
         check(account.isConnected()) { "请先连接 ChatGPT 账号。" }
         val protocol = account.config()
         val catalog = protocol.getJSONObject("model_catalog")
-        val data = account.getAuthorizedJson(protocol.getString("models_endpoint"), accountId)
+        val endpoint = if (account.isCodex()) HegimiSiwcAccount.CODEX_MODELS else protocol.getString("models_endpoint")
+        val data = account.getAuthorizedJson(endpoint, accountId)
             .getJSONArray(catalog.getString("items_field"))
         val models = ArrayList<Item>()
         for (index in 0 until data.length()) {

@@ -90,7 +90,7 @@ internal class HegimiProviderCatalog(
                 } else plugin.endpoint
                 // Replacing an installed manifest does not transfer a key to its new endpoint.
                 val same = record != null && endpoint.isNotEmpty() && record.optString("plugin") == plugin.id && record.optString("endpoint") == endpoint
-                val name = if (plugin.id == API) record!!.getString("name") else plugin.name
+                val name = if (plugin.id == API) record!!.getString("name") else if (plugin.id == HegimiModelProviders.OPENAI) "OpenAI · API Key" else plugin.name
                 val manual = if (same) record?.optJSONArray("manual") ?: JSONArray() else JSONArray()
                 val models = if (same) {
                     val discovered = record?.optJSONArray("discovered")?.objects().orEmpty()
@@ -138,7 +138,7 @@ internal class HegimiProviderCatalog(
             view.put(JSONObject().put("id", source.id).put("name", source.name).put("plugin", source.plugin.id)
                 .put("manual", source.manual)
                 .put("enabled", source.plugin.enabled).put("connected", source.connected)
-                .put("chatgpt", source.plugin.id == CHATGPT).put("custom", source.plugin.id == API)
+                .put("chatgpt", source.plugin.driver === account).put("custom", source.plugin.id == API)
                 .put("local", source.plugin.local)
                 .put("endpoint", source.endpoint.substringBefore('?')).put("items", items)
                 .put("loading", jobs.containsKey(source.id))
@@ -195,7 +195,7 @@ internal class HegimiProviderCatalog(
                 "set-enabled" -> sync(operation("set_enabled").put("provider", id)
                     .put("models", message.getJSONArray("models")).put("enabled", message.getBoolean("enabled")))
                 "disconnect" -> {
-                    require(source(id).plugin.id != CHATGPT) { "请从账号插件断开登录。" }
+                    require(source(id).plugin.driver !== account) { "请在 OpenAI 中断开账号。" }
                     cancel(id)
                     val next = resolve(operation("forget").put("provider", id))
                     store.forget(id, next.getJSONObject("preferences"))
@@ -229,9 +229,9 @@ internal class HegimiProviderCatalog(
         val fresh = requested.isBlank()
         val current = if (fresh) null else source(requested)
         val plugin = current?.plugin ?: bundled.first { it.id == API }
-        require(plugin.id != CHATGPT && plugin.enabled && enabled.getBoolean(plugin.id, true)) { "请先启用供应商插件。" }
+        require(plugin.driver !== account && plugin.enabled && enabled.getBoolean(plugin.id, true)) { "请先启用供应商插件。" }
         val id = if (fresh) "custom." + UUID.randomUUID() else requested
-        val name = if (plugin.id == API) message.optString("name").trim() else plugin.name
+        val name = if (plugin.id == API) message.optString("name").trim() else if (plugin.id == HegimiModelProviders.OPENAI) "OpenAI · API Key" else plugin.name
         require(name.isNotEmpty() && name.length <= 64) { "请填写不超过 64 个字符的供应商名称。" }
         val endpoint = if (plugin.id == API) message.optString("endpoint").trim().trimEnd('/') else plugin.endpoint
         require(validEndpoint(endpoint)) {
@@ -271,7 +271,7 @@ internal class HegimiProviderCatalog(
                 if (current?.available != true || current.endpoint != source.endpoint) return@post
                 result.onSuccess { items ->
                     val valid = items.filter { NekoAgentConfigStore.MODEL_ID.matches(it.id) }.distinctBy { it.id }
-                    val record = store.records().optJSONObject(id) ?: JSONObject().put("plugin", CHATGPT)
+                    val record = store.records().optJSONObject(id) ?: JSONObject().put("plugin", HegimiModelProviders.OPENAI)
                     record.put("discovered", JSONArray(valid.map { it.json() }))
                     store.put(id, record)
                     if (valid.isEmpty()) errors[id] = "服务没有返回可用模型。"
@@ -279,7 +279,7 @@ internal class HegimiProviderCatalog(
                 }.onFailure { error ->
                     val code = Regex("HTTP [0-9]{3}").find(error.message.orEmpty())?.value
                     errors[id] = "获取模型失败" + (code?.let { "（$it）" } ?: "") +
-                        if (source.plugin.id == CHATGPT) "，请重新授权或刷新。" else "，可手动填写模型 ID。"
+                        if (source.plugin.driver === account) "，请重新授权或刷新。" else "，可手动填写模型 ID。"
                 }
                 sync()
                 changed()
@@ -323,7 +323,6 @@ internal class HegimiProviderCatalog(
 
     companion object {
         private const val API = HegimiModelProviders.OFFICIAL_MODEL_PROVIDER
-        private const val CHATGPT = HegimiModelProviders.OFFICIAL_CHATGPT_ACCOUNT
         private fun validEndpoint(endpoint: String): Boolean {
             val uri = try { URI(endpoint) } catch (_: java.net.URISyntaxException) { return false }
             if (uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null)

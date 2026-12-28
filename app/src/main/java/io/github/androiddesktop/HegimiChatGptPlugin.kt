@@ -6,8 +6,8 @@ import org.json.JSONObject
 
 /** ChatGPT account contribution. Only this trusted plugin receives the account holder. */
 internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
-    override val id = HegimiModelProviders.OFFICIAL_CHATGPT_ACCOUNT
-    override val name = "ChatGPT 账号"
+    override val id = HegimiModelProviders.OPENAI
+    override val name get() = if (account.isCodex()) "OpenAI · Codex" else "OpenAI · ChatGPT"
     private val account = HegimiSiwcAccount.get(context)
 
     // This display snapshot contains no credential. Account events, not every token, invalidate it.
@@ -44,7 +44,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
         open: (Uri) -> Unit,
         notice: (String, Boolean) -> Unit,
     ) {
-        if (!enabled) return notice("ChatGPT 账号插件未启用", true)
+        if (!enabled) return notice("OpenAI 供应商未启用", true)
         val params = message.optJSONObject("params") ?: JSONObject()
         val target = params.optString("accountId").ifBlank { null }
         when (message.optString("operation")) {
@@ -65,7 +65,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
         }
     }
 
-    override fun allowsTools(hasImages: Boolean) = hasImages
+    override fun allowsTools(hasImages: Boolean) = hasImages || account.isCodex()
 
     override fun cancel(thread: Thread) = account.cancelThread(thread)
 
@@ -74,7 +74,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
         val profile = request.profileInstructions
         val skill = request.skill
         if (withTools) append(AgentEngine.SYSTEM_PROMPT) else append("请直接回答用户，不要声称执行了设备操作。")
-        if (withTools) append("\n请使用 " + account.config().getJSONObject("responses").getJSONObject("namespace").getString("name") +
+        if (withTools && !account.isCodex()) append("\n请使用 " + account.config().getJSONObject("responses").getJSONObject("namespace").getString("name") +
             " 命名空间中的工具操作 Android 桌面。")
         if (!profile.isNullOrBlank()) append("\n\n").append(profile)
         if (skill != null) append("\n\n当前选中的可复用技能《").append(skill.title).append("》：\n").append(skill.instructions)
@@ -82,7 +82,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
 
     override fun listModels(config: AgentEngine.Config): List<HegimiModels.Item> {
         HegimiModelProviders.requireEnabled(config)
-        check(account.pluginEnabled()) { "ChatGPT 账号插件已停用。" }
+        check(account.pluginEnabled()) { "OpenAI 供应商已停用。" }
         return HegimiModels.chatGpt(account, config.accountId)
     }
 
@@ -91,7 +91,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
             return AgentEngine.Result("", emptyList(), HegimiModelProviders.DISABLED_MESSAGE)
         }
         if (!account.pluginEnabled()) {
-            return AgentEngine.Result("", emptyList(), "ChatGPT 账号插件已停用。")
+            return AgentEngine.Result("", emptyList(), "OpenAI 供应商已停用。")
         }
         return HegimiSiwcTurn(
             account = account,

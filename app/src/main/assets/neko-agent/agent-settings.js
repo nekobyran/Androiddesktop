@@ -6,7 +6,6 @@ export { contextUsageText };
 const pages = [
   { title: "服务", items: [
     ...officialModelProvider.pages,
-    { id: "account", title: "ChatGPT 账号与用量", short: "ChatGPT", icon: "history", terms: "ChatGPT GPT 登录 授权 模型 用量 余额" },
   ] },
   { title: "工作区", items: [
     { id: "personalization", title: "个性化", icon: "compose", terms: "AGENT.md 人格 提示词 子代理" },
@@ -49,11 +48,6 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
         make, icon, button, field, inputField, showDialog, notice, send, getState, actions, row, group, select,
         selectPage, provider,
       }, id, body);
-    }
-    if (id === "account") {
-      body.append(group("ChatGPT 账号", row("账号与用量", "连接 ChatGPT、选择模型并查看用量状态。",
-        button("打开账号插件", actions.openChatgptAccount, "small primary"))));
-      return () => {};
     }
     if (id === "personalization") {
       body.append(group("指令与角色", row("主代理人格与子代理", "编辑主代理的 AGENT.md 和子代理配置。", button("管理人格", actions.profiles))));
@@ -130,5 +124,5 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     showDialog("settings", "hegimi 设置", shell);
   }
 
-  return { open, openAccount: actions.openChatgptAccount, update: (next, previous) => paintPage(next, previous) };
+  return { open, update: (next, previous) => paintPage(next, previous) };
 }

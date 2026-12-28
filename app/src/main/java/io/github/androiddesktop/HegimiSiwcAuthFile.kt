@@ -11,6 +11,7 @@ internal data class HegimiSiwcAuthFile(
     val idToken: String,
     val scope: String,
     val expiresAt: Long,
+    val codexAccount: String? = null,
 ) {
     companion object {
         fun read(stream: InputStream, contract: JSONObject, now: Long): HegimiSiwcAuthFile {
@@ -32,6 +33,28 @@ internal data class HegimiSiwcAuthFile(
             val tokens = (0 until groups.length()).firstNotNullOfOrNull { record.optJSONObject(groups.getString(it)) }
                 ?: record
             fun field(name: String) = (record.opt(name) as? String ?: tokens.opt(name) as? String).orEmpty().trim()
+            if (record.optString("auth_mode") == "chatgpt") {
+                val access = tokens.optString("access_token")
+                val claims = try {
+                    val body = android.util.Base64.decode(access.split('.')[1], android.util.Base64.URL_SAFE)
+                    JSONObject(String(body, Charsets.UTF_8))
+                } catch (_: IllegalArgumentException) {
+                    fail("invalid_auth_file", "无法读取 Codex 访问凭据")
+                } catch (_: IndexOutOfBoundsException) {
+                    fail("invalid_auth_file", "该文件不包含 Codex 访问凭据")
+                }
+                val account = tokens.optString("account_id")
+                val auth = claims.optJSONObject("https://api.openai.com/auth")
+                if (account.isBlank() || account != auth?.optString("chatgpt_account_id") ||
+                    claims.optString("iss") != "https://auth.openai.com") {
+                    fail("invalid_auth_file", "Codex 账号信息与访问凭据不一致")
+                }
+                val expires = claims.getLong("exp") * 1000
+                if (expires <= now + 90_000) fail("auth_file_expired", "请在 Codex 中更新登录后重新导入")
+                // The fixed Codex catalog authenticates the bearer before it can be saved.
+                // Never rotate or revoke the CLI's refresh token on another device.
+                return HegimiSiwcAuthFile("codex", access, "", "", "", expires, account)
+            }
             val client = field(contract.getString("client_id_field"))
             val scope = field("scope")
             val scopes = scope.split(Regex("\\s+")).toSet()
