@@ -542,6 +542,9 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 this, targetPackage, route, customization.privilegeChannel, window.app.userId,
                 initialDensityDpi = displayProfile.densityDpi,
                 initialFontScale = displayProfile.fontScale,
+                onDirectResize = {
+                    if (windowFreezeController.onSurfaceReady(window.id, resized = true)) scheduleWindowFreezeCheck()
+                },
                 initialLaunch = initialDocument?.let { request ->
                     { displayId: Int -> desktopFileDropController.launchDocument(window.id, request, displayId, window.app.userId) }
                 },

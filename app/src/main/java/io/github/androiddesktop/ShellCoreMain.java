@@ -1487,6 +1487,9 @@ public final class ShellCoreMain {
             catch (Exception error) { return "ERR clone-profile-start " + errorChain(error); }
             final Intent launchIntent = displayLaunchIntent(packageName, userId);
             if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
+            // The desktop already animates the tile. Avoid a second transition inside it.
+            TrustedDisplaySession target = displaySession(displayId);
+            if (target != null && target.direct) launchIntent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
             final Bundle options = new Bundle();
             options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
             final int startResult;

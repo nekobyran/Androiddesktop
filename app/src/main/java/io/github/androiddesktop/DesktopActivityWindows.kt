@@ -716,7 +716,7 @@ private fun MainActivity.DesktopHost.applyWindowLayout(
                 frame.setFreeformEnabled(false)
                 if (frame.fullscreen || window.windowId in fullscreenTransitions) return@forEach
                 val from = frame.currentBounds()
-                if (immediateWindowId != null && window.windowId != immediateWindowId && tiled.size > 4 &&
+                if (immediateWindowId != null && window.windowId != immediateWindowId &&
                     (from.width() != window.bounds.width() || from.height() != window.bounds.height())
                 ) {
                     embeddedSessions[window.windowId]?.deferGridResize()
@@ -812,12 +812,12 @@ private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceSta
 internal fun MainActivity.DesktopHost.syncWindowFreezeFocus(state: NiriWorkspaceState) {
     with(hostActivity) {
         val focusedId = state.focusedWindowId
-        // In a three-row grid stop feeding inactive compositors first.
+        // Start checking older tiles when the grid reaches a second row.
         // Only a later load check can turn a display off.
-        val crowded = workspaceStarted && state.visibleTiledCount >= 17 && state.windows.count {
+        val crowded = workspaceStarted && state.visibleTiledCount >= 9 && state.windows.count {
             !it.floating && it.windowId in embeddedSessions && it.windowId !in minimizedWindowIds &&
                 it.windowId !in closingWindowIds && columnViews[it.windowId]?.visibility == View.VISIBLE
-        } >= 17
+        } >= 9
         val groupDelay = (customization.unfocusedWindowDelaySeconds * 1000L).coerceAtLeast(15_000L)
         state.windows.forEach { window ->
             val id = window.windowId

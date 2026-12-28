@@ -150,11 +150,11 @@ class WindowFreezeController(
             .minOrNull()
     }
 
-    // A dense batch can reach its first idle deadline before a queued app
-    // has drawn anything. Its own first frame replaces the generic retry.
-    fun onSurfaceReady(id: Int): Boolean = synchronized(lock) {
+    // A new frame replaces the generic retry. A resize also wakes parked
+    // outputs, invalidating the long delay selected for an idle surface.
+    fun onSurfaceReady(id: Int, resized: Boolean = false): Boolean = synchronized(lock) {
         val entry = entries[id] ?: return@synchronized false
-        if (!entry.awaitingFrame) return@synchronized false
+        if (!entry.awaitingFrame && !(resized && entry.checkAfterMs < idleTimeoutMs)) return@synchronized false
         entry.awaitingFrame = false
         if (!entry.visible || entry.state != State.Idle || id in capturing) return@synchronized false
         entry.lastCaptureAttemptAt = null

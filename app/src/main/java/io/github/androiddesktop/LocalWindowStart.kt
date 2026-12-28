@@ -60,10 +60,34 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
     fun sleepDeadline(now: Long): Long =
         if (launches.active != 0) now + 15_000L else launches.settledAt + 30_000L
 
+    fun queueGridResize(task: Runnable) {
+        gridChanges[this] = task
+        dispatchGridChanges()
+    }
+
+    fun cancelGridResize() {
+        gridChanges.remove(this)
+    }
+
     private companion object {
         val handler = Handler(Looper.getMainLooper())
         val launches = Lane(5_000L)
         val attachments = Lane(800L)
+        // One shared callback, even when a column change affects every window.
+        // Launch completion (including slot timeout) restarts the queue.
+        val gridChanges = LinkedHashMap<LocalWindowStart, Runnable>()
+        var scheduled = false
+        fun dispatchGridChanges() {
+            if (scheduled || launches.active != 0 || gridChanges.isEmpty()) return
+            scheduled = true
+            handler.postDelayed({
+                scheduled = false
+                if (launches.active != 0 || gridChanges.isEmpty()) return@postDelayed
+                val first = gridChanges.keys.first()
+                gridChanges.remove(first)?.run()
+                dispatchGridChanges()
+            }, 64L)
+        }
     }
 
     private class Lane(val timeoutMs: Long) {
@@ -97,6 +121,7 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
                 batch++
                 lookupPending = false
                 browsers = emptySet()
+                if (this === launches) dispatchGridChanges()
             }
         }
     }

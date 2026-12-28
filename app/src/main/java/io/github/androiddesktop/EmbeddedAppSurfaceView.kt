@@ -45,6 +45,7 @@ class EmbeddedAppSurfaceView(
     initialDensityDpi: Int = DESKTOP_CONTENT_DENSITY_DPI,
     initialFontScale: Float = 1f,
     private val initialLaunch: ((Int) -> PrivilegedCoreClient.Result)? = null,
+    private val onDirectResize: (() -> Unit)? = null,
     private val onState: (State) -> Unit,
 
 ) : FrameLayout(context) {
@@ -807,7 +808,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private var gridResizeAfter = 0L
-    private var contentChangedAtMs = 0L
+    private var idleCheckAfterMs = 0L
     @Volatile private var gridRevision = 0
 
     // The view follows the open animation immediately. Collapse consecutive
@@ -815,6 +816,7 @@ class EmbeddedAppSurfaceView(
     internal fun deferGridResize() {
         if (sessionInfo?.codec != "surface") return
         gridRevision++
+        coldStart.cancelGridResize()
         // Under pressure Android can deliver successive opens half a second
         // apart. Reconfiguring between them can tear down an app mid-launch.
         gridResizeAfter = SystemClock.uptimeMillis() + 680L
@@ -842,6 +844,8 @@ class EmbeddedAppSurfaceView(
         if (resizeRequestNanos == 0L) resizeRequestNanos = SystemClock.elapsedRealtimeNanos()
         val task = Runnable {
             resizeRunnable = null
+            if (released || renderingSuspended || sessionInfo?.displayId != info.displayId) return@Runnable
+            gridResizeAfter = 0L
             val latest = requestedSize()
             val latestPlan = DesktopCoreNative.resizePlan(
                 info.width,
@@ -854,10 +858,15 @@ class EmbeddedAppSurfaceView(
             )
             resizeTrustedSession(latestPlan[0], latestPlan[1])
         }
-        resizeRunnable = task
         val wait = gridResizeAfter - SystemClock.uptimeMillis()
-        if (wait > 0L) output.view.postOnAnimationDelayed(task, wait)
-        else output.view.postOnAnimation(task)
+        if (wait > 0L) {
+            val enqueue = Runnable { coldStart.queueGridResize(task) }
+            resizeRunnable = enqueue
+            output.view.postOnAnimationDelayed(enqueue, wait)
+        } else {
+            resizeRunnable = task
+            output.view.postOnAnimation(task)
+        }
     }
 
     private fun resizeTrustedSession(requestedWidth: Int, requestedHeight: Int) {
@@ -962,7 +971,9 @@ class EmbeddedAppSurfaceView(
                 }
 
                 sessionInfo = next
-                contentChangedAtMs = SystemClock.uptimeMillis()
+                // A configuration change wakes even a parked output. Do not grant
+                // a fresh launch grace period to every old tile on each grid step.
+                idleCheckAfterMs = maxOf(idleCheckAfterMs, SystemClock.uptimeMillis() + 2_500L)
                 idleSampler.reset()
                 updateOutputBufferSize(next)
                 WindowPerfMetrics.recordResizeCoreMs(elapsedMs)
@@ -979,6 +990,7 @@ class EmbeddedAppSurfaceView(
                 resizeSnapshotCoreDone = true
                 if (directAttached) {
                     hideResizeSnapshot()
+                    onDirectResize?.invoke()
                     if (sessionFirstFrameConfirmed) checkCompactContent(next)
                 } else requestLayout()
                 lastDisplayCreateMs = elapsedMs
@@ -1317,6 +1329,7 @@ class EmbeddedAppSurfaceView(
                     return@post
                 }
                 lastLaunchResponse = launch.response
+                Log.i("AndroiddesktopPerf", "launchAccepted display=${info.displayId} launchMs=${launchMs.toInt()}")
                 launchAccepted = true
                 startInFlight = false
                 publish(
@@ -1376,7 +1389,7 @@ class EmbeddedAppSurfaceView(
         if (confirmedDecoderGeneration == decoderGeneration && confirmedRenderingGeneration == renderingGeneration) return
         confirmedDecoderGeneration = decoderGeneration
         confirmedRenderingGeneration = renderingGeneration
-        if (!sessionFirstFrameConfirmed) contentChangedAtMs = SystemClock.uptimeMillis()
+        if (!sessionFirstFrameConfirmed) idleCheckAfterMs = SystemClock.uptimeMillis() + 12_000L
         sessionFirstFrameConfirmed = true
         coldStart.finish()
         warmStart.finish()
@@ -1456,9 +1469,11 @@ class EmbeddedAppSurfaceView(
             val probeEpoch = decoderGeneration
             val renderEpoch = renderingGeneration
             val delay = when {
+                directAttached && attempt < 10 -> 24L
+                directAttached && attempt < 20 -> 48L
                 attempt < 5 -> 32L
-                directAttached && attempt < 11 -> 64L
-                lateProbe -> 250L
+                lateProbe && attempt < 32 -> 90L
+                lateProbe -> 200L
                 else -> FRAME_PROBE_DELAY_MS
             }
             mainHandler.postDelayed(
@@ -1504,7 +1519,7 @@ class EmbeddedAppSurfaceView(
                             if (probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) {
                                 verifyFirstFrame(info, (attempt + 1).coerceAtMost(DIRECT_PROBE_LIMIT))
                             }
-                        }, if (attempt == FRAME_PROBE_RETRIES) 250L else 2000L)
+                        }, if (attempt == FRAME_PROBE_RETRIES) 64L else 2000L)
                     }
 
                     taskStillPresent &&
@@ -2114,7 +2129,7 @@ class EmbeddedAppSurfaceView(
             context.getSystemService(android.media.AudioManager::class.java)?.isMusicActive == false
         if (!current()) return done(null)
         val now = SystemClock.uptimeMillis()
-        val quietAfter = maxOf(contentChangedAtMs + 12_000L,
+        val quietAfter = maxOf(idleCheckAfterMs,
             if (gesture > 0L) gesture + WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS else 0L)
         if (now < quietAfter) {
             idleSampler.retryDelayMs = quietAfter - now
@@ -2785,7 +2800,8 @@ class EmbeddedAppSurfaceView(
         }
         decoderGeneration++
         directAttached = false
-        resizeRunnable?.let(mainHandler::removeCallbacks)
+        coldStart.cancelGridResize()
+        resizeRunnable?.let(output.view::removeCallbacks)
         resizeRunnable = null
         decoder?.stop()
 
@@ -2814,7 +2830,8 @@ class EmbeddedAppSurfaceView(
         backgroundSuspendRunnable = null
         unfocusedRunnable?.let(mainHandler::removeCallbacks)
         unfocusedRunnable = null
-        resizeRunnable?.let(mainHandler::removeCallbacks)
+        coldStart.cancelGridResize()
+        resizeRunnable?.let(output.view::removeCallbacks)
         resizeRunnable = null
         resizeInFlight = false
         startInFlight = false
@@ -2943,7 +2960,7 @@ class EmbeddedAppSurfaceView(
         const val MAX_FPS = 120
         const val FRAME_PROBE_SIZE = 48
         const val FRAME_PROBE_RETRIES = 20
-        const val DIRECT_PROBE_LIMIT = 48
+        const val DIRECT_PROBE_LIMIT = 64
         const val FRAME_PROBE_DELAY_MS = 220L
         const val MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS = 1
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1
