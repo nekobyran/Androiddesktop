@@ -19,3 +19,11 @@
 固定 [Vercel Chatbot a8989b522f](https://github.com/vercel/ai-chatbot/tree/a8989b522fa3672a2ae52f053105e40993b36ca1)。保留 [侧栏](https://github.com/vercel/ai-chatbot/blob/a8989b522fa3672a2ae52f053105e40993b36ca1/components/ui/sidebar.tsx)和[窄窗判断](https://github.com/vercel/ai-chatbot/blob/a8989b522fa3672a2ae52f053105e40993b36ca1/hooks/use-mobile.ts)的[原始文件](../../app/src/agentLayout)。构建时由 GenerateAgentLayout 提取 16rem、18rem、3rem、快捷键 B 和 768 像素阈值，生成插件实际加载的常量模块。无需在 WebView 中运行 React 或安装其依赖。保留 [Vercel 与 shadcn 许可](../../app/src/main/assets/licenses/agent-layout)。
 
 原件按字节保留。抽屉、工作区、会话筛选、图标和配色按 Hegimi 的实际数据和 Material 控件适配，不宣称整页像素与上游相同。
+
+## 真机记录
+
+Android 12 独立测试包中运行 [AgentLayoutPluginTest](../../app/src/androidTest/java/io/github/androiddesktop/AgentLayoutPluginTest.kt)。同一聊天从桌面切到手机，在 345 CSS 像素宽的视口中核对发送按钮右边与下边、单页工作区、会话筛选和草稿。再从插件管理页停用并重新启用，确认旧导航恢复、控件没有重复挂载。全程未发送草稿，也不需要登录。
+
+该设备的 WebView 在缩窗时曾保留 380 像素的布局宽度。插件按当前可见宽高约束工作台，窄屏输入栏分两行。下图直接采集应用内的 WebView，保留原始尺寸。
+
+[桌面会话栏](../../test/longterm/agent-layout-desktop.png) · [手机抽屉](../../test/longterm/agent-layout-drawer.png) · [手机输入栏](../../test/longterm/agent-layout-phone.png)

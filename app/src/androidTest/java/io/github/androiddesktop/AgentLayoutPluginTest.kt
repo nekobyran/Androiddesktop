@@ -99,9 +99,11 @@ class AgentLayoutPluginTest {
                     js("document.querySelector('#sidebar-scrim').click()")
                     runner.runOnMainSync { panel.layoutParams = panel.layoutParams.apply { width = 1120; height = 2020 } }
                     await("innerWidth < 480 && $sidebar.hidden && $draft.value === '草稿保留'")
+                    await("$root.offsetWidth <= innerWidth + 1 && $root.offsetHeight <= innerHeight + 1")
                     capture("phone")
                     val bounds = js("[innerWidth, ...['#workbench','.workspace','.composer-area','.composer-actions','#send'].map(s => document.querySelector(s).getBoundingClientRect().right)]")
                     check(js("document.querySelector('#send').getBoundingClientRect().right <= innerWidth + 1") == "true") { bounds }
+                    check(js("document.querySelector('#send').getBoundingClientRect().bottom <= innerHeight + 1") == "true")
                     js("document.querySelector('.aw-toggle').click()")
                     await("document.querySelector('.agent-workspace').clientWidth >= innerWidth - 2")
                     js("document.querySelector('.aw-toggle').click()")

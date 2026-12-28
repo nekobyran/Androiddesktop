@@ -1,4 +1,5 @@
 /* The entire stylesheet is scoped to the enabled plugin. */
+[data-chat-layout] { position: relative; }
 [data-chat-layout] .rail {
   overflow-y: auto;
   scrollbar-width: thin;

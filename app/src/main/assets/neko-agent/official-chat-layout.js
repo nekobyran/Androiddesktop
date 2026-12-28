@@ -48,10 +48,23 @@ export const chatLayout = {
       empty.textContent = "没有符合条件的" + label + "会话";
     }
 
+    // Some Android WebViews keep a wider layout viewport after the host shrinks.
+    // Constrain both axes to the visible window, including the software keyboard.
+    const viewport = window.visualViewport;
+    function fitWindow() {
+      const width = Math.min(innerWidth, viewport?.width || innerWidth);
+      const height = Math.min(innerHeight, viewport?.height || innerHeight);
+      root.style.width = Math.floor(width) + "px";
+      root.style.height = Math.floor(height) + "px";
+    }
+    window.addEventListener("resize", fitWindow);
+    viewport?.addEventListener("resize", fitWindow);
+
     let mode;
     let drawer;
     let desktopVisible = true;
     function refresh() {
+      fitWindow();
       const next = document.documentElement.dataset.displayMode;
       if (!next) return;
       const phone = next === "Android";
@@ -97,6 +110,10 @@ export const chatLayout = {
       get drawer() { return drawer; },
       get singlePage() { return mode === "Android"; },
       dispose() {
+        window.removeEventListener("resize", fitWindow);
+        viewport?.removeEventListener("resize", fitWindow);
+        root.style.removeProperty("width");
+        root.style.removeProperty("height");
         document.removeEventListener("keydown", keydown);
         compact.removeEventListener("change", refresh);
         for (const row of list.querySelectorAll(".session-row")) row.hidden = false;
