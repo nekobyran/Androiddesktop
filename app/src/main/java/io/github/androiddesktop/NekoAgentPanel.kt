@@ -103,7 +103,6 @@ class NekoAgentPanel(
         Triple("official-session-tools", "会话分支与摘录", "从指定消息创建独立会话，或按范围复制 Markdown 记录"),
         Triple(OFFICIAL_LINUX_PANEL_ID, "ASL Linux 面板", "显示 Linux 环境状态与安装入口"),
         Triple(OFFICIAL_ACTIVITY_PANEL_ID, "工具活动面板", "显示当前会话的工具活动并打开工具列表"),
-        Triple(OFFICIAL_CHATGPT_PANEL_ID, "ChatGPT 账号", "登录账号、选择模型、发起对话并查看计划用量"),
         Triple(OFFICIAL_EXTENSIONS_PANEL_ID, "hegimi 扩展", "模型上下文、OpenCode、开发者列表与电脑操作速度"),
         Triple("official-desktop", "桌面与浏览器", "应用、窗口、浏览器及电脑操作工具"),
         Triple("official-terminal", "终端与运行环境", "终端、Linux 和运行环境安装工具"),
@@ -633,7 +632,7 @@ class NekoAgentPanel(
     private fun handleChatgptAction(message: JSONObject) {
         if (!officialPluginPrefs.getBoolean(OFFICIAL_CHATGPT_PANEL_ID, true) ||
             runtimePlugins[OFFICIAL_CHATGPT_PANEL_ID]?.enabled != true) {
-            notice("ChatGPT 账号插件未启用", error = true); return
+            notice("OpenAI 供应商未启用", error = true); return
         }
         chatgptAccount.handle(message, providers::handle, onPickChatgptAuth, { uri ->
             context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
@@ -2257,7 +2256,7 @@ class NekoAgentPanel(
     private companion object {
         const val OFFICIAL_LINUX_PANEL_ID = "official-linux-panel"
         const val OFFICIAL_ACTIVITY_PANEL_ID = "official-activity-panel"
-        const val OFFICIAL_CHATGPT_PANEL_ID = "official-chatgpt-account"
+        const val OFFICIAL_CHATGPT_PANEL_ID = HegimiModelProviders.OPENAI
         const val OFFICIAL_EXTENSIONS_PANEL_ID = "official-extensions-panel"
         const val SCHEME = "https"
         const val HOST = "appassets.androidplatform.net"

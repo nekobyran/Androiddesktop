@@ -53,6 +53,12 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     @Volatile private var retryClientId: String? = null
 
     init {
+        val plugins = app.getSharedPreferences("neko_agent_official_plugins", Context.MODE_PRIVATE)
+        val legacy = "official-chatgpt-account"
+        if (plugins.contains(legacy)) {
+            val enabled = plugins.getBoolean(legacy, true) && plugins.getBoolean(HegimiModelProviders.OPENAI, true)
+            plugins.edit().remove(legacy).putBoolean(HegimiModelProviders.OPENAI, enabled).apply()
+        }
         require(protocol.getInt("schema_version") == 1 && protocol.getString("version") == "1.0.0") {
             "不支持的 SIWC 协议配置"
         }
@@ -64,6 +70,9 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
             shared ?: HegimiSiwcAccount(context).also { shared = it }
         }
         private const val KEY_ALIAS = "hegimi_siwc_credentials_v1"
+        private const val CODEX_BASE = "https://chatgpt.com/backend-api/codex"
+        const val CODEX_MODELS = "$CODEX_BASE/models?client_version=0.169.0"
+        const val CODEX_RESPONSES = "$CODEX_BASE/responses"
         private const val DIRECT_SCOPE = "chatgpt.tokens.use.direct"
         private const val CALLBACK_TIMEOUT_MS = 10 * 60 * 1000
     }
@@ -72,7 +81,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
     private fun publish() { listeners.forEach { it() } }
     fun pluginEnabled(): Boolean = app.getSharedPreferences("neko_agent_official_plugins", Context.MODE_PRIVATE)
-        .getBoolean("official-chatgpt-account", true)
+        .getBoolean(HegimiModelProviders.OPENAI, true)
 
     @Synchronized fun pluginChanged(enabled: Boolean) {
         if (!enabled) {
@@ -118,7 +127,11 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
 
     private fun scopes(record: JSONObject): Set<String> =
         record.optString("scope").split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
-    private fun canInvoke(record: JSONObject): Boolean = scopes(record).containsAll(setOf(DIRECT_SCOPE, "resource.invoke"))
+    @Synchronized fun isCodex(): Boolean = active()?.has("codex_account") == true
+
+    private fun canInvoke(record: JSONObject): Boolean =
+        if (record.has("codex_account")) record.optLong("expires_at") > System.currentTimeMillis()
+        else scopes(record).containsAll(setOf(DIRECT_SCOPE, "resource.invoke"))
 
     @Synchronized fun isConnected(): Boolean {
         if (!pluginEnabled()) return false
@@ -147,6 +160,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
             val enabled = pluginEnabled() && item.optString("access_token").isNotBlank() && canInvoke(item)
             items.put(JSONObject().put("id", id).put("label", item.optString("label"))
                 .put("email", item.optString("email").ifBlank { null })
+                .put("codex", item.has("codex_account"))
                 .put("active", id == selected).put("connected", enabled))
         }
         val status = when {
@@ -156,7 +170,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
             else -> "disconnected"
         }
         return JSONObject().put("status", status).put("busy", busy).put("connected", connected)
-            .put("message", if (pluginEnabled()) message else "ChatGPT 账号插件已停用")
+            .put("message", if (pluginEnabled()) message else "OpenAI 供应商已停用")
             .put("errorCode", if (pluginEnabled()) errorCode ?: JSONObject.NULL else "plugin_disabled")
             .put("activeAccountId", selected ?: JSONObject.NULL).put("accounts", items)
             .put("email", current?.optString("email")?.ifBlank { null } ?: JSONObject.NULL)
@@ -208,6 +222,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                 message = when {
                     selected == null -> "尚未连接 ChatGPT"
                     selected.optString("access_token").isBlank() -> "请选择账号重新登录"
+                    selected.has("codex_account") -> if (canInvoke(selected)) "已连接 Codex" else "Codex 登录已过期，请重新导入 auth.json"
                     !canInvoke(selected) -> "请重新授权使用 ChatGPT 计划"
                     else -> "已连接 ChatGPT"
                 }
@@ -240,30 +255,36 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                 val file = app.contentResolver.openInputStream(uri)?.use {
                     HegimiSiwcAuthFile.read(it, importContract, System.currentTimeMillis())
                 } ?: error("No file stream")
-                val identity = validateIdToken(file.idToken, file.clientId, null)
-                val catalog = getJson(protocol.getString("models_endpoint"), file.accessToken)
+                val codex = file.codexAccount
+                val identity = if (codex == null) validateIdToken(file.idToken, file.clientId, null) else null
+                val endpoint = if (codex == null) protocol.getString("models_endpoint") else CODEX_MODELS
+                val catalog = getJson(endpoint, file.accessToken, codex)
                 check(catalog.optJSONArray("models") != null) { "Unexpected catalog" }
                 synchronized(this) {
                     if (!pluginEnabled() || credentialGeneration != generation) return@execute
-                    val subject = identity.getString("sub")
+                    val subject = codex ?: requireNotNull(identity).getString("sub")
                     val saved = accounts()
                     val previous = saved.firstOrNull { it.optString("subject") == subject && it.optString("client_id") == file.clientId }
                     val record = JSONObject().put("id", previous?.getString("id") ?: UUID.randomUUID().toString())
-                        .put("label", previous?.optString("label") ?: "ChatGPT " + (saved.size + 1))
-                        .put("client_id", file.clientId).put("subject", subject).put("email", identity.optString("email"))
+                        .put("label", previous?.optString("label") ?: (if (codex == null) "ChatGPT " else "Codex ") + (saved.size + 1))
+                        .put("codex_account", codex)
+                        .put("client_id", file.clientId).put("subject", subject).put("email", identity?.optString("email"))
                         .put("id_token", file.idToken).put("access_token", file.accessToken)
                         .put("refresh_token", file.refreshToken).put("scope", file.scope).put("expires_at", file.expiresAt)
                     save(record, makeActive = true)
                     credentialGeneration++
                     cancelRequests()
                     rateLimit = null
-                    message = "已导入 ChatGPT 授权"
+                    message = if (codex == null) "已导入 ChatGPT 授权" else "已连接 Codex，凭据过期后需重新导入"
                 }
             } catch (error: HegimiSiwcAuthFile.ReadFailure) {
                 message = error.message ?: "无法读取授权文件"
                 errorCode = error.code
+            } catch (_: java.io.IOException) {
+                message = "无法读取文件或连接账号服务，请检查文件权限与网络"
+                errorCode = "auth_file_io_error"
             } catch (_: Exception) {
-                message = "未能验证文件的 ChatGPT 授权，请核对文件或使用浏览器重新授权"
+                message = "未能验证授权，请更新登录文件或使用浏览器重新授权"
                 errorCode = "auth_file_verification_failed"
             } finally {
                 busy = false
@@ -275,9 +296,9 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     fun selectAccount(id: String) {
         worker.execute {
             try {
-                check(pluginEnabled()) { "ChatGPT 账号插件已停用" }
+                check(pluginEnabled()) { "OpenAI 供应商已停用" }
                 val selected = synchronized(this) {
-                    check(pluginEnabled()) { "ChatGPT 账号插件已停用" }
+                    check(pluginEnabled()) { "OpenAI 供应商已停用" }
                     val item = account(id) ?: error("账号不存在")
                     credentialGeneration++
                     cancelRequests()
@@ -296,9 +317,10 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     fun login(accountId: String?, enablePlan: Boolean, openAuthorization: (Uri) -> Unit) {
         worker.execute {
             try {
-                check(pluginEnabled()) { "ChatGPT 账号插件已停用" }
+                check(pluginEnabled()) { "OpenAI 供应商已停用" }
                 check(attemptId == null) { "已有登录正在进行" }
                 val old = accountId?.takeIf { it.isNotBlank() }?.let { account(it) ?: error("账号不存在") }
+                check(old?.has("codex_account") != true) { "请重新导入 Codex 的 auth.json" }
                 val id = UUID.randomUUID().toString()
                 val state = random(32)
                 val nonce = random(32)
@@ -329,7 +351,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                 if (enablePlan || (old != null && old.optString("access_token").isNotBlank() && !canInvoke(old)))
                     uri.appendQueryParameter("prompt", "consent")
                 synchronized(this) {
-                    if (!pluginEnabled()) { server.close(); error("ChatGPT 账号插件已停用") }
+                    if (!pluginEnabled()) { server.close(); error("OpenAI 供应商已停用") }
                     attemptId = id
                     loginServer = server
                     busy = true
@@ -529,6 +551,10 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                 (expectedAccount == null || expectedAccount == token.accountId)) {
                 "账号已切换、停用或请求已取消"
             }
+            active()?.let { current ->
+                if (current.has("codex_account")) codexHeaders(connection, current.getString("codex_account"))
+                else check(connection.url.host == "api.openai.com") { "账号连接方式已变化" }
+            }
             connection.setRequestProperty("Authorization", "Bearer " + token.value)
             activeRequests[connection] = Thread.currentThread()
         }
@@ -542,8 +568,11 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
         val thread = Thread.currentThread()
         val (record, generation, needsRefresh) = synchronized(this) {
             check(!thread.isInterrupted) { "请求已取消" }
-            check(pluginEnabled()) { "ChatGPT 账号插件已停用" }
+            check(pluginEnabled()) { "OpenAI 供应商已停用" }
             val current = active() ?: error("请先连接 ChatGPT 账号")
+            if (current.has("codex_account")) check(current.optLong("expires_at") > System.currentTimeMillis() + 90_000) {
+                "Codex 登录已到期，请重新导入 auth.json"
+            }
             check(canInvoke(current)) { "请先授权使用 ChatGPT 计划" }
             val needsRefresh = current.optLong("expires_at") <= System.currentTimeMillis() + 90_000L
             if (needsRefresh) {
@@ -654,11 +683,19 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
 
     private class SiwcOAuthFailure(val code: String, status: Int) : Exception("授权请求失败（HTTP " + status + "）")
 
-    fun getJson(url: String, bearer: String?): JSONObject {
+    private fun codexHeaders(connection: HttpURLConnection, account: String) {
+        check(connection.url.toString() in setOf(CODEX_MODELS, CODEX_RESPONSES)) { "Codex 服务地址不匹配" }
+        connection.setRequestProperty("ChatGPT-Account-Id", account)
+        connection.setRequestProperty("originator", "hegimi")
+        connection.setRequestProperty("User-Agent", "Hegimi/" + app.packageManager.getPackageInfo(app.packageName, 0).versionName)
+    }
+
+    fun getJson(url: String, bearer: String?, codex: String? = null): JSONObject {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects = false
             conn.connectTimeout = 15_000; conn.readTimeout = 30_000
+            if (codex != null) codexHeaders(conn, codex)
             bearer?.let { conn.setRequestProperty("Authorization", "Bearer " + it) }
             val status = conn.responseCode
             check(status in 200..299) { "请求失败（HTTP " + status + "）" }

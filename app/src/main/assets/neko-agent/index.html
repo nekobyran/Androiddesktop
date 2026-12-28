@@ -137,7 +137,6 @@
         <div id="runtime-details">
           <div id="official-activity-slot" hidden></div>
           <div class="inspector-section" id="official-linux-slot" hidden></div>
-          <div class="inspector-section" id="official-chatgpt-slot" hidden></div>
           <div class="inspector-section" id="official-extensions-slot" hidden></div>
           <section class="inspector-section" id="inspector-plugins" hidden>
             <h2>插件面板</h2>
@@ -150,6 +149,13 @@
     <button class="sidebar-scrim" id="sidebar-scrim" type="button" aria-label="关闭会话侧栏" hidden></button>
   </div>
 
+  <dialog id="openai-account" aria-labelledby="openai-title">
+    <div class="dialog-header">
+      <h2 id="openai-title">OpenAI</h2>
+      <form method="dialog"><button class="icon-button" aria-label="返回供应商"><svg viewBox="0 0 24 24"><use href="#i-close"/></svg></button></form>
+    </div>
+    <div class="dialog-content" id="official-chatgpt-slot" hidden></div>
+  </dialog>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <div class="dialog-header"><h2 id="dialog-title"></h2><button class="icon-button" id="dialog-close" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24"><use href="#i-close"/></svg></button></div>
     <div class="dialog-content" id="dialog-content"></div>

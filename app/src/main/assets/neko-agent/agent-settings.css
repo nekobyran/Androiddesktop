@@ -163,6 +163,17 @@ dialog.settings-dialog {
 .provider-quiet { border-color: transparent; color: var(--muted); }
 .provider-form:not(:empty) { margin-bottom: 22px; padding: 18px; border-radius: 20px; border: 1px solid var(--border); background: var(--panel); }
 .provider-fields input[readonly] { color: var(--muted); }
+.openai-methods {
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+.openai-methods > .settings-row:first-child { border-top: 0; }
+.openai-methods > .settings-row + .settings-row { padding-inline-start: 46px; }
+@media (max-width: 600px) {
+  .openai-methods > .settings-row + .settings-row { padding-inline-start: 0; }
+}
 .provider-error .settings-row-label p { color: var(--error); }
 .provider-empty { display: grid; justify-items: center; padding: 28px 12px; text-align: center; color: var(--muted); line-height: 1.6; font-size: 13px; }
 .provider-empty strong { color: var(--text); font-size: 14px; }

@@ -37,7 +37,7 @@ internal class HegimiModelRequest(
 
 internal object HegimiModelProviders {
     const val OFFICIAL_MODEL_PROVIDER = "official-model-provider"
-    const val OFFICIAL_CHATGPT_ACCOUNT = "official-chatgpt-account"
+    const val OPENAI = "official-openai"
 
     /** Only the host registers the ChatGPT account plugin. Descriptors cannot opt into its credentials. */
     fun declared(id: String, name: String, declaration: org.json.JSONObject): HegimiModelProvider {

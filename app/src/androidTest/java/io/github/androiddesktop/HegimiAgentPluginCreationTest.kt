@@ -66,6 +66,24 @@ class HegimiAgentPluginCreationTest {
         )
     }
 
+    /** Only runs with an explicitly supplied private test input on a disposable emulator. */
+    @Test
+    fun importOpenAiAccount() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("openaiImport") == "true")
+        require(context.packageName.endsWith(".qa267"))
+        require(android.os.Build.FINGERPRINT.contains("generic") || android.os.Build.MODEL.contains("sdk"))
+        val input = java.io.File(context.cacheDir, "openai-import.json")
+        require(input.isFile)
+        val account = HegimiSiwcAccount.get(context)
+        account.importAuthFile(android.net.Uri.fromFile(input))
+        await(55_000, "OpenAI import") {
+            val state = account.stateJson()
+            if (state.optString("status") == "error") error(state.optString("errorCode"))
+            state.optBoolean("connected")
+        }
+        assertTrue(account.isCodex())
+    }
+
     /** Exercises the production bridge, both loopback providers and the embedded workspace. */
     @Test
     fun providerWorkbench() {
@@ -264,6 +282,8 @@ class HegimiAgentPluginCreationTest {
                 button("登录 ChatGPT", ".provider-connections")
                 waitFor("account plugin", "document.querySelector('#official-chatgpt-slot iframe')?.getClientRects().length")
                 capture("account")
+                click("#openai-account button")
+                click("#dialog-close")
                 assertEquals(2, ledger.size)
                 signal("model disabled, account plugin mounted")
                 val account = onMain { readField<HegimiChatGptPlugin>(panel, "chatgptAccount") }
@@ -289,8 +309,8 @@ class HegimiAgentPluginCreationTest {
                 assertTrue("No authorization request", authorizationReady.await(10, TimeUnit.SECONDS))
                 assertTrue(validAuthorization)
                 click("[data-open=plugins]")
-                fillField("input[aria-label='搜索插件']", "official-chatgpt-account")
-                val accountRow = "[data-plugin-row=official-chatgpt-account]"
+                fillField("input[aria-label='搜索插件']", "official-openai")
+                val accountRow = "[data-plugin-row=official-openai]"
                 button("停用", accountRow)
                 waitFor("account plugin stopped", "!document.querySelector('#official-chatgpt-slot iframe')")
                 await(5_000, "authorization cancelled on disable") {
