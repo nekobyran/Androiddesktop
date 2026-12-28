@@ -99,6 +99,7 @@ class NekoAgentPanel(
         activeSession = { activeId }, emit = ::postEvent, update = ::sendState, notice = ::notice)
     private val officialPlugins = providers.plugins + HegimiWorkspacePlugins.plugins + listOf(
         Triple(HegimiReplyPlugin.ID, "回复排版", "阅读表格、复制代码或把回复中的列表转为计划草稿"),
+        Triple("official-chat-layout", "双形态对话工作台", "桌面停靠会话栏和快捷键，手机触控抽屉、单页工作区与会话筛选"),
         Triple("official-commands", "自定义命令", "在快捷操作中编辑模板，用斜杠命令和参数生成提示词"),
         Triple("official-session-tools", "会话分支与摘录", "从指定消息创建独立会话，或按范围复制 Markdown 记录"),
         Triple(OFFICIAL_LINUX_PANEL_ID, "ASL Linux 面板", "显示 Linux 环境状态与安装入口"),
@@ -2277,6 +2278,7 @@ class NekoAgentPanel(
             "agent-profiles.js", "agent-profiles.css", "agent-workspace.js", "agent-workspace.css",
             "agent-settings.js", "agent-settings.css", "agent-clipboard.js",
             "official-model-provider.js", "official-model-provider.css", "official-workbench.js", "official-goals.js",
+            "official-chat-layout.js", "official-chat-layout.css", "official-layout-metrics.js",
             "official-commands.js", "official-session-tools.js", "official-replies.js", "official-replies.css",
             "plugin-frame.html", "plugin-frame.js",
         ).associate { "/agent/$it" to "neko-agent/$it" } + mapOf(

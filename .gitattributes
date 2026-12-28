@@ -45,3 +45,6 @@
 /app/src/main/assets/licenses/ide_ui_desktop/LICENSE.txt -text -whitespace
 /app/src/main/assets/media-ui-desktop/*/* -text -whitespace
 /app/src/main/assets/licenses/media_ui_desktop_*/* -text -whitespace
+
+/app/src/agentLayout/* -text -whitespace
+/app/src/main/assets/licenses/agent-layout/* -text -whitespace

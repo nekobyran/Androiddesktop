@@ -3,6 +3,7 @@ import { contextUsageText, installAgentSettings } from "./agent-settings.js";
 import { installModelPicker, officialModelProvider } from "./official-model-provider.js";
 import { cancelPageFade, changePage, revealPage } from "./agent-motion.js";
 import "./agent-workspace.js";
+import { chatLayout } from "./official-chat-layout.js";
 import commands, { commandMenu } from "./official-commands.js";
 import sessionTools from "./official-session-tools.js";
 import { renderReply } from "./official-replies.js";
@@ -133,6 +134,7 @@ window.addEventListener("message", (event) => {
       }
       case "display-profile":
         applyDisplayProfile(event);
+        refreshLayoutPlugin();
         break;
       case "session-copy-failed":
         if (dialogKind === sessionTools.id) pageUpdate?.("copy-failed");
@@ -246,7 +248,7 @@ function notice(message, error) {
 
 function applyLayout() {
   $("sidebar").hidden = !sidebarOpen;
-  $("sidebar-scrim").hidden = !sidebarOpen || !narrow.matches;
+  $("sidebar-scrim").hidden = !sidebarOpen || !drawerMode();
   $("history-button").setAttribute("aria-pressed", String(sidebarOpen));
   $("history-button").setAttribute("aria-expanded", String(sidebarOpen));
   $("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen));
@@ -503,7 +505,7 @@ function renderTurn(session) {
 }
 
 function switchConversation(id) {
-  if (document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
+  if (layoutPlugin?.singlePage || document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
   const transcript = $("transcript");
   if (id && id === String(state?.sessionId)) {
     cancelPageFade(transcript);
@@ -527,7 +529,7 @@ function renderSessions() {
     const id = String(session.id);
     const row = button("", () => {
       switchConversation(id);
-      if (narrow.matches) toggleSidebar();
+      if (drawerMode() && sidebarOpen) toggleSidebar();
     }, "session-row");
     row.append(make("span", "", session.title));
     if (session.subagent) row.classList.add("child-session-row");
@@ -541,6 +543,7 @@ function renderSessions() {
   });
   if (search && !rows.length) rows.push(make("div", "session-empty", "没有匹配的会话"));
   sessionList.replaceChildren(...rows);
+  layoutPlugin?.filterRows();
 }
 
 function modelConnected(snapshot) {
@@ -597,6 +600,7 @@ function update(next) {
     $("input").value = drafts.get(String(next.sessionId)) || "";
   }
   state = next;
+  refreshLayoutPlugin();
   pageUpdate?.("state");
   const session = activeSession();
   const skill = next.skills.find((item) => item.id === session?.skillId);
@@ -1243,7 +1247,7 @@ function selectPanel(id, reveal = true) {
   if (plugin && reveal) {
     agentWorkspace.close();
     detailsOpen = true;
-    if (narrow.matches) sidebarOpen = false;
+    if (drawerMode()) sidebarOpen = false;
   }
   applyLayout();
 }
@@ -1301,7 +1305,7 @@ document.addEventListener("click", (event) => {
   if (target.dataset.open) panels[target.dataset.open]();
   if (target.dataset.fill) fill(target.dataset.fill);
   if (target.dataset.action === "new-session") {
-    if (narrow.matches && sidebarOpen) toggleSidebar();
+    if (drawerMode() && sidebarOpen) toggleSidebar();
     switchConversation();
   } else if (target.dataset.action) send(target.dataset.action);
 });
@@ -1377,7 +1381,7 @@ const agentSettings = installAgentSettings({ make, icon, button, field, inputFie
     agentWorkspace.close();
     selectPanel("");
     detailsOpen = true;
-    if (narrow.matches) sidebarOpen = false;
+    if (drawerMode()) sidebarOpen = false;
     applyLayout();
     const slot = $("official-chatgpt-slot");
     slot.scrollIntoView({ block: "nearest" });
@@ -1401,19 +1405,39 @@ const agentWorkspace = window.NekoWorkspace.create({
   fill: (annotation) => {
     const input = $("input");
     input.value = [input.value.trimEnd(), annotation].filter(Boolean).join("\n\n");
-    if (document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
+    if (layoutPlugin?.singlePage || document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
     input.focus();
     updateComposer();
   },
   onOpenChange: (open) => {
     if (open) {
       detailsOpen = false;
-      if (narrow.matches) sidebarOpen = false;
+      if (drawerMode()) sidebarOpen = false;
       applyLayout();
     }
   },
 });
+let layoutPlugin;
+function drawerMode() {
+  return layoutPlugin?.drawer ?? narrow.matches;
+}
+function refreshLayoutPlugin() {
+  const enabled = pagePluginEnabled(chatLayout);
+  if (enabled && !layoutPlugin) {
+    layoutPlugin = chatLayout.install({ $, make, icon, button, toggleSidebar,
+      sidebarVisible: () => sidebarOpen,
+      setSidebar(open) { sidebarOpen = open; applyLayout(); },
+    });
+  } else if (!enabled && layoutPlugin) {
+    layoutPlugin.dispose();
+    layoutPlugin = null;
+    sidebarOpen = !narrow.matches;
+    applyLayout();
+  }
+  layoutPlugin?.refresh();
+}
 narrow.addEventListener("change", () => {
+  if (layoutPlugin) return;
   sidebarOpen = !narrow.matches;
   applyLayout();
 });

@@ -18,8 +18,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 196
-        versionName = "0.8.5"
+        versionCode = 200
+        versionName = "0.8.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -232,6 +232,32 @@ abstract class GenerateIdeWrapperAsset : DefaultTask() {
     }
 }
 
+// Extract only layout constants from the pinned upstream components. Never execute TSX.
+abstract class GenerateAgentLayout : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val source: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val input = source.get().asFile
+        val definitions = listOf("sidebar.tsx", "use-mobile.ts").flatMap { input.resolve(it).readLines() }
+        val names = listOf("SIDEBAR_WIDTH", "SIDEBAR_WIDTH_MOBILE", "SIDEBAR_WIDTH_ICON",
+            "SIDEBAR_KEYBOARD_SHORTCUT", "MOBILE_BREAKPOINT")
+        val module = names.joinToString(System.lineSeparator()) { name ->
+            val value = definitions.single { it.startsWith("const $name = ") }.substringAfter(" = ")
+            check(Regex("""("[0-9]+rem"|"[a-z]"|[0-9]+)""").matches(value))
+            "export const $name = $value;"
+        }
+        val output = outputDirectory.get().asFile.resolve("neko-agent")
+        output.mkdirs()
+        output.resolve("official-layout-metrics.js").writeText(module)
+    }
+}
+
 // Chromium WebUI uses GRIT platform conditions before wrapping CSS in Lit modules.
 // Our WebView loads the Android branches directly into shadow roots.
 abstract class GenerateBrowserAssets : DefaultTask() {
@@ -290,6 +316,11 @@ androidComponents {
 
     onVariants { variant ->
         val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val agentLayout = tasks.register<GenerateAgentLayout>("generate${variantName}AgentLayout") {
+            source.set(layout.projectDirectory.dir("src/agentLayout"))
+            outputDirectory.set(layout.buildDirectory.dir("generated/agentLayout/$variantName"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(agentLayout, GenerateAgentLayout::outputDirectory)
         val tabResources = tasks.register<GenerateFileTabResources>("generate${variantName}FileTabResources") {
             templates.set(layout.projectDirectory.dir("src/fileTabs"))
         }
