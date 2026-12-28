@@ -47,7 +47,12 @@ class BorderlessDesktopWindow(
     private val onPointerHover: ((BorderlessDesktopWindow) -> Boolean)? = null,
 ) : FrameLayout(context) {
     private val density get() = resources.displayMetrics.density
-    private val edgeHitPx get() = dp(28)
+    private var resizeTrigger = WindowResizeTrigger()
+    private var triggerFrame: ResizeTriggerFrame? = null
+    private val edgeHitPx get() = minOf(dp(resizeTrigger.widthDp), width / 2, height / 2)
+    private val handleHalfWidth get() = dp(56)
+    private val handleHitHeight get() = dp(32)
+    private val canResize get() = freeformEnabled && !fullscreen && !mobileFullscreenActive && edgeResizeAllowed()
     private val minWidthPx get() = dp(280)
     private val minHeightPx get() = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -87,6 +92,19 @@ class BorderlessDesktopWindow(
             node.endRecording()
         }
         canvas.drawRenderNode(node)
+    }
+
+    internal fun setResizeTrigger(value: WindowResizeTrigger) {
+        if (resizeTrigger == value) return
+        resizeTrigger = value
+        triggerFrame = if (value.visible) ResizeTriggerFrame(density) else null
+        invalidate()
+    }
+
+    override fun onDrawForeground(canvas: android.graphics.Canvas) {
+        super.onDrawForeground(canvas)
+        val frame = triggerFrame ?: return
+        if (canResize) frame.draw(canvas, width, height, edgeHitPx, resizeTrigger.blur, handleHalfWidth, handleHitHeight)
     }
     /** 36dp 窗控胶囊上下各留 5dp，会话栏和工作区从胶囊下方开始。 */
     private val chromeHeightPx: Int get() = when {
@@ -500,6 +518,7 @@ class BorderlessDesktopWindow(
         if (fullscreen == value) return
         pendingResizeEdges = 0
         fullscreen = value
+        invalidate()
         fullscreenButton?.contentDescription = context.desktopText(if (value) "退出全屏" else "全屏")
         updateImmersiveControls()
         updateHandleDescription()
@@ -513,6 +532,7 @@ class BorderlessDesktopWindow(
 
     fun setMobileFullscreenMode(value: Boolean) {
         mobileFullscreenActive = value
+        invalidate()
         titleBar?.visibility = if (value) View.GONE else View.VISIBLE
         titleEffects?.let { it.visibility = if (!value && it.hasEffects()) View.VISIBLE else View.GONE }
         val params = contentHost.layoutParams as LayoutParams
@@ -550,9 +570,11 @@ class BorderlessDesktopWindow(
     }
 
     fun setFreeformEnabled(value: Boolean) {
-        if (freeformEnabled != value) pendingResizeEdges = 0
+        if (freeformEnabled == value) return
+        pendingResizeEdges = 0
         freeformEnabled = value
         resizeEdges = 0
+        invalidate()
         updateHandleDescription()
     }
 
@@ -640,11 +662,7 @@ class BorderlessDesktopWindow(
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-        if (fullscreen || !freeformEnabled) {
-            pendingResizeEdges = 0
-            return super.onInterceptTouchEvent(event)
-        }
-        if (!edgeResizeAllowed()) {
+        if (!canResize) {
             // 不允许改尺寸时，边缘仍交给内部 View 正常点击/滚动。
             pendingResizeEdges = 0
             return super.onInterceptTouchEvent(event)
@@ -672,7 +690,7 @@ class BorderlessDesktopWindow(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (fullscreen) return super.onTouchEvent(event)
-        if ((!freeformEnabled || !edgeResizeAllowed()) && resizeEdges == 0) {
+        if (!canResize && resizeEdges == 0) {
             pendingResizeEdges = 0
             return super.onTouchEvent(event)
         }
@@ -824,8 +842,7 @@ class BorderlessDesktopWindow(
     }
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon? {
-        if (!fullscreen && freeformEnabled && event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_MOUSE &&
-            edgeResizeAllowed()) {
+        if (canResize && event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_MOUSE) {
             val edges = detectResizeEdges(event.getX(pointerIndex), event.getY(pointerIndex))
             resizePointer(context, edges and EDGE_LEFT != 0, edges and EDGE_TOP != 0,
                 edges and EDGE_RIGHT != 0, edges and EDGE_BOTTOM != 0)?.let { return it }
@@ -835,11 +852,12 @@ class BorderlessDesktopWindow(
 
     private fun detectResizeEdges(localX: Float, localY: Float): Int {
         var result = 0
-        val inHandleZone = localY <= dp(32) && abs(localX - width / 2f) <= dp(56)
-        if (localX <= edgeHitPx) result = result or EDGE_LEFT
-        if (localX >= width - edgeHitPx) result = result or EDGE_RIGHT
-        if (localY <= edgeHitPx && !inHandleZone) result = result or EDGE_TOP
-        if (localY >= height - edgeHitPx) result = result or EDGE_BOTTOM
+        val edge = edgeHitPx
+        val inHandleZone = localY <= handleHitHeight && abs(localX - width / 2f) <= handleHalfWidth
+        if (localX <= edge) result = result or EDGE_LEFT
+        if (localX >= width - edge) result = result or EDGE_RIGHT
+        if (localY <= edge && !inHandleZone) result = result or EDGE_TOP
+        if (localY >= height - edge) result = result or EDGE_BOTTOM
         return result
     }
 

@@ -861,6 +861,7 @@ internal fun MainActivity.DesktopHost.attachManagedWindow(id: Int, frame: Border
     with(hostActivity) {
         windowManagementState.spaces.apply { assigned[id] = current }
         columnViews[id] = frame
+        frame.setResizeTrigger(customization.resizeTrigger)
         windowLayer.addView(
             frame,
             FrameLayout.LayoutParams(initialBounds.width(), initialBounds.height()).apply {

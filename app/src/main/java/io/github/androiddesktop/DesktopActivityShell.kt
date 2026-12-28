@@ -956,6 +956,10 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.monochromeIcons != updated.monochromeIcons
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
+            if (previous.resizeTrigger != updated.resizeTrigger) {
+                columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.setResizeTrigger(updated.resizeTrigger) }
+                if (previous.copy(resizeTrigger = updated.resizeTrigger) == updated) return
+            }
             windowManagementState.spaces.setLeadingEmpty(updated.workspaceAboveFirst)
             if (!updated.workbenchEnabled && previous.workbenchEnabled) voyageWorkbench?.close()
             if (previous.desktopCardsEnabled != updated.desktopCardsEnabled && isDesktopWidgetLayerInitialized) {

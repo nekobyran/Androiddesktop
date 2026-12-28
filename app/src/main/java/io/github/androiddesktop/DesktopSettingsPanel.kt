@@ -1872,6 +1872,7 @@ class DesktopSettingsPanel(
         addView(toggleRow(ui("应用窗口标题栏倒影"), ui("将标题栏下方的窗口内容上下翻转后显示在标题栏"), state.windowTitleBarReflectionEnabled, default = DesktopCustomization.Default.windowTitleBarReflectionEnabled) {
             update { copy(windowTitleBarReflectionEnabled = it) }
         })
+        addResizeTriggerSettings(this, state.resizeTrigger)
         addView(infoRow(ui("窗口资源策略"), ui("限帧作用于托管的 Android / Windows 窗口；最小化释放编码器仅作用于 Android 托管应用。")))
         addView(sliderRow(ui("托管窗口失焦帧率（5–60）"), state.unfocusedWindowFps, 5, 60, " fps", default = DesktopCustomization.Default.unfocusedWindowFps) { update { copy(unfocusedWindowFps = it) } })
         addView(sliderRow(ui("失焦多久后限帧（0–180）"), state.unfocusedWindowDelaySeconds, 0, 180, ui(" 秒"), default = DesktopCustomization.Default.unfocusedWindowDelaySeconds) { update { copy(unfocusedWindowDelaySeconds = it) } })
@@ -1913,7 +1914,7 @@ class DesktopSettingsPanel(
         addView(infoRow(ui("自由窗口"), if (state.displayMode == DesktopDisplayMode.Android) {
             ui("移动模式中的自有应用全屏打开。")
         } else {
-            ui("窗口保持独立大小与位置，标题栏可拖动；桌面模式通过全屏或布局改变尺寸；平铺和浮动窗口均可点击置顶，弹窗保持在上层")
+            ui("拖动标题栏移动自由窗口，拖动四边或四角调整大小。平铺窗口的尺寸由布局决定。")
         }))
     }
 
@@ -2737,7 +2738,7 @@ class DesktopSettingsPanel(
         addView(control, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)).apply { topMargin = dp(4) })
     }
 
-    private fun animateSettingsRowVisibility(view: View, visible: Boolean) {
+    internal fun animateSettingsRowVisibility(view: View, visible: Boolean) {
         view.animate().cancel()
         if (AppMotion.reducedMotion(context)) {
             view.alpha = 1f
@@ -2871,7 +2872,7 @@ class DesktopSettingsPanel(
      * details only added noise here.
      */
     private fun windowRouteUserSummary(): String =
-        ui("应用在独立窗口中打开，可移动、最小化；仅移动模式可拖动四边或四角调整大小，桌面模式通过全屏或布局改变尺寸；切到前台后窗口与内容会恢复。使用前需要先选择一种特权通道并完成授权。")
+        ui("应用在独立窗口中打开。自由窗口可拖动四边或四角调整大小。使用前请选择特权通道并完成授权。")
 
     /** Where each privilege channel comes from and what the user must do to authorize it. */
     private fun privilegeChannelUserSummary(value: DesktopPrivilegeChannel): String = when (value) {
