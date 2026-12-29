@@ -512,6 +512,7 @@ window.addEventListener("message", event => {
   bridge.on("shell.back", () => { if (drawerKind) closeDrawer(); window.dispatchEvent(new CustomEvent("browser-back")); });
   bridge.on("browser.find", detail => window.dispatchEvent(new CustomEvent("browser-find", { detail })));
   bridge.on("browser.findCount", detail => window.dispatchEvent(new CustomEvent("browser-find-count", { detail })));
+  bridge.on("browser.searchTabs", () => window.dispatchEvent(new CustomEvent("browser-search-tabs")));
   bridge.on("browser.focusAddress", () => { const input = $("browser-address"); if (input) { input.focus(); input.select(); } });
   bridge.on("browser.openLibrary", detail => window.dispatchEvent(new CustomEvent("browser-open-library", { detail })));
   bridge.on("browser.openDownloads", () => window.dispatchEvent(new CustomEvent("browser-open-downloads")));

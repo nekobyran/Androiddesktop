@@ -51,6 +51,15 @@ class BrowserCapabilitiesTest {
                 activity.setContentView(panel)
                 shell = shellView(panel)
                 page = activePage(panel)
+            }
+            await { js(shell, "document.body.classList.contains('at-home') && !!document.querySelector('.library-links')") == "true" }
+            assertEquals("48px", js(shell, "getComputedStyle(document.querySelector('.home-search')).minHeight").trim('"'))
+            recordWebApp(shell, "browser-desktop-home")
+            scenario.onActivity { panel.applyBuiltinMode(DesktopDisplayMode.Android) }
+            await { js(shell, "getComputedStyle(document.querySelector('.home-search')).minHeight") == "\"64px\"" }
+            recordWebApp(shell, "browser-phone-home")
+            scenario.onActivity {
+                panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
                 page.loadDataWithBaseURL("https://capabilities.androiddesktop.invalid/",
                     "<title>Capabilities fixture</title><input value='draft'><p>needle needle</p>", "text/html", "UTF-8", null)
             }
@@ -115,9 +124,15 @@ class BrowserCapabilitiesTest {
         js(shell, "document.getElementById('mobile-tabs').click()")
         await { js(shell, "document.querySelectorAll('.phone-tab').length") == "2" }
         recordWebApp(shell, "browser-phone-tabs")
+        js(shell, "document.querySelector('#tab-filter').value='capabilities';document.querySelector('#tab-filter').dispatchEvent(new Event('input'))")
+        await { js(shell, "document.querySelectorAll('.phone-tab').length") == "1" }
         js(shell, "document.getElementById('close-drawer').click()")
         scenario.onActivity { panel.applyBuiltinMode(DesktopDisplayMode.Desktop) }
         await { js(shell, "document.getElementById('mobile-tabs').hidden") == "true" }
+        js(shell, "document.querySelector('#tab-search').click()")
+        await { js(shell, "document.querySelectorAll('.phone-tab').length") == "2" }
+        recordWebApp(shell, "browser-desktop-tabs")
+        js(shell, "document.querySelector('#close-drawer').click()")
         scenario.onActivity { assertSame(page, activePage(panel)) }
         assertEquals("73", js(page, "window.marker"))
         assertEquals("\"retained draft\"", js(page, "document.querySelector('input').value"))

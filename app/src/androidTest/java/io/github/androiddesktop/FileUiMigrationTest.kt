@@ -254,9 +254,22 @@ class FileUiMigrationTest {
                     main { host.applyDesktopCustomization(state, requestDesktopAuthorization = false) }
                     awaitWindow(mode)
                 }
+                fun checkFullscreen(name: String) {
+                    await("full content to all four edges in $name") {
+                        val location = IntArray(2).also(panel::getLocationInWindow)
+                        val origin = IntArray(2).also(host.rootLayer::getLocationInWindow)
+                        frame.fullscreen && !frame.isLayoutRequested && frame.contentTopInsetPx() == 0 &&
+                            host.fullscreenFront && location.contentEquals(origin) &&
+                            panel.width == host.rootLayer.width && panel.height == host.rootLayer.height
+                    }
+                    main {
+                        assertEquals(0f, frame.visibleCornerRadius(), 0f)
+                        capture(frame, name)
+                    }
+                }
                 try {
                     awaitWindow(DesktopDisplayMode.Android)
-                    main { capture(frame, "files-ui-phone-window.png") }
+                    checkFullscreen("files-ui-phone-window.png")
                     switchTo(DesktopDisplayMode.Desktop)
                     main {
                         capture(frame, "files-ui-desktop-window.png")
@@ -270,6 +283,32 @@ class FileUiMigrationTest {
                         assertEquals(1, strip.tabCount)
                         assertEquals(folder.path, panel.locationPath)
                     }
+                    main { host.toggleFullscreenWindow(id) }
+                    checkFullscreen("files-ui-desktop-full.png")
+                    main {
+                        val handle = frame.javaClass.getDeclaredField("handle").apply { isAccessible = true }.get(frame) as View
+                        fun hover(yDp: Int) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val event = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_HOVER_MOVE,
+                                frame.width / 2f, dp(yDp).toFloat(), 0)
+                            try {
+                                event.source = android.view.InputDevice.SOURCE_MOUSE
+                                frame.dispatchGenericMotionEvent(event)
+                            } finally {
+                                event.recycle()
+                            }
+                        }
+                        hover(24)
+                        assertTrue(handle.visibility != View.VISIBLE)
+                        hover(4)
+                        assertEquals(View.VISIBLE, handle.visibility)
+                        hover(24)
+                        assertEquals(View.VISIBLE, handle.visibility)
+                        hover(90)
+                        assertTrue(handle.visibility != View.VISIBLE)
+                        host.toggleFullscreenWindow(id)
+                    }
+                    await("restore window chrome") { !frame.fullscreen && !host.fullscreenFront && frame.contentTopInsetPx() > 0 }
                     switchTo(DesktopDisplayMode.Android)
                 } finally {
                     main { host.removeColumn(id) }

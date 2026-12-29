@@ -11,6 +11,7 @@ function browserRequest(method, params = {}) {
 window.renderBrowserState = function(next) {
   if (next.mode !== "browser") return;
   renderBrowserForm(next);
+  document.body.classList.toggle("at-home", !!next.isHome);
   const address = $("browser-address");
   if (document.activeElement !== address) address.value = next.url || "";
   address.placeholder = next.searchHint || "搜索或输入网址";
@@ -53,7 +54,13 @@ window.renderBrowserState = function(next) {
       close.addEventListener("click", event => { event.stopPropagation(); browserRequest("browser.tab.close", { id: tab.id }); });
       item.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); browserRequest("browser.tab.select", { id: tab.id }); } });
       item.addEventListener("pointerdown", event => startTabDrag(event, item, tab.id));
-      item.append(title, close); $("browser-tabs").append(item);
+      item.title = [tab.title, tab.host].filter(Boolean).join(" · ");
+      item.append(title, close);
+      $("browser-tabs").append(item);
+    }
+    const current = $("browser-tabs").querySelector('[aria-selected="true"]');
+    if (current && !next.phone) {
+      current.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }
 };
@@ -66,9 +73,7 @@ function renderBrowserForm(next) {
     if (drawerKind === "mobile-tabs") closeDrawer();
     setBrowserMenu(false);
     document.body.classList.toggle("phone", phone);
-    const actions = document.querySelector(".browser-actions");
-    if (phone) $("browser-menu").append(actions);
-    else $("progress").before(actions);
+    placeBrowserActions();
     requestAnimationFrame(reportSize);
   }
   const switcher = $("mobile-tabs");
@@ -80,20 +85,35 @@ function renderBrowserForm(next) {
   }
 }
 
+const compactToolbar = matchMedia("(max-width: 820px)");
+function placeBrowserActions() {
+  const actions = document.querySelector(".browser-actions");
+  if (compactToolbar.matches || document.body.classList.contains("phone")) {
+    $("browser-menu").append(actions);
+  } else {
+    $("browser-menu-button").before(actions);
+  }
+}
+compactToolbar.addEventListener("change", placeBrowserActions);
+placeBrowserActions();
+
 function renderMobileTabs(tabs) {
-  const list = element("div", "phone-tab-list");
-  const create = browserButton("新建标签页", () => {
-    closeDrawer();
-    browserRequest("browser.tab.new");
-  });
-  create.classList.add("filled");
-  for (const tab of tabs) {
+  const list = $("tab-results");
+  if (!list) return;
+  const term = $("tab-filter").value.trim().toLocaleLowerCase();
+  const matches = tabs.filter(tab => [tab.title || "新标签页", tab.host || ""]
+    .some(value => value.toLocaleLowerCase().includes(term)));
+  list.replaceChildren();
+  $("drawer-title").textContent = "标签页 · " + tabs.length;
+  if (!matches.length) list.append(element("p", "empty", "没有匹配的标签页"));
+  for (const tab of matches) {
     const row = element("div", "phone-tab");
     const label = tab.title || "新标签页";
-    const select = browserButton(label, () => {
+    const select = browserButton("", () => {
       closeDrawer();
       browserRequest("browser.tab.select", { id: tab.id });
     });
+    select.append(element("strong", "", label), element("small", "", tab.host || "本地页面"));
     select.setAttribute("aria-pressed", String(tab.active));
     const close = browserButton("", () => browserRequest("browser.tab.close", { id: tab.id }));
     close.classList.add("tab-close");
@@ -101,15 +121,37 @@ function renderMobileTabs(tabs) {
     row.append(select, close);
     list.append(row);
   }
-  $("drawer-body").replaceChildren(create, list);
 }
 
-$("mobile-tabs").addEventListener("click", () => {
+function showTabSearch() {
   if (drawerKind === "mobile-tabs") { closeDrawer(); return; }
   setBrowserMenu(false);
-  showDrawer("mobile-tabs", "标签页");
+  const body = showDrawer("mobile-tabs", "标签页");
+  const controls = element("div", "tab-controls");
+  const filter = element("input", "browser-library-search");
+  filter.id = "tab-filter";
+  filter.type = "search";
+  filter.placeholder = "搜索标题或网站";
+  filter.setAttribute("aria-label", filter.placeholder);
+  filter.addEventListener("input", () => renderMobileTabs(state.tabs));
+  filter.addEventListener("keydown", event => {
+    if (!event.isComposing && event.key === "Enter") $("tab-results").querySelector("button")?.click();
+  });
+  const create = browserButton("新建标签页", () => {
+    closeDrawer();
+    browserRequest("browser.tab.new");
+  });
+  create.classList.add("filled");
+  const list = element("div", "phone-tab-list");
+  list.id = "tab-results";
+  controls.append(filter, create);
+  body.append(controls, list);
   renderMobileTabs(state.tabs);
-});
+  if (!state.phone) filter.focus();
+}
+$("mobile-tabs").addEventListener("click", showTabSearch);
+$("tab-search").addEventListener("click", showTabSearch);
+window.addEventListener("browser-search-tabs", showTabSearch);
 $("send").addEventListener("click", () => setBrowserMenu(false), true);
 
 function startTabDrag(event, item, id) {
@@ -229,6 +271,10 @@ let downloadsTimer;
 let browserForeground = true;
 
 window.browserDrawerChanged = kind => {
+  document.body.classList.toggle("choosing-tabs", kind === "mobile-tabs");
+  for (const id of ["mobile-tabs", "tab-search"]) {
+    $(id).setAttribute("aria-expanded", String(kind === "mobile-tabs"));
+  }
   if (kind !== "browser-library") { libraryState = null; libraryGeneration++; clearTimeout(libraryDebounce); }
   if (kind !== "browser-downloads") { downloadsGeneration++; clearTimeout(downloadsTimer); }
 };

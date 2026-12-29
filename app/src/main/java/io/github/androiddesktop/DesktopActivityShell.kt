@@ -147,7 +147,8 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 clipChildren = false
                 clipToPadding = false
                 addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-                    if (isDesktopItemHostInitialized) {
+                    // Temporary fullscreen bounds must not rearrange the saved desktop.
+                    if (isDesktopItemHostInitialized && !fullscreenFront) {
                         desktopItemHost.onLayerSizeChanged(right - left, bottom - top)
                     }
                 }
@@ -484,22 +485,20 @@ internal fun MainActivity.DesktopHost.showDesktopFileError(error: Throwable) {
     }
 }
 
-internal fun MainActivity.DesktopHost.applyDesktopSafeInsets() {
+internal fun MainActivity.DesktopHost.applyShellContentInsets() {
     with(hostActivity) {
-        if (isRootLayerInitialized) rootLayer.setPadding(0, 0, 0, 0)
-
         if (isShellContentInitialized) {
-            val mobile = customization.displayMode == DesktopDisplayMode.Android
-            val horizontal = if (mobile) 0 else dp(layoutMetrics.outerHorizontalDp)
-            val vertical = if (mobile) 0 else dp(layoutMetrics.outerVerticalDp)
+            val edgeToEdge = fullscreenFront || customization.displayMode == DesktopDisplayMode.Android
+            val horizontal = if (edgeToEdge) 0 else dp(layoutMetrics.outerHorizontalDp)
+            val vertical = if (edgeToEdge) 0 else dp(layoutMetrics.outerVerticalDp)
             shellContent.setPadding(
-                horizontal + desktopSafeInsets.left,
-                vertical + desktopSafeInsets.top,
-                horizontal + desktopSafeInsets.right,
-                vertical + desktopSafeInsets.bottom,
+                if (fullscreenFront) 0 else horizontal + desktopSafeInsets.left,
+                if (fullscreenFront) 0 else vertical + desktopSafeInsets.top,
+                if (fullscreenFront) 0 else horizontal + desktopSafeInsets.right,
+                if (fullscreenFront) 0 else vertical + desktopSafeInsets.bottom,
             )
             (if (isDesktopLayerInitialized) desktopLayer.layoutParams as? LinearLayout.LayoutParams else null)?.let { params ->
-                val margin = if (mobile) 0 else dp(desktopLayerVerticalMarginDp)
+                val margin = if (edgeToEdge) 0 else dp(desktopLayerVerticalMarginDp)
                 if (params.topMargin != margin || params.bottomMargin != margin) {
                     params.topMargin = margin
                     params.bottomMargin = margin
@@ -507,6 +506,14 @@ internal fun MainActivity.DesktopHost.applyDesktopSafeInsets() {
                 }
             }
         }
+    }
+}
+
+internal fun MainActivity.DesktopHost.applyDesktopSafeInsets() {
+    with(hostActivity) {
+        if (isRootLayerInitialized) rootLayer.setPadding(0, 0, 0, 0)
+
+        applyShellContentInsets()
 
                 finderBar?.let { bar ->
             bar.setPadding(desktopSafeInsets.left, desktopSafeInsets.top, desktopSafeInsets.right, 0)
@@ -570,7 +577,7 @@ internal fun MainActivity.DesktopHost.applyDesktopItemChromeInsets() {
     with(hostActivity) {
         fun applyToLayer(layer: FrameLayout, onChanged: () -> Unit) {
             layer.post {
-                if (layer.height == 0) return@post
+                if (fullscreenFront || layer.height == 0) return@post
                 val insets = measureDesktopChromeInsets(layer, includeAutoHiddenDock = true)
                 if (layer.paddingLeft == insets.left && layer.paddingTop == insets.top &&
                     layer.paddingRight == insets.right && layer.paddingBottom == insets.bottom) {
@@ -851,6 +858,11 @@ internal fun MainActivity.DesktopHost.applyUiDisplayProfile(profile: GlobalUiSca
 internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCustomization) {
     with(hostActivity) {
         WindowCompat.getInsetsController(window, window.decorView).apply {
+            if (fullscreenFront) {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+                return@apply
+            }
             if (value.displayMode == DesktopDisplayMode.Android) {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
                 show(WindowInsetsCompat.Type.systemBars())

@@ -102,21 +102,12 @@ internal fun MainActivity.DesktopHost.refreshFullscreenFront(force: Boolean = fa
     }
 }
 
-/** 全屏前台隐藏顶栏并关掉已展开的面板；退出全屏时按抑制状态恢复。 */
+/** Only the focused fullscreen window owns the edges. Keep the saved desktop geometry intact. */
 private fun MainActivity.DesktopHost.applyFullscreenChromeState() {
-    with(hostActivity) {
-        if (fullscreenFront) desktopSystemUi?.dismissTopBarPanel()
-        val bar = finderBar ?: return
-        bar.animate().cancel()
-        if (fullscreenFront) {
-            bar.visibility = View.INVISIBLE
-            return
-        }
-        if (!customization.finderEnabled) { bar.visibility = View.GONE; return }
-        if (chromeSuppressed) { bar.visibility = View.INVISIBLE; return }
-        bar.visibility = View.VISIBLE
-        AppMotion.showTopBarChrome(bar)
-    }
+    if (fullscreenFront) desktopSystemUi?.dismissTopBarPanel()
+    applyShellContentInsets()
+    applySystemBarVisibility(customization)
+    applyDesktopChromeSuppression()
 }
 
 /** 工作区尺寸变化后把可见全屏窗口重新贴合到真实工作区，不污染 Niri 存储的还原几何。 */
@@ -289,7 +280,7 @@ internal fun MainActivity.DesktopHost.toggleFullscreenWindow(id: Int) {
             val entering = !frame.fullscreen
             val from = frame.currentBounds()
             val originalOrigin = IntArray(2).also(windowLayer::getLocationInWindow)
-            val previousTopMargin = (windowLayer.layoutParams as? FrameLayout.LayoutParams)?.topMargin
+            val previousFullscreenFront = fullscreenFront
             val restore = if (entering) {
                 fullscreenRestoreBounds[id] = Rect(from)
                 null
@@ -338,8 +329,7 @@ internal fun MainActivity.DesktopHost.toggleFullscreenWindow(id: Int) {
                 }
             }
 
-            val newTopMargin = (windowLayer.layoutParams as? FrameLayout.LayoutParams)?.topMargin
-            if (previousTopMargin != newTopMargin) windowLayer.doOnNextLayout { startTransition() }
+            if (previousFullscreenFront != fullscreenFront && windowLayer.isLayoutRequested) windowLayer.doOnNextLayout { startTransition() }
             else startTransition()
         }
     }

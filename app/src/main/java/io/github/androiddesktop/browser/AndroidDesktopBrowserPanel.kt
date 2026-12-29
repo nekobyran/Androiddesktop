@@ -1156,6 +1156,10 @@ class AndroidDesktopBrowserPanel(
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_D -> { bookmarkPage(); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_H -> { showLibrary(BrowserLibraryStore.COLLECTION_HISTORY); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_J -> { showDownloads(); return true }
+                event.isCtrlPressed && event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_A -> {
+                    shell.sendEvent("browser.searchTabs", JSONObject())
+                    return true
+                }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_T -> { openTab(); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_W -> { activeTab?.let(::closeTab); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_N -> { onOpenNewWindow(); return true }
@@ -1350,7 +1354,11 @@ class AndroidDesktopBrowserPanel(
             .put("primaryContainer", color(Material3Tokens.PrimaryContainer)).put("onPrimaryContainer", color(Material3Tokens.OnPrimaryContainer))
             .put("outline", color(Material3Tokens.Outline)).put("error", color(Material3Tokens.Error))
         val tabList = JSONArray()
-        tabs.forEach { tabList.put(JSONObject().put("id", it.id).put("title", it.title).put("active", it === tab)) }
+        tabs.forEach { page ->
+            tabList.put(JSONObject().put("id", page.id).put("title", page.title)
+                .put("host", if (page.isHome) "" else browserHost(page.url))
+                .put("active", page === tab))
+        }
         val engines = JSONArray()
         searchEngines.forEach { engines.put(JSONObject().put("id", it.id).put("title", it.title)) }
         shell.updateState(JSONObject().put("mode", "browser").put("phone", phone).put("instanceId", tab.instanceId)

@@ -472,7 +472,7 @@ class DesktopItemHost(
         val height = layer.height.takeIf { it > 0 } ?: dp(600)
         val columns = gridColumns().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
         val requestedRows = gridRows().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
-        val rootCount = if (mobileDrag()) store.load().count { it.parentFolderId == null } else 0
+        val rootCount = store.load().count { it.parentFolderId == null } + 1
         val rows = max(requestedRows, (rootCount + columns - 1) / columns)
         // 层自身的 padding 是给桌面顶栏/系统栏让位的，可用区必须扣掉，否则最后一行会被顶出去。
         val usableWidth = (width - layer.paddingLeft - layer.paddingRight - gridPadding * 2)
@@ -484,7 +484,7 @@ class DesktopItemHost(
         val cellWidth = (usableWidth / columns).coerceAtLeast(1)
         val cellHeight = (usableHeight / rows).coerceAtLeast(1)
         val gap = min(preferredGap, min(cellWidth, cellHeight) / 4)
-        // 图标本体在格子里居中，尺寸由 iconLayoutParams() 再按格子收口，不会被拉大。
+        // 图标本体在格子里居中，尺寸由 buildRootItem 按格子收口，不会被拉大。
         val itemWidth = (cellWidth - gap).coerceAtLeast(1)
         val itemHeight = (cellHeight - gap).coerceAtLeast(1)
         return RootGridMetrics(columns, rows, itemWidth, itemHeight, gap, gridPadding)
@@ -811,9 +811,8 @@ class DesktopItemHost(
         val metrics = currentMetrics()
         // 格子尺寸变了就必须重建图标视图：refresh() 平时只改外框 LayoutParams，
         // 里面那个 ImageView 还留着按旧格子算出的尺寸，顶栏/Dock 让位后图标会溢出格子、压掉标签。
-        val layoutSignature = 31 * (metrics.itemWidth * 1000 + metrics.itemHeight +
-            iconSidePx(metrics, labelLineCount(metrics)) * 1000000 + (if (mobileDrag()) 1 else 0)) +
-            (if (mobileDrag()) 0 else context.resources.displayMetrics.scaledDensity.toBits())
+        val layoutSignature = listOf(metrics.itemWidth, metrics.itemHeight, mobileDrag(),
+            context.resources.displayMetrics.scaledDensity).hashCode()
         val rebuildAll = layoutSignature != lastLayoutSignature
         lastLayoutSignature = layoutSignature
         val oldPositions = itemViews.mapValues { (_, view) ->
@@ -832,13 +831,13 @@ class DesktopItemHost(
         roots.forEach { record ->
             val prior = itemViews[record.id]
             val needsFreshFolderPreview = record.kind == DesktopItemKind.Folder || rebuildAll ||
-                (!mobileDrag() && prior != null && prior.contentDescription != record.title)
+                (prior != null && prior.contentDescription != record.title)
             val view = if (prior == null || needsFreshFolderPreview) {
                 if (prior != null) {
                     unregisterFolderIcons(prior)
                     layer.removeView(prior)
                 }
-                buildRootItem(record).also { created ->
+                buildRootItem(record, metrics).also { created ->
                     itemViews[record.id] = created
                     layer.addView(
                         created,
@@ -897,182 +896,41 @@ class DesktopItemHost(
             }
             if (popId == record.id) popItem(view)
         }
-        syncRecycleBinIcon()
+        syncRecycleBinIcon(rebuildAll)
         mobileSelection?.onHostLayoutChanged()
     }
 
-    /**
-     * 桌面回收站图标常驻右下角（需求 05）。它不属于 store 记录，因此不受网格吸附；
-     * 作为批量拖放的落点，配合 [moveToRecycleBin] 把框选的项目批量收入回收站。
-     */
-    private fun syncRecycleBinIcon() {
+    // The bin is a fixed system drop target, never a removable store entry.
+    private fun syncRecycleBinIcon(rebuild: Boolean = false) {
         val metrics = currentMetrics()
-        val iconSide = iconSidePx(metrics, labelLineCount(metrics))
-        val existing = recycleBinView
-        val view = existing ?: buildRecycleBinIcon(iconSide).also { created ->
-            // 回收站只作为桌面系统对象挂载，不写入 store，也不进入启动器/内置 App 目录。
-            recycleBinView = created
-            layer.addView(created, FrameLayout.LayoutParams(iconSide, iconSide))
+        val title = context.desktopText("回收站")
+        val occupied = store.load().filter { it.parentFolderId == null }.mapTo(mutableSetOf()) {
+            metrics.cellAt(it.x.toFloat(), it.y.toFloat())
         }
-        view.contentDescription = context.desktopText("回收站")
-        val margin = dp(14)
-        val params = view.layoutParams as FrameLayout.LayoutParams
-        val oldLeft = params.leftMargin
-        val oldTop = params.topMargin
-        val resized = params.width != iconSide || params.height != iconSide
-        params.width = iconSide
-        params.height = iconSide
-        val image = (view as FrameLayout).getChildAt(0) as ImageView
-        if (resized) image.layoutParams = FrameLayout.LayoutParams(iconSide, iconSide, Gravity.CENTER)
-        // 层还没测量出宽高时不要落位：否则会把已保存的位置误钳到左上角并覆盖掉。
-        if (layer.width > 0 && layer.height > 0) {
-            val minLeft = layer.paddingLeft + margin
-            val minTop = layer.paddingTop + margin
-            val maxLeft = (layer.width - layer.paddingRight - iconSide - margin).coerceAtLeast(minLeft)
-            val maxTop = (layer.height - layer.paddingBottom - iconSide - margin).coerceAtLeast(minTop)
-            val saved = recycleBin.iconPosition()
-            // 没有保存过就沿用默认右下角；窗口尺寸变化后把越界位置钳回可视区，而不是丢弃。
-            val targetLeft = saved?.first?.coerceIn(minLeft, maxLeft) ?: maxLeft
-            val targetTop = saved?.second?.coerceIn(minTop, maxTop) ?: maxTop
-            // 保存的是层内绝对坐标；FrameLayout 会在 padding 之后再加 margin，这里必须减掉 padding。
-            params.leftMargin = targetLeft - layer.paddingLeft
-            params.topMargin = targetTop - layer.paddingTop
-            if (saved != null && (saved.first != targetLeft || saved.second != targetTop)) {
-                recycleBin.saveIconPosition(targetLeft, targetTop)
+        val slot = (metrics.rows * metrics.columns - 1 downTo 0).first {
+            GridCell(it % metrics.columns, it / metrics.columns) !in occupied
+        }
+        val previous = recycleBinView
+        if (previous == null || rebuild || previous.contentDescription != title) {
+            previous?.let(layer::removeView)
+            val record = DesktopItemRecord(RecycleBinStore.ICON_ID, DesktopItemKind.App, title, userId = 0)
+            recycleBinView = buildRootItem(record, metrics).also {
+                layer.addView(it, FrameLayout.LayoutParams(metrics.itemWidth, metrics.itemHeight))
             }
-        } else {
-            // 首次挂载、尺寸未知时先放安全边距处，等 onLayerSizeChanged 再落位。
-            params.leftMargin = margin
-            params.topMargin = margin
         }
-        if (resized || oldLeft != params.leftMargin || oldTop != params.topMargin) {
+        val view = requireNotNull(recycleBinView)
+        val params = view.layoutParams as FrameLayout.LayoutParams
+        if (params.leftMargin != metrics.x(slot) || params.topMargin != metrics.y(slot)) {
+            params.leftMargin = metrics.x(slot)
+            params.topMargin = metrics.y(slot)
             view.layoutParams = params
         }
-        view.visibility = View.VISIBLE
         if (layer.indexOfChild(view) != layer.childCount - 1) view.bringToFront()
     }
 
-    private fun buildRecycleBinIcon(side: Int): View = FrameLayout(context).apply {
-        contentDescription = context.desktopText("回收站")
-        tag = RecycleBinStore.ICON_ID
-        elevation = dp(4).toFloat()
-        addView(ImageView(context).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setImageDrawable(SvgAppIconRenderer.recycleBinDrawable())
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, FrameLayout.LayoutParams(side, side, Gravity.CENTER))
-
-        // 手势：位移超过 touchSlop 才算拖动；单击/长按仍打开面板，拖动松手不触发点击。
-        val icon = this
-        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        val margin = dp(14)
-        val baseElevation = dp(4).toFloat()
-        val dragScale = 1.06f
-        var dragging = false
-        var dragged = false
-        var longPressed = false
-        var downRawX = 0f
-        var downRawY = 0f
-        var startX = 0f
-        var startY = 0f
-        // 长按到时打开面板；拖动会取消这个待执行任务。
-        val longPressRunnable = Runnable {
-            if (!dragging && !dragged) {
-                longPressed = true
-                icon.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showRecycleBinPanel()
-            }
-        }
-        val settle = {
-            icon.animate().scaleX(1f).scaleY(1f)
-                .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
-                .setInterpolator(MotionTokens.EaseOut).start()
-            icon.elevation = baseElevation
-        }
-        // 保留 click 语义（无障碍/键盘可触发），触摸路径用 performClick() 走同一条入口。
-        icon.setOnClickListener { showRecycleBinPanel() }
-        icon.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    dragging = false
-                    dragged = false
-                    longPressed = false
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    startX = icon.x
-                    startY = icon.y
-                    icon.animate().scaleX(MotionTokens.PressScale).scaleY(MotionTokens.PressScale)
-                        .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
-                        .setInterpolator(MotionTokens.EaseOut).start()
-                    icon.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val rawDx = event.rawX - downRawX
-                    val rawDy = event.rawY - downRawY
-                    if (!dragging && !longPressed && hypot(rawDx, rawDy) >= touchSlop) {
-                        // 进入拖动前先抢占父层事件，避免桌面框选/上下文菜单抢走这串手势。
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                        dragging = true
-                        dragged = true
-                        icon.removeCallbacks(longPressRunnable)
-                        icon.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        icon.bringToFront()
-                        icon.animate().scaleX(dragScale).scaleY(dragScale)
-                            .setDuration(AppMotion.duration(context, MotionTokens.PressMs))
-                            .setInterpolator(MotionTokens.EaseOut).start()
-                        icon.elevation = baseElevation + dp(6)
-                    }
-                    if (dragging) {
-                        val dx = rawDx / layer.scaleX.coerceAtLeast(0.01f)
-                        val dy = rawDy / layer.scaleY.coerceAtLeast(0.01f)
-                        // 放大以中心为基准，可视范围每边多出 width*(scale-1)/2，一并计入钳制。
-                        val lift = (dragScale - 1f) / 2f
-                        val bleedX = icon.width * lift
-                        val bleedY = icon.height * lift
-                        val minX = (layer.paddingLeft + margin + bleedX).toFloat()
-                        val minY = (layer.paddingTop + margin + bleedY).toFloat()
-                        val maxX = (layer.width - layer.paddingRight - icon.width - margin - bleedX)
-                            .coerceAtLeast(minX)
-                        val maxY = (layer.height - layer.paddingBottom - icon.height - margin - bleedY)
-                            .coerceAtLeast(minY)
-                        val targetX = (startX + dx).coerceIn(minX, maxX)
-                        val targetY = (startY + dy).coerceIn(minY, maxY)
-                        icon.translationX = targetX - icon.left
-                        icon.translationY = targetY - icon.top
-                    }
-                }
-                MotionEvent.ACTION_UP -> {
-                    icon.removeCallbacks(longPressRunnable)
-                    if (dragging) {
-                        val finalLeft = icon.left + icon.translationX.roundToInt()
-                        val finalTop = icon.top + icon.translationY.roundToInt()
-                        // 落位后下一帧绘制前清零位移，避免松手瞬间跳一下。
-                        val params = icon.layoutParams as FrameLayout.LayoutParams
-                        params.leftMargin = finalLeft - layer.paddingLeft
-                        params.topMargin = finalTop - layer.paddingTop
-                        icon.layoutParams = params
-                        icon.doOnPreDraw { icon.translationX = 0f; icon.translationY = 0f }
-                        recycleBin.saveIconPosition(finalLeft, finalTop)
-                        settle()
-                        dragging = false
-                    } else {
-                        settle()
-                        // 没有产生拖动的抬手才算点击；长按已经打开过面板，不再重复。
-                        if (!longPressed) icon.performClick()
-                    }
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    icon.removeCallbacks(longPressRunnable)
-                    if (dragging) {
-                        icon.translationX = 0f
-                        icon.translationY = 0f
-                    }
-                    dragging = false
-                    settle()
-                }
-            }
-            true
-        }
+    private fun binCell(metrics: RootGridMetrics): GridCell? {
+        val params = recycleBinView?.layoutParams as? FrameLayout.LayoutParams ?: return null
+        return metrics.cellAt(params.leftMargin.toFloat(), params.topMargin.toFloat())
     }
 
     private fun showRecycleBinPanel() {
@@ -1449,11 +1307,10 @@ class DesktopItemHost(
 
     fun arrange() = applyGrid()
 
-    private fun buildRootItem(record: DesktopItemRecord): View {
-        val metrics = currentMetrics()
+    private fun buildRootItem(record: DesktopItemRecord, metrics: RootGridMetrics): View {
         val mobile = mobileDrag()
-        val horizontalPadding = if (mobile) dp(6) else minOf(dp(6), (metrics.itemWidth - 1).coerceAtLeast(0) / 2)
-        val verticalPadding = if (mobile) dp(2) else minOf(dp(2), (metrics.itemHeight - 1).coerceAtLeast(0) / 2)
+        val horizontalPadding = minOf(dp(if (mobile) 2 else 6), (metrics.itemWidth - 1).coerceAtLeast(0) / 2)
+        val verticalPadding = minOf(dp(2), (metrics.itemHeight - 1).coerceAtLeast(0) / 2)
         val innerWidth = (metrics.itemWidth - horizontalPadding * 2).coerceAtLeast(1)
         val innerHeight = (metrics.itemHeight - verticalPadding * 2).coerceAtLeast(1)
         val label = TextView(context).apply {
@@ -1470,30 +1327,28 @@ class DesktopItemHost(
         label.measure(View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val lineHeight = label.measuredHeight.coerceAtLeast(1)
-        val compact = !mobile && innerHeight < lineHeight + dp(20)
-        val labelLines = when {
-            mobile -> labelLineCount(metrics)
-            compact || innerHeight < lineHeight * 2 + dp(20) -> 1
-            else -> labelLineCount(metrics)
-        }
+        val gap = if (mobile) minOf(dp(4), innerHeight / 12) else 0
+        val compact = innerHeight < lineHeight + gap + dp(20)
+        val twoLines = maxOf(lineHeight * 2, lineHeight + label.lineHeight)
+        val labelLines = if (!compact && innerHeight >= twoLines + gap + dp(22)) 2 else 1
         label.maxLines = labelLines
-        if (!mobile && innerHeight < lineHeight) {
+        if (innerHeight < lineHeight) {
             label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
                 (label.textSize * innerHeight / lineHeight * 0.9f).coerceAtLeast(0.1f))
+        } else if (mobile && android.os.Build.VERSION.SDK_INT >= 26) {
+            label.setAutoSizeTextTypeUniformWithConfiguration(9, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         }
         val compactGap = if (compact) minOf(dp(4), (innerWidth - 1).coerceAtLeast(0)) else 0
         val iconSide = when {
-            mobile -> iconSidePx(metrics, labelLines)
             compact -> {
                 val labelWidth = minOf(innerWidth, maxOf(dp(24), lineHeight))
                 minOf(dp(24), innerHeight, (innerWidth - labelWidth - compactGap).coerceAtLeast(0))
             }
-            else -> minOf(iconSidePx(metrics, labelLines), innerWidth,
-                (innerHeight - lineHeight * labelLines).coerceAtLeast(0))
+            else -> minOf(innerWidth, innerHeight - gap - if (labelLines == 2) twoLines else lineHeight)
         }
         val container = LinearLayout(context).apply {
             orientation = if (compact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            gravity = if (mobile) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
+            gravity = if (mobile && !compact) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
             isClickable = true
             isFocusable = true
             isLongClickable = true
@@ -1503,7 +1358,14 @@ class DesktopItemHost(
             tag = record.id
         }
 
-        val iconView = if (record.kind == DesktopItemKind.Folder) {
+        val bin = record.id == RecycleBinStore.ICON_ID
+        val iconView = if (bin) {
+            ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageDrawable(SvgAppIconRenderer.recycleBinDrawable())
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+        } else if (record.kind == DesktopItemKind.Folder) {
             buildFolderPreview(record, iconSide)
         } else {
             buildLeafIcon(record)
@@ -1512,14 +1374,18 @@ class DesktopItemHost(
             if (compact && iconSide > 0) marginEnd = compactGap
         })
         if (compact) label.gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        container.addView(label, if (mobile) {
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-            }
-        } else if (compact) {
+        else if (mobile) label.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        container.addView(label, if (compact) {
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-        } else LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        } else LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = gap
+        })
 
+        if (bin) {
+            container.setOnClickListener { showRecycleBinPanel() }
+            container.setOnLongClickListener { showRecycleBinPanel(); true }
+            return container
+        }
         installGestures(container, record.id)
         container.setOnContextClickListener {
             if (isMobileSelectionActive()) {
@@ -1530,29 +1396,6 @@ class DesktopItemHost(
             true
         }
         return container
-    }
-
-    /**
-     * 图标框跟随格子尺寸：格子越窄，图标越小，但至少保留一个可点的触控目标。
-     * 标签行数与图标框一起算，否则缩格子时第二行标签会被裁掉半个字
-     * （顶部栏和 Dock 占位后，桌面格子会明显变矮）。
-     */
-    private fun iconLayoutParams(): LinearLayout.LayoutParams {
-        val metrics = currentMetrics()
-        val side = iconSidePx(metrics, labelLineCount(metrics))
-        return LinearLayout.LayoutParams(side, side)
-    }
-
-    /** 11sp 文字：两行约需 dp(24)，一行约需 dp(14)。容器上下内边距各 dp(2)。 */
-    private fun labelLineCount(metrics: RootGridMetrics): Int {
-        val innerHeight = (metrics.itemHeight - dp(4)).coerceAtLeast(dp(20))
-        return if (innerHeight - dp(24) >= dp(34)) 2 else 1
-    }
-
-    private fun iconSidePx(metrics: RootGridMetrics, labelLines: Int): Int {
-        val innerHeight = (metrics.itemHeight - dp(4)).coerceAtLeast(dp(20))
-        val labelBudget = if (labelLines == 2) dp(24) else dp(14)
-        return minOf(metrics.itemWidth - dp(12), innerHeight - labelBudget).coerceAtLeast(dp(20))
     }
 
     private fun buildFolderPreview(folder: DesktopItemRecord, side: Int): View {
@@ -2012,11 +1855,13 @@ class DesktopItemHost(
         val records = store.load().filter { it.parentFolderId == null }
         val moving = records.filter { it.id in selectedIds }
         val occupied = records.filterNot { it.id in selectedIds }.map { it.x to it.y }.toSet()
+        val reserved = binCell(metrics)
         val valid = moving.all { item ->
             val x = item.x + dx
             val y = item.y + dy
             x >= 0 && y >= 0 && x + metrics.itemWidth <= layer.width - layer.paddingLeft - layer.paddingRight &&
-                y + metrics.itemHeight <= layer.height - layer.paddingTop - layer.paddingBottom && (x to y) !in occupied
+                y + metrics.itemHeight <= layer.height - layer.paddingTop - layer.paddingBottom && (x to y) !in occupied &&
+                metrics.cellAt(x.toFloat(), y.toFloat()) != reserved
         }
         if (valid) moving.forEach { store.move(it.id, it.x + dx, it.y + dy) }
         refresh(animate = true)
@@ -2031,6 +1876,11 @@ class DesktopItemHost(
                     sourceView.x - layer.paddingLeft,
                     sourceView.y - layer.paddingTop,
                 )
+                if (cell == binCell(metrics)) {
+                    sourceView.elevation = 0f
+                    settleItem(sourceView, (source.x + layer.paddingLeft).toFloat(), (source.y + layer.paddingTop).toFloat())
+                    return
+                }
                 val dropX = metrics.colX(cell.col)
                 val dropY = metrics.rowY(cell.row)
                 val occupant = store.load().firstOrNull { item ->
@@ -2751,12 +2601,7 @@ class DesktopItemHost(
     private fun freeRootPosition(metrics: RootGridMetrics, preferred: GridCell, excludeId: String? = null): Pair<Int, Int>? {
         val occupied = store.load().filter { it.parentFolderId == null && it.id != excludeId }
             .mapTo(mutableSetOf()) { metrics.cellAt(it.x.toFloat(), it.y.toFloat()) }
-        if (mobileDrag()) recycleBinView?.let { bin ->
-            occupied += metrics.cellAt(
-                bin.x + (bin.width - metrics.itemWidth) / 2f - layer.paddingLeft,
-                bin.y + (bin.height - metrics.itemHeight) / 2f - layer.paddingTop,
-            )
-        }
+        binCell(metrics)?.let { occupied += it }
         var closest: GridCell? = null
         var distance = Int.MAX_VALUE
         for (row in 0 until metrics.rows) for (col in 0 until metrics.columns) {

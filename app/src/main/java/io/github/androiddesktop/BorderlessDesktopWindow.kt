@@ -113,7 +113,7 @@ class BorderlessDesktopWindow(
             dp(titleBarHeightDp.coerceIn(32, 72))
         else -> 0
     }
-    fun contentTopInsetPx(): Int = if (mobileFullscreenActive || !dialogChromeVisible) 0 else chromeHeightPx
+    fun contentTopInsetPx(): Int = if (fullscreen || mobileFullscreenActive || !dialogChromeVisible) 0 else chromeHeightPx
     private var mobileFullscreenActive = false
     private var dialogChromeVisible = true
     private val handle = FrameLayout(context)
@@ -381,7 +381,7 @@ class BorderlessDesktopWindow(
         val effects = titleEffects ?: return
         effects.setEffects(blurEnabled, blurRadiusDp, reflectionEnabled)
         val enabled = effects.hasEffects()
-        effects.visibility = if (enabled && !mobileFullscreenActive) View.VISIBLE else View.GONE
+        effects.visibility = if (enabled && !mobileFullscreenActive && !fullscreen) View.VISIBLE else View.GONE
         titleBar?.background = Material3Tokens.surface(
             if (enabled) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh,
             dp(DesktopShape.RADIUS_DP), Material3Tokens.OutlineVariant, 1,
@@ -389,6 +389,7 @@ class BorderlessDesktopWindow(
     }
 
     internal fun visibleCornerRadius(): Float {
+        if (fullscreen || mobileFullscreenActive) return 0f
         val outline = background as? android.graphics.drawable.GradientDrawable
         val frame = outline?.cornerRadius ?: DesktopShape.px(context).toFloat()
         if (outline?.alpha != 0) return frame
@@ -514,10 +515,11 @@ class BorderlessDesktopWindow(
         return Rect(currentLeft, currentTop, currentLeft + currentWidth, currentTop + currentHeight)
     }
 
-        fun setFullscreenState(value: Boolean) {
+    fun setFullscreenState(value: Boolean) {
         if (fullscreen == value) return
         pendingResizeEdges = 0
         fullscreen = value
+        fitWindowContent()
         invalidate()
         fullscreenButton?.contentDescription = context.desktopText(if (value) "退出全屏" else "全屏")
         updateImmersiveControls()
@@ -533,14 +535,21 @@ class BorderlessDesktopWindow(
     fun setMobileFullscreenMode(value: Boolean) {
         mobileFullscreenActive = value
         invalidate()
-        titleBar?.visibility = if (value) View.GONE else View.VISIBLE
-        titleEffects?.let { it.visibility = if (!value && it.hasEffects()) View.VISIBLE else View.GONE }
-        val params = contentHost.layoutParams as LayoutParams
-        params.topMargin = if (value) 0 else chromeHeightPx
-        contentHost.layoutParams = params
-        (contentHost.getChildAt(0) as? ViewGroup)?.clipToOutline = !value
-        clipToOutline = !value
+        fitWindowContent()
         updateImmersiveControls()
+    }
+
+    private fun fitWindowContent() {
+        val edge = mobileFullscreenActive || fullscreen
+        val params = contentHost.layoutParams as LayoutParams
+        val inset = contentTopInsetPx()
+        if (params.topMargin != inset) {
+            params.topMargin = inset
+            contentHost.layoutParams = params
+        }
+        contentHost.getChildAt(0)?.clipToOutline = !edge
+        clipToOutline = !edge
+        titleEffects?.let { it.visibility = if (!edge && it.hasEffects()) View.VISIBLE else View.GONE }
     }
 
     fun setDialogChromeVisible(visible: Boolean) {
@@ -554,12 +563,17 @@ class BorderlessDesktopWindow(
     }
 
     private fun updateImmersiveControls(peek: Boolean = false) {
+        if (!dialogStyle) {
+            val titleVisible = !mobileFullscreenActive && (!fullscreen || peek)
+            titleBar?.visibility = if (titleVisible) View.VISIBLE else View.GONE
+            titleEffects?.let { it.visibility = if (titleVisible && it.hasEffects()) View.VISIBLE else View.GONE }
+        }
         if (mobileFullscreenActive || !dialogChromeVisible) {
             windowControls?.visibility = View.GONE
             handle.visibility = View.GONE
             return
         }
-        if (!immersiveControls) {
+        if (!immersiveControls && !fullscreen) {
             windowControls?.visibility = View.VISIBLE
             handle.visibility = View.VISIBLE
             return
@@ -620,9 +634,17 @@ class BorderlessDesktopWindow(
         if (isShown) onFocusRequested(windowId)
     }
 
+    // Do not intercept the first row of a fullscreen browser or file manager.
+    // Once opened from the very edge, keep the controls reachable across their full height.
+    private fun peekFromTop(y: Float): Boolean {
+        val visible = (titleBar ?: windowControls ?: handle).visibility == View.VISIBLE
+        val limit = if (visible) maxOf(chromeHeightPx, dp(44)) else dp(8)
+        return y >= 0f && y <= limit
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (immersiveControls && fullscreen && event.actionMasked == MotionEvent.ACTION_DOWN) {
-            updateImmersiveControls(peek = event.y <= dp(44))
+        if (fullscreen && !mobileFullscreenActive && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            updateImmersiveControls(peek = peekFromTop(event.y))
         }
         if (event.actionMasked == MotionEvent.ACTION_MOVE && pendingResizeEdges != 0 && resizeIntent(event)) {
             // A scrolling child can disallow interception; a deliberate edge drag takes priority.
@@ -651,8 +673,8 @@ class BorderlessDesktopWindow(
     }
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
-        if (immersiveControls && fullscreen) {
-            updateImmersiveControls(peek = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && event.y <= dp(44))
+        if (fullscreen && !mobileFullscreenActive) {
+            updateImmersiveControls(peek = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && peekFromTop(event.y))
         }
         // Android can send a final MOVE outside the old child's bounds before HOVER_EXIT.
         val target = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT &&

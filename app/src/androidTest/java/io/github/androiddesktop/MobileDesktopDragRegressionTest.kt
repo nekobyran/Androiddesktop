@@ -26,6 +26,74 @@ import java.util.UUID
 class MobileDesktopDragRegressionTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun labelsAndFixedBinShareGrid() {
+        check(instrumentation.targetContext.packageName.endsWith(".builtinui"))
+        withMigrationWindow { scenario ->
+            scenario.onActivity { activity ->
+                val prefs = mutableSetOf<String>()
+                val prefix = "grid-check-" + UUID.randomUUID()
+                val isolated = object : ContextWrapper(activity.applicationContext) {
+                    override fun getApplicationContext(): Context = this
+                    override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                        prefs.add(prefix + name)
+                        return super.getSharedPreferences(prefix + name, mode)
+                    }
+                }
+                val layer = FrameLayout(activity)
+                val store = DesktopItemStore(isolated)
+                val app = DesktopApp("文件管理器", "fixture.desktop.files", "File", "")
+                val id = store.addApp(app, null, 0, 0)
+                var mobile = true
+                val host = DesktopItemHost(
+                    activity, layer, layer, BlurTarget(activity), BlurTarget(activity), store,
+                    { listOf(app) }, { app }, { ColorDrawable(Color.BLUE) },
+                    { _, _ -> }, { _, _, _ -> }, activity,
+                    gridColumns = { 6 }, gridRows = { 6 }, mobileDrag = { mobile },
+                )
+                val density = activity.resources.displayMetrics.density
+                fun layout(w: Int, h: Int) {
+                    val width = (w * density).toInt()
+                    val height = (h * density).toInt()
+                    layer.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    layer.layout(0, 0, width, height)
+                }
+                try {
+                    for ((w, h) in listOf(390 to 468, 760 to 320, 800 to 500)) {
+                        mobile = w != 800
+                        layout(w, h)
+                        host.arrange()
+                        host.refresh(animate = false)
+                        layout(w, h)
+                        val bin = requireNotNull(host.recycleBinAnchor()) as ViewGroup
+                        val tile = requireNotNull(host.selectionViews()[id]) as ViewGroup
+                        assertEquals(tile.width, bin.width)
+                        assertEquals(tile.height, bin.height)
+                        assertEquals(tile.getChildAt(0).width, bin.getChildAt(0).width)
+                        for (item in listOf(bin, tile)) {
+                            val label = item.getChildAt(1) as android.widget.TextView
+                            assertTrue(label.bottom <= item.height)
+                            assertTrue(label.layout.getLineBottom(label.lineCount - 1) <= label.height)
+                            if (w == 390) assertEquals(0, label.layout.getEllipsisCount(label.lineCount - 1))
+                        }
+                        val down = SystemClock.uptimeMillis()
+                        val x = bin.x
+                        val y = bin.y
+                        send(bin, down, MotionEvent.ACTION_DOWN, 0f, 0f)
+                        send(bin, down, MotionEvent.ACTION_MOVE, -100f, -100f)
+                        send(bin, down, MotionEvent.ACTION_UP, -100f, -100f)
+                        layout(w, h)
+                        assertEquals(x, bin.x, 0f)
+                        assertEquals(y, bin.y, 0f)
+                        assertEquals(1, store.load().size)
+                    }
+                } finally {
+                    prefs.forEach { activity.deleteSharedPreferences(it) }
+                }
+            }
+        }
+    }
+
     @Test fun interruptedLandingCancelAndMergePreserveCommittedDesktopState() {
         assumeFalse("This case needs an in-flight landing animation", AppMotion.reducedMotion(instrumentation.targetContext))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

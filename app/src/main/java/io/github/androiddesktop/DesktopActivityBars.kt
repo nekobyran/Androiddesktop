@@ -370,7 +370,7 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
 internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
     with(barsState) {
         with(hostActivity) {
-            val suppressed = chromeSuppressedByShell || compactPickerExpanded
+            val suppressed = chromeSuppressedByShell || compactPickerExpanded || fullscreenFront
             chromeSuppressed = suppressed
             if (suppressed) {
                 bottomBarInfo?.dismiss()

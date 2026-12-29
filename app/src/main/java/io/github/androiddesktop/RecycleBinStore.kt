@@ -19,20 +19,6 @@ import java.io.File
 class RecycleBinStore(context: Context) {
     private val appContext = context.applicationContext
     private val file = AtomicFile(File(appContext.filesDir, "desktop/recycle-bin.json"))
-    /** 回收站图标位置与桌面条目分开存放，避免重写条目 JSON。 */
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-    /** 读取回收站图标位置（桌面层内的左上角坐标）；没有保存过时返回 null。 */
-    fun iconPosition(): Pair<Int, Int>? {
-        if (!prefs.contains(KEY_POS_X) || !prefs.contains(KEY_POS_Y)) return null
-        return prefs.getInt(KEY_POS_X, 0) to prefs.getInt(KEY_POS_Y, 0)
-    }
-
-    /** 保存回收站图标位置（桌面层内的左上角坐标）。 */
-    fun saveIconPosition(x: Int, y: Int) {
-        prefs.edit().putInt(KEY_POS_X, x).putInt(KEY_POS_Y, y).apply()
-    }
-
     data class Entry(
         val id: String,
         val title: String,
@@ -215,8 +201,6 @@ class RecycleBinStore(context: Context) {
         /** 回收站是独立桌面系统对象；只按稳定保留 id 识别，不匹配标题或包名。 */
         fun isSystemObjectId(id: String): Boolean = id == ICON_ID
 
-        private const val PREFS_NAME = "androiddesktop.recycle-bin.v1"
-        private const val KEY_POS_X = "recycle_bin_pos_x"
-        private const val KEY_POS_Y = "recycle_bin_pos_y"
+
     }
 }

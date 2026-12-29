@@ -1511,7 +1511,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             orientation = VERTICAL
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             setPadding(dp(4), dp(6), dp(4), dp(6))
-            val height = maxOf(dp(108), dp(72) + (32f * resources.displayMetrics.scaledDensity).roundToInt())
+            val height = maxOf(dp(108), dp(72) + 2 * label.lineHeight)
             layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
             addView(icon, LinearLayout.LayoutParams(dp(56), dp(56)))
             addView(label, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {

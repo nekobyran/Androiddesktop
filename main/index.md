@@ -5,7 +5,7 @@
 - [Hegimi 模型和工作区](requirements/hegimi-agent.md) 包括供应商插件、账号连接、模型选择器、文件预览、批注与会话计划。平台入口为 `NekoAgentPanel`，界面在 `app/src/main/assets/neko-agent`，共享模型路由见 [AinaVol 接入](../docs/AINAVOL-AGENT-SDK.md)。
 
 - 工程根目录：`D:\vibecoding\project\Androiddesktop`
-- 正式 APK 按处理器架构分包。0.8.9 的文件名为 `Androiddesktop-0.8.9-vc200-<ABI>.apk`，保存在受管构建指定的 `CODEXMAX_RELEASE_DIR`。
+- 正式 APK 按处理器架构分包。0.9.1 的文件名为 `Androiddesktop-0.9.1-vc202-<ABI>.apk`，保存在受管构建指定的 `CODEXMAX_RELEASE_DIR`。
 - 真机验收使用后缀为 `.builtinui` 的独立调试包。[双形态对照页](../test/longterm/Androiddesktop-ui.html)从同一目录读取原图。
 - APK 静态分析输出：`resource\analysis\`
 
@@ -17,6 +17,7 @@ Androiddesktop 是一个 clean-room Android 桌面容器原型。正常 2D 桌�
 
 - `app/src/main/java/io/github/androiddesktop/MainActivity.kt`：Material 3 风格正常 2D 桌面容器 UI、默认横屏、默认壁纸、Dock、启动台、无边框自由窗口层、无线导引、内建文件管理器/浏览器入口、session contract 和核心脚本入口。
 - `app/src/main/java/io/github/androiddesktop/browser/AndroidDesktopBrowserPanel.kt` 管理多标签 WebView、标签拆分和页面恢复。`app/src/main/assets/neko-web-app/browser-items.js` 负责收藏、历史和下载列表。
+- [浏览器与桌面](requirements/browser-and-desktop-091.md)记录标签搜索、全屏边界与桌面图标布局。
 - [Hegimi 双形态对话工作台](requirements/agent-layout.md)包括插件启停、快捷键和原始资源。
 - [内置应用双形态和上游资源](requirements/material-apps.md#桌面和手机如何切换)记录桌面和手机的差异、版本和核对范围。`BuiltinDisplayTarget.kt` 将显示模式传给已打开的面板。
 - `app/src/fileTabs/` 保存 Files 与 WinUI 的标签模板。`files/FileTabStrip.kt` 使用由模板生成的尺寸和轮廓，`files/TabbedFileManagerPanel.kt` 管理多目录与手机位置抽屉之间的切换。

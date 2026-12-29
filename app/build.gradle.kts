@@ -18,8 +18,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 201
-        versionName = "0.9.0"
+        versionCode = 202
+        versionName = "0.9.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -265,6 +265,10 @@ abstract class GenerateBrowserAssets : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val styles: DirectoryProperty
 
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val newTabLayout: DirectoryProperty
+
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val icons: ConfigurableFileCollection
@@ -276,6 +280,25 @@ abstract class GenerateBrowserAssets : DefaultTask() {
     fun generate() {
         val output = outputDirectory.dir("neko-web-app").get().asFile
         output.mkdirs()
+        // Only import the dimensions. The upstream CSS targets a Lit shadow root.
+        val layout = newTabLayout.get().asFile
+        val cssSource = layout.resolve("app.css").readLines().map(String::trim)
+        val widths = cssSource.filter { it.startsWith("--ntp-search-box-width:") }
+        val breakpoints = cssSource.filter { it.startsWith("@container rhsWrapper (min-width:") }
+        val height = cssSource.first { it.startsWith("--cr-searchbox-height:") }
+        val dimensions = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(layout.resolve("dimens.xml")).getElementsByTagName("dimen")
+        val phoneHeight = (0 until dimensions.length).map { dimensions.item(it) as Element }
+            .single { it.getAttribute("name") == "ntp_search_box_height" }.textContent.removeSuffix("dp").toInt()
+        val sheet = buildString {
+            appendLine(".browser { $height ${widths.first()} }")
+            widths.drop(1).forEachIndexed { i, rule ->
+                val query = breakpoints[i].substringAfter("rhsWrapper ").substringBefore(" {")
+                appendLine("@media $query { .browser { $rule } }")
+            }
+            appendLine(".browser.phone { --cr-searchbox-height: ${phoneHeight}px; }")
+        }
+        output.resolve("browser-metrics.css").writeText(sheet)
         val platform = Regex("""(?ms)^<if expr="([^"]+)">\n(.*?)^</if>\n?""")
         styles.get().asFile.listFiles { file -> file.extension == "css" }!!.forEach { file ->
             val css = platform.replace(file.readText()) { match ->
@@ -327,8 +350,10 @@ androidComponents {
         variant.sources.res?.addGeneratedSourceDirectory(tabResources, GenerateFileTabResources::outputDirectory)
         val browserAssets = tasks.register<GenerateBrowserAssets>("generate${variantName}BrowserAssets") {
             styles.set(layout.projectDirectory.dir("src/chromium"))
+            newTabLayout.set(layout.projectDirectory.dir("src/chromiumLayout"))
             icons.from(fileTree("src/main/res/drawable") {
-                include("ic_browser_*_24.xml", "ic_public_24.xml", "ic_download_24.xml")
+                include("ic_browser_*_24.xml", "ic_public_24.xml", "ic_download_24.xml",
+                    "ic_search_24.xml", "ic_expand_more_24.xml", "ic_schedule_24.xml", "ic_book_24.xml")
             })
         }
         variant.sources.assets?.addGeneratedSourceDirectory(browserAssets, GenerateBrowserAssets::outputDirectory)
