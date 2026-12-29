@@ -47,8 +47,10 @@ import { installWorkbench } from "./official-workbench.js";
       choose, fill, open, notice, context });
 
     function open(key = "objects") {
+      if (key === "access") return plugins.actions.access();
       if (!plugins.enabled(key)) return;
       section = key;
+      plugins.actions.opened(key);
       selected = "";
       editing = null;
       adding = false;
@@ -359,7 +361,7 @@ import { installWorkbench } from "./official-workbench.js";
           button("删除", () => send("workspace-note-delete", { sessionId: state.sessionId, id: note.id })),
           button("放入输入框", () => fill(context(item, note))),
           button("发送给 Agent", () => send("workspace-note-send", {
-            sessionId: state.sessionId, id: note.id, provider: state.config.providerId, model: state.config.model,
+            sessionId: state.sessionId, id: note.id, mode: state.actions?.mode, provider: state.config.providerId, model: state.config.model,
           }), "aw-button aw-accent"),
         );
         card.append(body, actions); area.append(card);
@@ -367,7 +369,8 @@ import { installWorkbench } from "./official-workbench.js";
       container.append(area);
     }
     return {
-      moduleFor: id => plugins.modules.find(entry => entry.id === id),
+      receipt: (item, busy) => plugins.enabled("journal") ? plugins.actions.toolReceipt(item, busy) : null,
+      moduleFor: id => plugins.actions.destination(id) || plugins.modules.find(entry => entry.id === id),
       enabled: plugins.enabled, visit: plugins.visit, plan: plugins.plan, goal: plugins.goal,
       event(event) {
         if (String(event.sessionId) !== String(state?.sessionId)) return;
@@ -415,7 +418,8 @@ import { installWorkbench } from "./official-workbench.js";
         }
         plugins.update(opened ? (selected ? origin : section) : "");
         const enabled = plugins.modules.map(m => plugins.enabled(m.key));
-        const key = JSON.stringify([next.sessionId, next.workspace, sessionPreviews, next.goals, enabled]);
+        const key = JSON.stringify([next.sessionId, next.workspace, sessionPreviews, next.goals, enabled,
+          plugins.actions.key(section, next)]);
         if (key !== renderKey) { renderKey = key; render(); }
       },
       preview(event) {

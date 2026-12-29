@@ -804,10 +804,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     val app = windowApps[state.windowId]
                     val browser = browserPanels[state.windowId]
                     val page = browser?.agentWorkspacePage()
+                    val frame = columnViews[state.windowId] as? BorderlessDesktopWindow
+                    val minimized = state.windowId in minimizedWindowIds
                     NekoAgentWorkspace.Window(
                         state.windowId, page?.first?.ifBlank { app?.label.orEmpty() } ?: app?.label.orEmpty(),
                         page?.second?.ifBlank { app?.packageName.orEmpty() } ?: app?.packageName.orEmpty(),
                         browser != null, app?.packageName.orEmpty(), state.focused,
+                        minimized = minimized, maximized = frame?.fullscreen == true,
+                        visible = !minimized && frame?.isShown == true && state.windowId !in closingWindowIds,
+                        bounds = frame?.currentBounds(), label = app?.label.orEmpty(),
                     )
                 }
             },

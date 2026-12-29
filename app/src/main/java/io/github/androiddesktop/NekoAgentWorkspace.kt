@@ -19,7 +19,13 @@ class NekoAgentWorkspace(
     private val capture: (Int, (Bitmap?) -> Unit) -> Unit,
     private val focus: (Int) -> Boolean,
 ) {
-    data class Window(val id: Int, val title: String, val subtitle: String, val browser: Boolean, val packageName: String, val focused: Boolean)
+    data class Window(val id: Int, val title: String, val subtitle: String, val browser: Boolean, val packageName: String, val focused: Boolean,
+        val minimized: Boolean = false, val maximized: Boolean = false, val visible: Boolean = false,
+        val bounds: android.graphics.Rect? = null, val label: String = title,
+    )
+
+    internal fun windowSnapshot(): List<Window> = windows()
+
     private data class Pending(val name: String, val artifactId: String?, val packageName: String, val priorWindows: Set<Int>)
     private val prefs = context.applicationContext.getSharedPreferences("neko_agent_workspace", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())

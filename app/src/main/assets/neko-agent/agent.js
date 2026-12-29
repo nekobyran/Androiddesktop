@@ -316,13 +316,15 @@ function messageNode(message) {
 
 function toolActivityNode(item, sessionId) {
   const hasResult = item.messages.some((message) => message.role === "tool_result");
-  const label = `${hasResult ? "工具结果" : "运行工具"} · ${item.toolName || "命令"}`;
+  const receipt = agentWorkspace.receipt(item, state.busy);
+  const label = receipt?.label || `${hasResult ? "工具结果" : "运行工具"} · ${item.toolName || "命令"}`;
   const detail = make("details", "message message-tool");
   detail.dataset.activityId = `${sessionId}:${item.start}`;
   const summary = make("summary");
   const expand = icon("chevron");
   expand.classList.add("expand");
-  summary.append(icon(hasResult ? "check" : "term"), make("span", "", label), expand);
+  if (receipt?.issue) detail.classList.add("act-warning");
+  summary.append(icon(receipt?.issue ? "detail" : hasResult ? "check" : "term"), make("span", "", label), expand);
   const body = make("div", "tool-activity");
   for (const message of item.messages) {
     const result = message.role === "tool_result";
@@ -467,8 +469,8 @@ function renderMessages(session) {
     container.replaceChildren();
   }
   const items = toolActivityItems(messages);
-  const flags = [agentWorkspace.enabled("goals"), agentWorkspace.enabled("browser")].join();
-  const keys = items.map((item) => `${flags}:${item.kind}:${JSON.stringify(item.messages)}`);
+  const flags = [agentWorkspace.enabled("goals"), agentWorkspace.enabled("browser"), agentWorkspace.enabled("journal")].join();
+  const keys = items.map((item) => `${flags}:${item.kind}:${item.kind === "tool" && !item.messages.some(m => m.role === "tool_result") && state.busy}:${JSON.stringify(item.messages)}`);
   const openActivities = new Set(
     [...container.querySelectorAll("details.message-tool[open][data-activity-id]")]
       .map((detail) => detail.dataset.activityId),
@@ -1338,6 +1340,8 @@ document.addEventListener("keydown", event => {
 $("image-attach").addEventListener("click", () => send("pick-user-image", { sessionId: String(state.sessionId) }));
 $("dialog-close").addEventListener("click", () => $("dialog").close());
 $("dialog").addEventListener("close", () => {
+  // A close event is queued and can arrive after another plugin has opened this dialog.
+  if ($("dialog").open) return;
   dialogKind = "";
   if ($("notice").parentNode === $("dialog")) document.body.append($("notice"));
   pageUpdate = null;
@@ -1370,7 +1374,7 @@ $("composer").addEventListener("submit", (event) => {
   }
   const requestId = String(++sendSequence);
   pendingSends.set(sessionId, { requestId, text });
-  send("send", { text: prompt, sessionId, requestId, provider: state.config.providerId, model: state.config.model });
+  send("send", { text: prompt, sessionId, requestId, mode: state.actions?.mode, provider: state.config.providerId, model: state.config.model });
   updateComposer();
 });
 const agentProfiles = installAgentProfiles({ $, make, button, controls, send, showDialog, getState: () => state, activeSession });

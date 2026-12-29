@@ -20,6 +20,7 @@ mod desktop_identity_migration;
 mod dock_windows;
 mod editor_search;
 mod file_signature;
+mod hegimi_actions;
 mod hegimi_goals;
 mod hegimi_markdown;
 mod niri;

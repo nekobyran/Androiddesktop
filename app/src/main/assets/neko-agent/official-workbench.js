@@ -1,3 +1,4 @@
+import { createActions, actionModules } from "./official-actions.js";
 import { createGoals, goalPlugin } from "./official-goals.js";
 
 const browser = { id: "official-browser", key: "browser", short: "网页", title: "浏览器", icon: "browser" };
@@ -5,11 +6,12 @@ const files = { id: "official-files", key: "files", short: "文件", title: "文
   count: state => state.workspace.artifacts.filter(x => x.kind === "file").length };
 const notes = { id: "official-annotations", key: "notes", short: "批注", title: "批注", icon: "notes",
   count: state => state.workspace.notes.length };
-const modules = [browser, files, notes, goalPlugin];
+const modules = [browser, files, notes, goalPlugin, ...actionModules];
 
 export function installWorkbench(ui) {
   const { el, button, icon, send, getState, choose, fill, open, notice, context } = ui;
   const goals = createGoals(ui);
+  const actions = createActions(ui);
   const nav = document.getElementById("workspace-tools");
   const enabled = key => {
     const mod = modules.find(x => x.key === key);
@@ -25,6 +27,7 @@ export function installWorkbench(ui) {
     const state = getState();
     if (!state) return;
     goals.update(state, enabled("goals"));
+    actions.update(state);
     const shown = modules.filter(x => enabled(x.key));
     const connect = !state.config.connected;
     const connected = state.models.providers.some(p => p.enabled && p.connected);
@@ -204,6 +207,11 @@ export function installWorkbench(ui) {
       if (!selected) return notice("请先选中要引用的文字。", true);
       fill(item.title + " · 第 " + selected.line + " 行\n" + selected.text.slice(0, 12000));
     });
+    if (enabled("references")) add("加入资料", () => {
+      const selected = quote();
+      if (!selected) return notice("请先选中要加入资料的文字。", true);
+      actions.stage(item.title + " · 第 " + selected.line + " 行", selected.text);
+    });
     if (enabled("notes")) add("添加批注", () => {
       const selection = quote();
       annotate({ line: selection?.line || 1, quote: selection?.text.slice(0, 4000) || "", x: 0, y: 0 });
@@ -221,12 +229,13 @@ export function installWorkbench(ui) {
   }
 
   return {
-    enabled, update, mounted, renderText, modules, saved: goals.saved,
+    enabled, update, mounted, renderText, modules, saved: goals.saved, actions,
     plan(steps) { goals.importSteps(getState(), steps); },
     goal(text) { goals.goal(getState(), text); },
     read(item, page) { invoke(item.snapshot ? browser : files, item.snapshot ? "snapshot" : "read", { artifactId: item.id, page }); },
     visit(url) { open("browser"); invoke(browser, "navigate", { url }); },
     render(key, container, state) {
+      actions.render(key, container, state);
       if (key === "goals") goals.render(container, state);
       if (key === "browser") renderBrowser(container);
       if (key === "files") renderFiles(container, state);
