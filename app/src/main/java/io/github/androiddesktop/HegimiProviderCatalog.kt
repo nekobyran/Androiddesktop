@@ -153,6 +153,12 @@ internal class HegimiProviderCatalog(
         .put("providerName", sources.firstOrNull { it.id == active.providerId }?.name.orEmpty())
         .put("connected", active.providerEnabled).put("model", active.model)
         .put("chatgpt", active.chatgpt).put("contextTokens", active.contextTokens)
+        .put("reasoningEffort", active.reasoningEffort)
+        .put("reasoningEfforts", JSONArray(active.reasoningEfforts))
+        .put("defaultReasoningEffort", active.defaultReasoningEffort)
+        .put("contextOverride", active.contextOverride).put("contextLimit", active.contextLimit)
+        .put("reserveTokens", active.reserveTokens).put("maxRounds", active.maxRounds)
+        .put("historyTurns", active.historyTurns)
         .put("imageInput", active.imageInput).put("streamReplies", active.streamReplies)
 
     fun accountState(state: JSONObject): JSONObject {
@@ -201,15 +207,20 @@ internal class HegimiProviderCatalog(
                     store.forget(id, next.getJSONObject("preferences"))
                     sync()
                 }
-                "options" -> {
-                    require(active.providerEnabled && active.providerId == id && active.model == message.getString("model")) {
+                "options", "effort" -> {
+                    require(active.providerEnabled && active.providerId == id && active.model == message.optString("model")) {
                         "模型已切换，请重新确认设置。"
                     }
-                    val limit = message.getInt("contextTokens")
-                    require(limit == 0 || limit >= 1024) { "上下文上限至少为 1,024，填 0 使用自动设置。" }
-                    store.saveOptions(active.copy(contextTokens = limit,
-                        imageInput = message.getBoolean("imageInput"),
-                        streamReplies = active.chatgpt || message.optBoolean("streamReplies", active.streamReplies)))
+                    val changes = JSONObject()
+                    if (kind == "effort" || message.has("reasoningEffort")) {
+                        val effort = message.opt("reasoningEffort") as? String
+                        require(effort != null && (effort.isEmpty() || effort in active.reasoningEfforts)) {
+                            "当前模型不支持此思考档位。"
+                        }
+                        changes.put("reasoningEffort", effort)
+                    }
+                    if (kind == "options") collectOptions(message, changes)
+                    store.saveOptions(active, changes)
                     report("模型偏好已保存", false)
                     sync()
                 }
@@ -222,6 +233,31 @@ internal class HegimiProviderCatalog(
             report("当前模型不可用，请检查连接和启用状态。", true)
         } catch (e: java.security.GeneralSecurityException) {
             report("Android 无法访问凭据，请重新连接。", true)
+        }
+    }
+
+    private fun collectOptions(message: JSONObject, changes: JSONObject) {
+        fun number(key: String, current: Int, range: IntRange, error: String): Int {
+            if (!message.has(key)) return current
+            val value = message.optString(key).toIntOrNull()
+            require(value != null && value in range) { error }
+            changes.put(key, value)
+            return value
+        }
+        val limit = number("contextTokens", active.contextOverride, 0..Int.MAX_VALUE, "上下文上限必须为非负整数。")
+        require(limit == 0 || limit >= 1024) { "上下文上限至少为 1,024，填 0 使用自动设置。" }
+        require(active.contextLimit <= 0 || limit <= active.contextLimit) { "上下文长度不能超过模型标称上限。" }
+        val effective = if (limit == 0) active.contextLimit else limit
+        val reserve = number("reserveTokens", active.reserveTokens, 0..Int.MAX_VALUE, "预留量必须为非负整数。")
+        require(effective == 0 || reserve < effective) { "预留量必须小于上下文上限。" }
+        number("maxRounds", active.maxRounds, 1..32, "工具轮数须为 1 到 32。")
+        number("historyTurns", active.historyTurns, 0..100, "历史轮数须为 0 到 100。")
+        for (key in listOf("imageInput", "streamReplies")) {
+            if (message.has(key)) {
+                val value = message.opt(key)
+                require(value is Boolean) { "开关值无效。" }
+                changes.put(key, value)
+            }
         }
     }
 
@@ -250,7 +286,7 @@ internal class HegimiProviderCatalog(
             store.setPreferences(cleared.getJSONObject("preferences"))
         }
         cancel(id)
-        store.put(id, record, secret)
+        store.put(id, record, secret, resetOptions = !fresh && !keep)
         sync()
         report("已保存 $name", false)
         refresh(id)

@@ -1,5 +1,6 @@
 // Provider rows and the composer use the same scoped identities as Ainavol.
 // Interaction reference: anomalyco/opencode v1.4.0, packages/app/src/components.
+import { optionsPage } from "./official-model-controls.js";
 const formatTokens = new Intl.NumberFormat("zh-CN");
 const providers = state => state?.models?.providers || [];
 const ready = p => p.enabled && p.connected;
@@ -20,14 +21,14 @@ export const officialModelProvider = {
   pages: [
     { id: "providers", title: "供应商", icon: "plugin", terms: "服务商 登录 连接 密钥 provider connect OpenAI ChatGPT Codex auth.json Anthropic Claude OpenCode DeepSeek Kimi Moonshot 智谱 GLM Mistral 硅基流动 SiliconFlow Gemini OpenRouter Groq Ollama 本机 自定义 API 地址" },
     { id: "models", title: "模型管理", icon: "detail", terms: "模型列表 启用 停用 搜索 管理 models 上游" },
-    { id: "context", title: "模型偏好", icon: "settings", terms: "Token 图片 输入 视觉 上下文 context" },
+    { id: "context", title: "模型偏好", icon: "settings", terms: "Token 图片 输入 视觉 上下文 长度 预留 思考 档位 推理 轮数 历史 context reasoning effort" },
   ],
   createPage(host, id, body) {
     const send = (operation, params) => host.send("model-provider", { operation, ...params });
     const ui = { ...host, dispatch: send, body };
     if (id === "providers") return connectionPage(ui);
     if (id === "models") return modelsPage(ui);
-    return optionsPage(ui);
+    return optionsPage(ui, switchFor, contextUsageText);
   },
 };
 
@@ -299,50 +300,6 @@ function modelsPage(ui) {
     const key = JSON.stringify([state.models, state.config.providerId, state.config.model]);
     if (key !== previous) render(state);
     previous = key;
-  };
-}
-
-function optionsPage(ui) {
-  const { make, button, inputField, group, row, body, dispatch, getState, selectPage } = ui;
-  const context = inputField("", "number");
-  context.min = "0";
-  context.placeholder = "自动";
-  context.setAttribute("aria-label", "上下文上限");
-  const image = switchFor(ui, "允许图片输入", false, () => {});
-  const stream = switchFor(ui, "流式回复", true, () => {});
-  const streaming = row("流式回复", "边生成边显示。服务不支持时可以关闭。", stream);
-  const title = make("p", "settings-usage");
-  const usage = make("p", "settings-usage");
-  const save = button("保存偏好", () => {
-    const limit = Number(context.value);
-    if (!context.validity.valid || !Number.isSafeInteger(limit) || (limit && limit < 1024) || limit > 2147483647) {
-      ui.notice("请填 0 使用自动上限，或填入至少 1,024 的整数。", true);
-      return;
-    }
-    const config = getState().config;
-    dispatch("options", { provider: config.providerId, model: config.model, contextTokens: limit,
-      imageInput: image.querySelector("input").checked, streamReplies: stream.querySelector("input").checked });
-  }, "small primary");
-  const settings = group("按供应商和模型保存", title, row("本次对话用量", "", usage),
-    row("上下文上限", "按 token 计算，留空使用服务提供的上限。", context),
-    row("允许图片输入", "每轮最多 4 张，模型也需支持图片。", image), streaming, row("应用设置", "", save));
-  const empty = row("还没有选择模型", "", button("管理模型", () => selectPage("models")));
-  body.append(empty, settings);
-  let key;
-  return state => {
-    const c = state.config;
-    empty.hidden = c.connected;
-    settings.hidden = !c.connected;
-    usage.textContent = contextUsageText(state.contextUsage);
-    if (key === JSON.stringify(c)) return;
-    key = JSON.stringify(c);
-    title.textContent = c.providerName + " · " + c.model;
-    context.value = c.contextTokens || "";
-    const item = providers(state).find(p => p.id === c.providerId)?.items.find(m => m.id === c.model);
-    streaming.hidden = c.chatgpt;
-    stream.querySelector("input").checked = c.streamReplies !== false;
-    image.querySelector("input").checked = !!c.imageInput;
-    image.querySelector("input").disabled = item?.imageInput === false;
   };
 }
 

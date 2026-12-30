@@ -6,7 +6,7 @@
 
 - [0.9.4 桌面和文件管理器](requirements/desktop-and-files-094.md)说明回收站网格、文件标签、右键新建与 ZIP 操作。
 
-- [Hegimi 模型和工作区](requirements/hegimi-agent.md) 包括供应商插件、账号连接、模型选择器、文件预览、批注与会话计划。平台入口为 `NekoAgentPanel`，界面在 `app/src/main/assets/neko-agent`，共享模型路由见 [AinaVol 接入](../docs/AINAVOL-AGENT-SDK.md)。
+- [Hegimi 模型和工作区](requirements/hegimi-agent.md) 包括模型连接、思考档位、上下文预算、会话目标与计划、逐次工具审批、默认技能和窗口授权。平台入口为 `NekoAgentPanel`，界面在 `app/src/main/assets/neko-agent`，共享模型路由见 [AinaVol 接入](../docs/AINAVOL-AGENT-SDK.md)。
 
 - 工程根目录：`D:\vibecoding\project\Androiddesktop`
 - 正式 APK 按处理器架构分包。0.9.5 的文件名为 `Androiddesktop-0.9.5-vc206-<ABI>.apk`，保存在受管构建指定的 `CODEXMAX_RELEASE_DIR`。

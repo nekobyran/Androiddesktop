@@ -101,6 +101,6 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
             config = request.config,
             onUsage = request.onUsage,
             emit = request.emit,
-        ).run(request.history, request.userMessage, instructions(request), request.images, request.imageInspection)
+        ).run(request.history, request.userMessage, instructions(request), request.images, request.imageInspection, request.maxRounds)
     }
 }

@@ -8,7 +8,14 @@ import java.security.SecureRandom
 class CoreAuthTokenStore(context: Context) {
     private val appContext = context.applicationContext
 
-        fun ensureToken(): String = synchronized(PROCESS_LOCK) {
+    // Do not create or mirror credentials while probing. Propagate read and validation failures.
+    internal fun existingToken(): String? = synchronized(PROCESS_LOCK) {
+        val file = tokenFile()
+        if (!file.exists()) return@synchronized null
+        readToken(file).also { check(DesktopCoreNative.adbValidToken(it)) }
+    }
+
+    fun ensureToken(): String = synchronized(PROCESS_LOCK) {
         val token = readValid(tokenFile())
             ?: readValid(shellTokenFile())?.also { writeAtomically(tokenFile(), it) }
             ?: run {
@@ -29,9 +36,11 @@ class CoreAuthTokenStore(context: Context) {
     fun shellTokenFile(): File? =
         appContext.getExternalFilesDir(null)?.let { File(it, TOKEN_FILE_NAME) }
 
+    private fun readToken(file: File) = file.readText(Charsets.UTF_8).trim()
+
     private fun readValid(file: File?): String? {
         if (file?.isFile != true) return null
-        return runCatching { file.readText(Charsets.UTF_8).trim() }
+        return runCatching { readToken(file) }
             .getOrNull()
                         ?.takeIf(DesktopCoreNative::adbValidToken)
     }

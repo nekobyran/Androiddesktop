@@ -18,6 +18,7 @@ class NekoAgentWorkspace(
     private val windows: () -> List<Window>,
     private val capture: (Int, (Bitmap?) -> Unit) -> Unit,
     private val focus: (Int) -> Boolean,
+    internal val desktopStarted: () -> Boolean = { false },
 ) {
     data class Window(val id: Int, val title: String, val subtitle: String, val browser: Boolean, val packageName: String, val focused: Boolean,
         val minimized: Boolean = false, val maximized: Boolean = false, val visible: Boolean = false,

@@ -800,6 +800,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val agentWorkspace by lazy {
         NekoAgentWorkspace(
             context = this,
+            desktopStarted = { workspaceStarted },
             windows = {
                 niriManager.snapshot().windows.map { state ->
                     val app = windowApps[state.windowId]

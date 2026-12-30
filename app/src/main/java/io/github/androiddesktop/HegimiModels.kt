@@ -22,6 +22,25 @@ internal object HegimiModels {
             .put("defaultReasoningEffort", defaultReasoningEffort ?: JSONObject.NULL)
     }
 
+    val standardEfforts = listOf("none", "minimal", "low", "medium", "high", "xhigh")
+
+    private fun levels(model: JSONObject): JSONArray {
+        val values = model.optJSONArray("supported_reasoning_levels")
+            ?: model.optJSONArray("supported_reasoning_efforts")
+            ?: model.optJSONArray("reasoning_efforts")
+            ?: return JSONArray()
+        return JSONArray((0 until values.length()).mapNotNull { index ->
+            when (val value = values.opt(index)) {
+                is String -> value
+                is JSONObject -> value.opt("effort") as? String ?: value.opt("level") as? String
+                else -> null
+            }?.trim()?.takeIf { it.isNotEmpty() }
+        }.distinct())
+    }
+
+    private fun defaultLevel(model: JSONObject): String? =
+        model.opt("default_reasoning_level") as? String ?: model.opt("default_reasoning_effort") as? String
+
     internal fun chatGpt(account: HegimiSiwcAccount, accountId: String?): List<Item> = siwc(account, accountId)
 
     fun chatEndpoint(value: String): String {
@@ -54,9 +73,11 @@ internal object HegimiModels {
             if (output != null && (0 until output.length()).none { output.optString(it) == "text" })
                 return@mapNotNull null
             val context = item.optInt("context_length").takeIf { it > 0 }
+                ?: item.optInt("context_window").takeIf { it > 0 }
                 ?: item.optInt("max_input_tokens").takeIf { it > 0 }
                 ?: item.optJSONObject("limit")?.optInt("context")?.takeIf { it > 0 }
             Item(id, item.optString("name").ifBlank { item.optString("display_name").ifBlank { id } }, contextTokens = context,
+                reasoningEfforts = levels(item), defaultReasoningEffort = defaultLevel(item),
                 imageInput = inputs?.let { modes -> (0 until modes.length()).any { modes.optString(it) == "image" } })
         }
     }
@@ -78,6 +99,7 @@ internal object HegimiModels {
                 imageInput = model.optJSONArray("input_modalities")?.let { modes ->
                     (0 until modes.length()).any { modes.optString(it) == "image" }
                 },
+                reasoningEfforts = levels(model), defaultReasoningEffort = defaultLevel(model),
                 isDefault = models.isEmpty()))
         }
         return models

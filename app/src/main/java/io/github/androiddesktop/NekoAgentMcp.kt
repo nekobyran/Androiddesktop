@@ -19,12 +19,20 @@ internal class NekoAgentMcp(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("neko_agent_mcp", Context.MODE_PRIVATE)
     private val ids = AtomicInteger()
     private val endpoints = LinkedHashMap<String, Endpoint>()
-    private data class Endpoint(val id: String, val url: String, var session: String = "", var version: String = "", @Volatile var tools: JSONArray = JSONArray(), @Volatile var status: String = "未连接")
+    private data class Endpoint(
+        val id: String,
+        val url: String,
+        var toolNames: JSONArray = JSONArray(),
+        var session: String = "",
+        var version: String = "",
+        @Volatile var tools: JSONArray = JSONArray(),
+        @Volatile var status: String = "未连接"
+    )
     init {
         val saved = JSONArray(prefs.getString("servers", "[]"))
         for (i in 0 until saved.length()) {
             val item = saved.getJSONObject(i)
-            val endpoint = Endpoint(item.getString("id"), item.getString("url"))
+            val endpoint = Endpoint(item.getString("id"), item.getString("url"), item.optJSONArray("toolNames") ?: JSONArray())
             endpoints[endpoint.id] = endpoint
         }
     }
@@ -38,7 +46,8 @@ internal class NekoAgentMcp(context: Context) {
             require(parsed.protocol == "https") { "Bearer 令牌仅可用于 HTTPS" }
             saveToken(id, token)
         } else if (parsed.protocol != "https") require(!prefs.contains("token_$id")) { "已有令牌的服务器须使用 HTTPS" }
-        endpoints[id] = Endpoint(id, url)
+        val previous = endpoints[id]?.takeIf { it.url == url }
+        endpoints[id] = Endpoint(id, url, previous?.toolNames ?: JSONArray())
         persist()
     }
     @Synchronized fun remove(id: String) { endpoints.remove(id); prefs.edit().remove("token_$id").apply(); persist() }
@@ -46,7 +55,10 @@ internal class NekoAgentMcp(context: Context) {
         out.put(JSONObject().put("id", it.id).put("url", it.url).put("status", it.status).put("toolCount", it.tools.length()).put("hasToken", prefs.contains("token_${it.id}")))
     } }
     @Synchronized private fun persist() {
-        val data = JSONArray(); endpoints.values.forEach { data.put(JSONObject().put("id", it.id).put("url", it.url)) }
+        val data = JSONArray()
+        endpoints.values.forEach {
+            data.put(JSONObject().put("id", it.id).put("url", it.url).put("toolNames", it.toolNames))
+        }
         prefs.edit().putString("servers", data.toString()).apply()
     }
     private fun key(): javax.crypto.SecretKey {
@@ -83,11 +95,22 @@ internal class NekoAgentMcp(context: Context) {
             do {
                 val params = JSONObject(); if (cursor.isNotEmpty()) params.put("cursor", cursor)
                 val result = request(e, "tools/list", params)
-                val page = result.optJSONArray("tools") ?: JSONArray()
+                val page = result.getJSONArray("tools")
                 for (i in 0 until page.length()) found.put(page.getJSONObject(i))
                 cursor = result.optString("nextCursor", "")
             } while (cursor.isNotEmpty())
-            e.tools = found
+            val names = JSONArray()
+            for (i in 0 until found.length()) {
+                val name = found.getJSONObject(i).opt("name")
+                require(name is String && name.isNotBlank()) { "MCP 工具名称无效" }
+                names.put(name)
+            }
+            synchronized(this) {
+                check(endpoints[id] === e) { "MCP 服务器配置已更改" }
+                e.toolNames = names
+                persist()
+                e.tools = found
+            }
             e.status = "已连接 · ${e.tools.length()} 个工具"
             e.status
         } catch (error: Exception) {
@@ -104,6 +127,17 @@ internal class NekoAgentMcp(context: Context) {
                 .put("parameters", tool.optJSONObject("inputSchema") ?: JSONObject().put("type", "object"))))
         }
     } }
+    @Synchronized fun disconnectedTools(): JSONArray = JSONArray().also { out ->
+        for (e in endpoints.values) {
+            if (e.tools.length() != 0) continue
+            for (i in 0 until e.toolNames.length()) {
+                val function = JSONObject()
+                    .put("name", exposed(e.id, e.toolNames.getString(i), i))
+                    .put("description", "MCP 服务器 ${e.id} 未连接，需重新检查后才能使用")
+                out.put(JSONObject().put("type", "function").put("function", function))
+            }
+        }
+    }
     fun invoke(name: String, args: JSONObject): String? {
         val snapshot = synchronized(this) { endpoints.values.toList() }
         snapshot.forEach { e ->
@@ -111,6 +145,7 @@ internal class NekoAgentMcp(context: Context) {
             for (i in 0 until current.length()) {
                 val local = current.getJSONObject(i).getString("name")
                 if (exposed(e.id, local, i) == name) return synchronized(e) { try {
+                    if (e.tools !== current) return null
                     request(e, "tools/call", JSONObject().put("name", local).put("arguments", args)).toString()
                 } catch (error: Exception) { "MCP 调用失败：${error.message}" } }
             }

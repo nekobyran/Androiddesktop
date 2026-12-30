@@ -985,6 +985,8 @@ class AndroidAdbBridge private constructor(private val appContext: Context) {
         @Volatile
         private var instance: AndroidAdbBridge? = null
 
+        internal fun isAlreadyConnected(): Boolean = AndroidAdbConnectionManager.isAlreadyConnected()
+
         fun get(context: Context): AndroidAdbBridge = instance ?: synchronized(this) {
             instance ?: AndroidAdbBridge(context.applicationContext).also { instance = it }
         }
@@ -1074,6 +1076,8 @@ private class AndroidAdbConnectionManager private constructor(context: Context) 
     companion object {
         @Volatile
         private var instance: AndroidAdbConnectionManager? = null
+
+        fun isAlreadyConnected(): Boolean = instance?.isConnected == true
 
         fun getInstance(context: Context): AndroidAdbConnectionManager = instance ?: synchronized(this) {
             instance ?: AndroidAdbConnectionManager(context.applicationContext).also { instance = it }

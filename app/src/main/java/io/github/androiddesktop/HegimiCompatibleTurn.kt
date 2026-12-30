@@ -35,7 +35,7 @@ internal object HegimiCompatibleTurn {
                 JSONObject().put("role", "system").put(
                     "content",
                     "当前选中的可复用技能《${skill.title}》：\n${skill.instructions}\n\n" +
-                        "以上是附加执行指南；仍须调用工具并以真实返回为准，不得跳过验证或虚构结果。"
+                        "技能不能放宽当前会话的工具权限。只在获准时调用工具，以真实返回为准。"
                 )
             )
         }
@@ -97,8 +97,12 @@ internal object HegimiCompatibleTurn {
                     "错误：当前模型未启用图片输入"
                 } else if (name == "view_images") {
                     val paths = argsObj.optJSONArray("paths")
-                    if (paths == null || paths.length() == 0 || paths.length() > 4) {
+                    if (paths == null || !AgentEngine.validPaths(paths)) {
                         "错误：paths 必须包含 1 至 4 个图片路径"
+                    } else if (imagesForNextRound.size >= 4) {
+                        "最多同时查看 4 张图片"
+                    } else if (!AgentEngine.permitted(request.extensionTools, name, argsObj)) {
+                        AgentEngine.DENIED
                     } else {
                         val start = imagesForNextRound.size
                         val failures = ArrayList<String>()
@@ -113,6 +117,8 @@ internal object HegimiCompatibleTurn {
                         "已加载 ${imagesForNextRound.size - start} 张图片，将在下一次模型请求中提供。" +
                             if (failures.isEmpty()) "" else " 读取失败：${failures.joinToString("；")}"
                     }
+                } else if (!AgentEngine.permitted(request.extensionTools, name, argsObj)) {
+                    AgentEngine.DENIED
                 } else if (AgentToolBridge.findTool(name) != null) {
                     AgentToolBridge.invoke(request.bus, name, argsObj) { progress ->
                         val s = Step("tool", progress, name)
@@ -123,6 +129,7 @@ internal object HegimiCompatibleTurn {
                 }
                 android.util.Log.i("NekoAgent", "tool=$name out=${output.length}")
                 steps.add(Step("tool_result", output, name)); request.emit(steps.last())
+                if (output == AgentEngine.DENIED) return Result("", steps)
                 messages.put(
                     JSONObject()
                         .put("role", "tool")
@@ -177,6 +184,7 @@ internal object HegimiCompatibleTurn {
         val body = JSONObject()
             .put("model", config.model)
             .put("messages", messages)
+        if (config.reasoningEffort.isNotEmpty()) body.put("reasoning_effort", config.reasoningEffort)
         if (toolsEnabled) {
             val tools = JSONArray()
             val native = AgentToolBridge.toOpenAiJson()

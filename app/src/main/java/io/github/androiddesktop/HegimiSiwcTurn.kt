@@ -26,7 +26,7 @@ internal class HegimiSiwcTurn(
     private fun result(reply: String = "", error: String? = null) = AgentEngine.Result(reply, steps.toList(), error)
 
     fun run(history: List<AgentEngine.Step>, userMessage: String, instructions: String,
-        images: List<AgentEngine.ImageView>, imageInspection: Boolean): AgentEngine.Result {
+        images: List<AgentEngine.ImageView>, imageInspection: Boolean, maxRounds: Int = config.maxRounds): AgentEngine.Result {
         if (!account.pluginEnabled()) return result(error = "请先启用 OpenAI 供应商。")
         if (!account.isConnected()) return result(error = "请先连接 ChatGPT 并授权使用 ChatGPT 计划。")
         if (config.model.isBlank() || config.accountId != account.activeAccountId())
@@ -41,12 +41,14 @@ internal class HegimiSiwcTurn(
         val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
         val completedCalls = HashSet<String>()
         try {
-            repeat(12) {
+            repeat(maxRounds) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 val request = JSONObject().put("model", config.model).put("instructions", instructions)
                     .put("input", input).put("store", responseSpec.getBoolean("store"))
                     .put("stream", responseSpec.getBoolean("stream"))
                     .put("include", JSONArray().put("reasoning.encrypted_content"))
+                if (config.reasoningEffort.isNotEmpty())
+                    request.put("reasoning", JSONObject().put("effort", config.reasoningEffort))
                 if (codex) request.put("tools", tools).put("parallel_tool_calls", false)
                 else if (tools.length() > 0) request.put("tools", JSONArray().put(JSONObject()
                     .put("type", "namespace").put("name", namespace)
@@ -100,6 +102,7 @@ internal class HegimiSiwcTurn(
                         else -> invoke(name, args, viewed)
                     }
                     record(AgentEngine.Step("tool_result", value, name))
+                    if (value == AgentEngine.DENIED) return result()
                     input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace.takeUnless { codex })
                         .put("call_id", callId).put("output", value))
                     if (viewed.isNotEmpty()) {
@@ -155,7 +158,8 @@ internal class HegimiSiwcTurn(
         if (name == "view_images") {
             if (!config.imageInput) return "错误：当前模型未启用图片输入"
             val paths = args.optJSONArray("paths") ?: return "错误：paths 必须包含 1 至 4 个图片路径"
-            if (paths.length() !in 1..4) return "错误：paths 必须包含 1 至 4 个图片路径"
+            if (!AgentEngine.validPaths(paths)) return "错误：paths 必须包含 1 至 4 个图片路径"
+            if (!AgentEngine.permitted(extensions, name, args)) return AgentEngine.DENIED
             val failures = ArrayList<String>()
             for (i in 0 until paths.length()) {
                 try { viewed.add(readImage(paths.getString(i))) }
@@ -163,6 +167,7 @@ internal class HegimiSiwcTurn(
             }
             return "已加载 " + viewed.size + " 张图片。" + if (failures.isEmpty()) "" else " " + failures.joinToString("；")
         }
+        if (!AgentEngine.permitted(extensions, name, args)) return AgentEngine.DENIED
         return if (AgentToolBridge.findTool(name) != null) AgentToolBridge.invoke(bus, name, args) { progress ->
             record(AgentEngine.Step("tool", progress, name))
         } else extensions?.invoke(name, args) ?: "错误：未知工具 " + name

@@ -1,15 +1,18 @@
+import { preferencePages, preferencePage } from "./official-preferences.js";
 import { changePage } from "./agent-motion.js";
 import { contextUsageText, officialModelProvider } from "./official-model-provider.js";
 
 export { contextUsageText };
 
 const pages = [
+  { title: "偏好", items: preferencePages.slice(0,3) },
   { title: "服务", items: [
     ...officialModelProvider.pages,
+    ...preferencePages.slice(3),
   ] },
   { title: "工作区", items: [
-    { id: "personalization", title: "个性化", icon: "compose", terms: "AGENT.md 人格 提示词 子代理" },
-    { id: "extensions", title: "扩展", icon: "plugin", terms: "技能 插件 MCP 工具" },
+    { id: "personalization", title: "个性化", icon: "compose", terms: "AGENT.md 人格 提示词 主代理 子代理 profile agent subagent" },
+    { id: "extensions", title: "扩展", icon: "plugin", terms: "技能 插件 MCP 工具 extensions skills plugins tools" },
   ] },
 ];
 
@@ -43,6 +46,9 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
   }
 
   function pageContent(id, body, selectPage, provider) {
+    if (preferencePages.some(item => item.id === id)) {
+      return preferencePage(id,{make,icon,button,field,inputField,showDialog,notice,send,getState,actions,row,group,select,body});
+    }
     if (officialModelProvider.pages.some(item => item.id === id)) {
       return officialModelProvider.createPage({
         make, icon, button, field, inputField, showDialog, notice, send, getState, actions, row, group, select,
@@ -52,7 +58,8 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     if (id === "personalization") {
       body.append(group("指令与角色", row("主代理人格与子代理", "编辑主代理的 AGENT.md 和子代理配置。", button("管理人格", actions.profiles))));
     } else {
-      body.append(group("能力", row("技能库", "选择官方技能，或创建自定义技能。", button("管理技能", actions.skills)),
+      body.append(group("能力", row("技能库", "保留主会话技能，输入 @ 切换。", button("管理技能", actions.skills)),
+        row("工具列表", "按名称和用途查看已注册与可用工具。", button("查看工具", actions.tools)),
         row("插件", "查看、安装和配置 hegimi 插件。", button("管理插件", actions.plugins)),
         row("MCP 服务器", "管理工具连接。", button("管理连接", actions.mcp))));
     }

@@ -2,6 +2,14 @@
   {
     "type": "function",
     "function": {
+      "name": "desktop_permissions",
+      "description": "只读查询 Androiddesktop 窗口授权与运行条件。区分通道偏好、CORE 就绪、Shizuku 在线与授权、Root 授权记录、ADB 连接、桌面会话及锁屏。仅当 Shizuku 在线时判断其授权。Root 记录不代表当前授权。unknownFields 所列字段未知，不能当作拒绝。不请求授权。",
+      "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
       "name": "desktop_observe",
       "description": "只读核验 Android 桌面应用窗口，无参数时返回当前快照。启动后按包名等待，排除已存在编号。操作后按编号等待，只有 matched 为 true 才确认条件成立。可见指窗口已显示，不表示未被遮挡。",
       "parameters": {

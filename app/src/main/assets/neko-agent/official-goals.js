@@ -6,7 +6,7 @@ export const goalPlugin = {
 };
 function progress(plan) {
   if (!plan?.steps?.length) return "";
-  return plan.steps.filter(x => x.status === "completed").length + " / " + plan.steps.length;
+  return plan.steps.filter(x => x.status === "completed").length + "/" + plan.steps.length;
 }
 
 export function createGoals({ el, icon, button, send, fill, open, notice }) {
@@ -60,12 +60,21 @@ export function createGoals({ el, icon, button, send, fill, open, notice }) {
       render(container, state);
     });
     const submit = button("请 Agent 制订计划", () => {
+      if (!state.plugins.some(p=>p.id==="official-tool-access" && p.official && p.enabled))
+        return notice("请先启用工具权限插件。",true);
+      send("action-plugin",{plugin:"official-tool-access",operation:"change",sessionId:session,mode:"plan"});
       const message = ["请根据本会话的目标制订可执行的分步计划。", draft.goal.trim(),
         "如果可以使用计划工具，请同步到计划面板，等待我确认再执行。"].filter(Boolean).join("\n");
-      fill(message);
+      fill(message, { focus: false });
     });
     const footer = el("div", "goal-actions");
-    footer.append(submit, reset, save);
+    const execute = button("转入执行", () => {
+      if (!state.plugins.some(p=>p.id==="official-tool-access" && p.official && p.enabled))
+        return notice("请先启用工具权限插件。",true);
+      send("action-plugin",{plugin:"official-tool-access",operation:"change",sessionId:session,mode:"execute"});
+      fill("请按已保存的目标和计划继续，从第一个未完成步骤开始。每步核对结果并更新计划。", { focus: false });
+    });
+    footer.append(submit, execute, reset, save);
     function status() {
       const complete = draft.steps.filter(x => x.status === "completed").length;
       count.textContent = draft.steps.length ? "已完成 " + progress(draft) : "还没有步骤";
@@ -77,6 +86,8 @@ export function createGoals({ el, icon, button, send, fill, open, notice }) {
       save.disabled = !dirty() || conflict;
       reset.hidden = !dirty();
       submit.disabled = dirty() || !draft.goal.trim() || state.busy;
+      execute.hidden = !draft.steps.some(x=>x.status!=="completed");
+      execute.disabled = dirty() || state.busy;
     }
     function changed() { drafts.set(session, draft); status(); }
     function commit() {

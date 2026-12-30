@@ -459,17 +459,45 @@ export function open(host) {
 const destinations = [
   ["models", "选择模型", "detail", "模型选择器 切换 select model"],
   ["connect", "连接供应商", "plugin", "账号 登录 服务商 provider API ChatGPT"],
+  ["effort", "思考档位", "detail", "推理强度 reasoning variant"],
+  ["context", "模型偏好", "settings", "上下文 长度 预留 tokens"],
   ["goal", "目标与计划", "plan", "计划 进度 goal plan"],
+  ["plan", "切换到计划模式", "plan", "只制定计划，不执行设备操作"],
+  ["tools", "工具列表", "term", "工具 状态 tool"],
+  ["permissions", "工具权限", "check", "允许 询问 拒绝 permission"],
+  ["history", "上下文精简", "history", "压缩 历史 compact"],
+  ["settings", "设置", "settings", "偏好 外观 快捷键 settings"],
+  ["new", "新聊天", "compose", "新建会话 new chat"],
   ["browser", "浏览器", "browser", "网页 web"],
   ["files", "文件预览", "document", "代码 图片 PDF file"],
   ["notes", "批注", "notes", "标记 annotation"],
-  ["windows", "窗口核验", "side", "桌面 焦点 window"],
+  ["windows", "窗口授权与状态", "side", "桌面 核验 焦点 window"],
   ["references", "会话资料", "book", "检索 引用 材料"],
   ["journal", "执行记录", "history", "异常 交接 工具结果"],
   ["agents", "子代理", "side", "委派 subagent"],
   ["skills", "技能库", "book", "skill"],
   ["plugins", "插件管理", "plugin", "管理 扩展 plugin"],
+  ["mcp", "MCP 服务器", "plugin", "工具 连接 server"],
 ];
+
+// Navigation opens a local panel. A template fills the composer and waits for confirmation.
+export function commandChoices(host) {
+  const templates = allCommands(host);
+  const names = new Set(templates.map(c => c.name));
+  const choices = destinations.filter(([name]) => host.hasDestination(name)).map(([name, label, glyph, terms]) =>
+    ({ name, label, glyph, terms, shortcut: !names.has(name) || name === "plan", run: () => host.navigate(name) }));
+  for (const command of templates) {
+    if (command.name === "plan") continue;
+    choices.push({ name: command.name, label: command.description || command.name, glyph: "term",
+      terms: usageFor(command), shortcut: true, run() {
+        const draft = host.getInput();
+        host.close();
+        host.fill("/" + command.name + " " + draft);
+        host.focus();
+      } });
+  }
+  return choices;
+}
 
 export function commandMenu(host) {
   const { make, button, inputField, icon } = host;
@@ -478,15 +506,11 @@ export function commandMenu(host) {
   search.setAttribute("aria-label", "搜索快捷操作");
   search.placeholder = "搜索操作或输入 / 命令";
   const list = make("div", "command-list");
-  const custom = new Set(readCommands(host).map(c => c.name));
   const rows = [];
-  for (const [name, label, glyph, terms] of destinations) {
-    if (!host.hasDestination(name)) continue;
-    const row = button("", () => {
-      host.navigate(name);
-    }, "command-nav");
+  for (const { name, label, glyph, terms, shortcut, run } of commandChoices(host)) {
+    const row = button("", run, "command-nav");
     row.append(icon(glyph), make("span", "", label));
-    if (!custom.has(name)) row.append(make("kbd", "", "/" + name));
+    if (shortcut) row.append(make("kbd", "", "/" + name));
     rows.push({ row, text: [name, label, terms].join(" ").toLowerCase() });
     list.append(row);
   }
@@ -517,7 +541,7 @@ export function transform(host, text) {
   if (!invocation) return text;
   const command = allCommands(host).find((item) => item.name === invocation.name);
   const name = invocation.name;
-  if (!command && destinations.some(entry => entry[0] === name) &&
+  if ((!command || (name === "plan" && !invocation.rawArguments)) && destinations.some(entry => entry[0] === name) &&
       (!invocation.rawArguments || name === "goal")) {
     if (!host.hasDestination(name)) {
       host.notice("此快捷操作对应的插件已停用。", true);

@@ -18,6 +18,10 @@ internal class NekoAgentSkillLibrary(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    var defaultId: String?
+        get() = prefs.getString("default_id", "androiddesktop")?.ifBlank { null }
+        set(value) { prefs.edit().putString("default_id", value.orEmpty()).apply() }
+
     fun list(): List<NekoAgentSkill> {
         val custom = readCustom().filterNot { it.id in OFFICIAL_IDS }
         return OFFICIAL_IDS.mapNotNull(::readOfficial) + custom
@@ -31,6 +35,7 @@ internal class NekoAgentSkillLibrary(context: Context) {
 
     fun delete(id: String) {
         if (id in OFFICIAL_IDS) return
+        if (defaultId == id) defaultId = null
         writeCustom(readCustom().filterNot { it.id == id })
     }
 
@@ -86,7 +91,7 @@ internal class NekoAgentSkillLibrary(context: Context) {
     private companion object {
         const val PREFS = "neko_agent_skills"
         const val KEY_CUSTOM = "custom"
-        val OFFICIAL_IDS = listOf("neko-app-guide", "neko-window-control")
+        val OFFICIAL_IDS = listOf("androiddesktop", "neko-app-guide", "neko-window-control")
         val FRONTMATTER = Regex("\\A---\\r?\\n([\\s\\S]*?)\\r?\\n---\\r?\\n")
     }
 }

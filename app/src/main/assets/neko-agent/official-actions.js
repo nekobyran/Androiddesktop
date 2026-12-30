@@ -7,12 +7,13 @@ export const actionModules = [windows, references, journal];
 const modes = [
   ["chat", "仅对话", "只回复消息，不调用工具。"],
   ["observe", "只读", "仅查看应用和窗口列表、核验窗口、查阅本会话已添加的资料。"],
+  ["plan", "计划", "只查询信息、制订和更新计划，不执行设备操作。"],
   ["execute", "执行", "允许调用所有已启用的工具，可能操作窗口、文件或终端。"],
 ];
 const enabled = (state, id) => state.plugins.some(p => p.official && p.id === id && p.enabled);
 const messages = state => state.sessions.find(s => String(s.id) === String(state.sessionId))?.messages || [];
 const names = {
-  desktop_observe: "核验窗口", app_launch: "启动应用", app_list: "查询应用", window_list: "列出窗口",
+  desktop_permissions: "检查窗口授权", desktop_observe: "核验窗口", app_launch: "启动应用", app_list: "查询应用", window_list: "列出窗口",
   window_maximize: "切换最大化", window_focus: "聚焦窗口", window_minimize: "最小化窗口",
   window_close: "关闭窗口", browser_action: "浏览网页", update_plan: "更新计划",
   reference_read: "读取资料", reference_list: "列出资料", reference_search: "检索资料",
@@ -168,6 +169,31 @@ export function createActions({ el, icon, button, send, getState, fill, open, no
       container.append(note("刷新后可查看应用窗口，不读取屏幕内容。"));
       return;
     }
+    const auth = snapshot.permissions;
+    if (auth) {
+      const unknown = new Set(auth.unknownFields);
+      const flag = (key,yes,no) => unknown.has(key) ? "未知" : auth[key] ? yes : no;
+      const hints = {Auto:"自动", ShizukuSui:"Shizuku / Sui", WirelessAdb:"无线 ADB", Root:"Root", Stellar:"Stellar"};
+      const panel = el("details","act-card desk-status");
+      panel.open = true;
+      panel.append(el("summary","", "窗口授权 · CORE " + flag("coreReady","就绪","未就绪")));
+      const values = [
+        ["通道偏好",unknown.has("preferredChannel")?"未知":hints[auth.preferredChannel]||auth.preferredChannel],
+        ["桌面会话",auth.desktopStarted ? "已启动" : "未启动"],
+        ["后台会话",flag("backgroundSession","已请求","未请求")],
+        ["锁屏",flag("locked","已锁定","未锁定")],
+        ["Shizuku 服务",flag("shizukuAlive","在线","离线")],
+        ["Shizuku 授权",auth.shizukuAlive ? flag("shizukuGranted","已授权","未授权") : "未连接"],
+        ["Shizuku 特权后端",flag("shizukuPrivileged","可用","不可用")],
+        ["Root 授权记录",flag("rootAuthorizationRecorded","已记录","无记录")],
+        ["ADB",flag("adbConnected","已连接","未连接")],
+        ["悬浮窗",flag("overlayGranted","已允许","未允许")],
+      ];
+      const info = el("dl");
+      for (const [label,value] of values) info.append(el("dt","",label),el("dd","",value));
+      panel.append(info,note("查询不会发起授权。通道偏好和 Root 授权记录不代表当前连接。内置窗口可独立运行。"));
+      container.append(panel);
+    } else container.append(note("正在检查授权和服务状态…"));
     const items = snapshot.windows;
     container.append(note(new Date(snapshot.time).toLocaleTimeString() + " · " + items.length + " 个应用窗口"));
     const list = el("div", "act-list");

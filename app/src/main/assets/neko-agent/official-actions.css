@@ -94,9 +94,6 @@ textarea.act-field { min-height: 116px; resize: vertical; line-height: 1.55; }
   overflow-wrap: anywhere;
 }
 .aw-tabs .aw-tab { flex-shrink: 0; }
-@media (max-height: 560px) {
-  #workspace-tools { max-height: 108px; overflow-y: auto; flex-shrink: 0; }
-}
 @media (max-width: 530px) {
   .act-access { min-height: 38px; padding-inline: 9px; }
   .act-field { font-size: 16px; }

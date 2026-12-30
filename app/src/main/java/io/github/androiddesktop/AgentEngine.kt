@@ -29,6 +29,14 @@ class AgentEngine(private val bus: ShellCommandBus) {
         val streamReplies: Boolean = true,
         /** 当前选择的模型提供者插件是否启用；由宿主写入请求快照。 */
         val providerEnabled: Boolean = true,
+        val reasoningEffort: String = "",
+        val reasoningEfforts: List<String> = emptyList(),
+        val defaultReasoningEffort: String = "",
+        val contextOverride: Int = contextTokens,
+        val contextLimit: Int = 0,
+        val reserveTokens: Int = 0,
+        val maxRounds: Int = 12,
+        val historyTurns: Int = 0,
     ) {
         val chatgpt: Boolean get() = pluginId == HegimiModelProviders.OPENAI && accountId != null
     }
@@ -43,6 +51,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
     /** 外部扩展工具（插件等）：并入在线 tools 数组，并在原生工具缺失时兜底分发。 */
     internal interface ExtensionTools {
         fun definitions(): JSONArray
+        fun authorize(name: String, args: JSONObject): Boolean = true
         fun nativeEnabled(name: String): Boolean = true
         fun invoke(name: String, args: JSONObject): String?
     }
@@ -53,7 +62,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
         userMessage: String,
         config: Config,
         provider: HegimiModelProvider?,
-        maxRounds: Int = 12,
+        maxRounds: Int = config.maxRounds,
         skill: NekoAgentSkill? = null,
         extensionTools: ExtensionTools? = null,
         profileInstructions: String? = null,
@@ -63,10 +72,12 @@ class AgentEngine(private val bus: ShellCommandBus) {
     ): Result {
         if (images.isNotEmpty() && !config.imageInput)
             return Result("", emptyList(), "当前模型未启用图片输入。")
-        val selectedHistory = boundedHistory(history, userMessage, config.contextTokens)
         fun runModel(text: String, pictures: List<ImageView>, inspection: Boolean, sink: (Step) -> Unit): Result {
             if (config.model.isBlank() || !config.providerEnabled || provider == null || provider.id != config.pluginId)
                 return Result("", emptyList(), "请在输入框右下角选择已连接的模型。")
+            if (config.reasoningEffort.isNotEmpty() && config.reasoningEffort !in config.reasoningEfforts)
+                return Result("", emptyList(), "当前模型不支持已选思考档位，请重新选择。")
+            val selectedHistory = boundedHistory(history, text, config)
             return provider.run(HegimiModelRequest(
                 engine = this,
                 bus = bus,
@@ -96,7 +107,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
         // 避免模型把“开始安装”当成“已安装”，也保证同一请求在两种模式下结果一致。
         val installTargets = AgentRuntimeSetup.detectInstallTargets(userMessage)
         if (images.isEmpty() && installTargets != null && AgentRuntimeSetup.isPureInstallRequest(userMessage) && extensionTools?.nativeEnabled("agent_install") != false) {
-            return runInstallRequest(installTargets, emit)
+            return runInstallRequest(installTargets, extensionTools, emit)
         }
         return runModel(userMessage, images, false, emit)
     }
@@ -107,12 +118,18 @@ class AgentEngine(private val bus: ShellCommandBus) {
      */
     private fun runInstallRequest(
         targets: List<String>,
+        extensionTools: ExtensionTools?,
         emit: (Step) -> Unit,
     ): Result {
         val steps = ArrayList<Step>()
+        val args = JSONObject().put("targets", JSONArray(targets))
+        if (!permitted(extensionTools, "agent_install", args)) {
+            val denied = Step("tool_result", DENIED, "agent_install")
+            emit(denied)
+            return Result("", listOf(denied))
+        }
         val intro = Step("assistant", "开始安装：${targets.joinToString("、")}（依赖项会自动补齐，等真实校验通过才计为成功）。")
         steps.add(intro); emit(intro)
-        val args = JSONObject().put("targets", JSONArray(targets))
         val call = Step("tool", "调用 agent_install $targets", "agent_install", args.toString())
         steps.add(call); emit(call)
         val result = runCatching {
@@ -167,6 +184,8 @@ class AgentEngine(private val bus: ShellCommandBus) {
         steps.add(call); emit(call)
         val output = if (AgentToolBridge.findTool(name) != null && extensionTools?.nativeEnabled(name) == false) {
             "错误：所属官方插件已停用"
+        } else if (!permitted(extensionTools, name, args)) {
+            DENIED
         } else if (AgentToolBridge.findTool(name) != null) {
             AgentToolBridge.invoke(bus, name, args) { progress ->
                 val s = Step("tool", progress, name)
@@ -222,8 +241,12 @@ class AgentEngine(private val bus: ShellCommandBus) {
             return Result("", steps)
         }
         val paths = args.optJSONArray("paths")
-        if (paths == null || paths.length() !in 1..4) {
+        if (paths == null || !validPaths(paths)) {
             record(Step("tool_result", "错误：paths 必须包含 1 至 4 个图片路径", "view_images"))
+            return Result("", steps)
+        }
+        if (!permitted(extensionTools, "view_images", args)) {
+            record(Step("tool_result", DENIED, "view_images"))
             return Result("", steps)
         }
         val images = ArrayList<ImageView>()
@@ -239,22 +262,43 @@ class AgentEngine(private val bus: ShellCommandBus) {
         return Result(result.reply, steps, result.error)
     }
 
-    // No portable tokenizer exists across compatible providers: retain recent history within a
-    // conservative UTF-8 byte budget and leave one quarter for instructions/tools/output.
-    private fun boundedHistory(history: List<Step>, prompt: String, contextTokens: Int): List<Step> {
-        if (contextTokens <= 0) return history
-        var remaining = (contextTokens.toLong() * 3 / 4 - prompt.toByteArray(Charsets.UTF_8).size).coerceAtLeast(0)
-        val kept = ArrayList<Step>()
-        for (step in history.asReversed()) {
-            val size = step.text.toByteArray(Charsets.UTF_8).size + 32L
-            if (size > remaining) break
-            kept.add(step)
-            remaining -= size
+    // Estimate text in UTF-8 bytes and retain only whole turns.
+    private fun boundedHistory(history: List<Step>, prompt: String, config: Config): List<Step> {
+        val limit = config.contextTokens.toLong()
+        val reserve = config.reserveTokens.takeIf { it > 0 }?.toLong() ?: ((limit + 3) / 4)
+        var remaining = if (limit > 0) limit - reserve - prompt.toByteArray().size - 32 else Long.MAX_VALUE
+        var start = history.size
+        var turns = 0
+        for (index in history.indices.reversed()) {
+            val step = history[index]
+            if (step.role != "user" && step.role != "assistant") continue
+            remaining -= step.text.toByteArray().size + 32L
+            if (remaining < 0) break
+            if (step.role == "user") {
+                start = index
+                turns++
+                if (turns == config.historyTurns) break
+            }
         }
-        return kept.asReversed()
+        return history.subList(start, history.size)
     }
 
     companion object {
+        internal const val DENIED = "错误：本次工具操作未获允许"
+
+        internal fun validPaths(paths: JSONArray) = paths.length() in 1..4 &&
+            (0 until paths.length()).all { !(paths.opt(it) as? String).isNullOrBlank() }
+
+        internal fun permitted(tools: ExtensionTools?, name: String, args: JSONObject): Boolean {
+            if (Thread.currentThread().isInterrupted) return false
+            return try {
+                tools?.authorize(name, args) != false && !Thread.currentThread().isInterrupted
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        }
+
         internal const val SYSTEM_PROMPT =
             "你是 hegimi，运行在 Android 桌面系统上。你可以调用工具来操作应用与窗口、" +
                 "截图、点击、在常驻终端会话里执行 bash 风格命令，以及使用 ASL 工具查询、安装、验证和运行 Linux 环境。" +

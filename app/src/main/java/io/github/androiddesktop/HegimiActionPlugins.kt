@@ -15,6 +15,7 @@ internal class HegimiActionPlugins(
     context: Context,
     private val workspace: NekoAgentWorkspace,
     private val enabled: (String) -> Boolean,
+    private val changed: () -> Unit,
 ) {
     companion object {
         const val ACCESS = "official-tool-access"
@@ -22,18 +23,20 @@ internal class HegimiActionPlugins(
         const val LIBRARY = "official-references"
         const val JOURNAL = "official-run-journal"
         val plugins = listOf(
-            Triple(ACCESS, "工具权限", "按会话选择仅对话、只读或执行。停用不会放宽已保存的限制"),
-            Triple(WINDOWS, "窗口核验", "查询焦点、最小化与最大化状态，等待窗口出现或关闭"),
+            Triple(ACCESS, "工具权限", "按会话选择计划、仅对话、只读或执行，按工具授权。停用不会放宽已保存的限制"),
+            Triple(WINDOWS, "窗口核验", "查询 Androiddesktop 窗口授权、焦点和窗口状态，等待窗口出现或关闭"),
             Triple(LIBRARY, "会话资料", "仅搜索和读取你主动添加到当前会话的文字"),
             Triple(JOURNAL, "执行记录", "筛选工具结果，查看异常并整理交接草稿"),
         )
-        private val readOnly = setOf("app_list", "window_list", "desktop_observe",
+        private val readOnly = setOf("app_list", "window_list", "desktop_observe", "desktop_permissions",
             "reference_list", "reference_search", "reference_read")
         private val lock = Any()
     }
 
     private val prefs = context.applicationContext.getSharedPreferences("hegimi_action_sessions", Context.MODE_PRIVATE)
     private val vault = HegimiCredentialVault("hegimi_user_references_v1")
+    val policy = HegimiToolPolicy(context, changed)
+    private val status = HegimiDesktopStatus(context)
     private val main = Handler(Looper.getMainLooper())
     private val schemas = context.assets.open("neko-agent/official-action-tools.json").bufferedReader().use {
         val items = JSONArray(it.readText())
@@ -43,29 +46,46 @@ internal class HegimiActionPlugins(
         }
     }
 
-    private fun owner(name: String) = if (name == "desktop_observe") WINDOWS else LIBRARY
+    private fun owner(name: String) = if (name == "desktop_observe" || name == "desktop_permissions") WINDOWS else LIBRARY
     fun tools(id: String): List<String> = schemas.keys.filter { owner(it) == id }
 
     fun mode(session: String) = prefs.getString("mode:$session", "execute") ?: "execute"
-    fun allowed(session: String, name: String): Boolean = when (mode(session)) {
-        "execute" -> true
-        "observe" -> name in readOnly
-        else -> false
+    fun restriction(session: String, name: String): String? {
+        when (policy.rule(name)) {
+            "deny" -> return "权限已拒绝"
+            "ask" -> if (!enabled(ACCESS)) return "审批插件已停用"
+        }
+        return when (mode(session)) {
+            "plan" -> if (name in readOnly || name == "update_plan") null else "计划模式限制"
+            "execute" -> null
+            "observe" -> if (name in readOnly) null else "只读模式限制"
+            else -> "仅对话模式"
+        }
     }
 
+    fun allowed(session: String, name: String) = restriction(session, name) == null
+
     fun instructions(session: String): String? = when (mode(session)) {
+        "plan" -> "本轮是计划模式。先查阅可用信息，再使用 update_plan 同步具体步骤与验收项。只制定计划，不操作设备、不安装或修改文件，等待用户切换至执行模式。"
         "chat" -> "本轮仅对话，不调用工具或声称已做设备操作。"
         "observe" -> "本轮只读。仅使用已提供的查询工具，不执行修改，不声称完成未执行的操作。"
         else -> null
     }
 
-    private fun available(name: String, session: String): Boolean {
-        if (!allowed(session, name) || !enabled(owner(name))) return false
-        return if (owner(name) == WINDOWS) enabled("official-desktop") else prefs.contains("docs:$session")
+    fun unavailable(session: String, name: String): String? {
+        restriction(session, name)?.let { return it }
+        if (name !in schemas) return null
+        val plugin = owner(name)
+        if (!enabled(plugin)) return "插件已停用"
+        if (plugin == WINDOWS && !enabled("official-desktop")) return "桌面插件已停用"
+        if (plugin == LIBRARY && !prefs.contains("docs:$session")) return "尚未添加资料"
+        return null
     }
 
-    fun definitions(session: String, result: JSONArray) {
-        schemas.forEach { (name, schema) -> if (available(name, session)) result.put(schema) }
+    private fun available(name: String, session: String) = unavailable(session, name) == null
+
+    fun definitions(result: JSONArray) {
+        schemas.values.forEach { result.put(it) }
     }
 
     private var cachedKey: String? = null
@@ -94,7 +114,8 @@ internal class HegimiActionPlugins(
     private var lastWindowSession: String? = null
     private var lastSnapshot: JSONObject? = null
     fun state(session: String): JSONObject = synchronized(lock) {
-        val state = JSONObject().put("mode", mode(session))
+        val state = JSONObject().put("mode", mode(session)).put("policy", policy.state(session))
+            .put("defaultMode", prefs.getString("defaultMode", "execute"))
         if (enabled(LIBRARY)) {
             try {
                 state.put("documents", catalog(documents(session)))
@@ -108,11 +129,16 @@ internal class HegimiActionPlugins(
         state
     }
 
+    fun initialize(target: String) {
+        prefs.edit().putString("mode:$target", prefs.getString("defaultMode", "execute")).apply()
+    }
+
     fun inherit(source: String, target: String) {
         prefs.edit().putString("mode:$target", mode(source)).apply()
     }
 
     fun remove(session: String) = synchronized(lock) {
+        policy.cancel(session)
         if (lastWindowSession == session) lastSnapshot = null
         if (previewSession == session) preview = null
         cachedKey = null
@@ -125,16 +151,40 @@ internal class HegimiActionPlugins(
         require(message.optString("sessionId") == session && enabled(plugin)) { "会话已切换或插件已停用" }
         when (plugin) {
             ACCESS -> {
+                if (message.optString("operation") == "decide") {
+                    policy.decide(session, message)
+                    return@synchronized null
+                }
                 require(!busy) { "请先停止当前任务再更改权限" }
+                if (message.optString("operation") == "rule") {
+                    policy.save(message.getString("key"), message.getString("value"))
+                    return@synchronized null
+                }
                 val value = message.getString("mode")
-                require(value in listOf("execute", "observe", "chat")) { "未知权限" }
-                prefs.edit().putString("mode:$session", value).apply()
+                require(value in listOf("execute", "observe", "chat", "plan")) { "未知权限" }
+                if (message.optString("operation") == "default") {
+                    prefs.edit().putString("defaultMode", value).apply()
+                } else {
+                    val edit = prefs.edit().putString("mode:$session", value)
+                    if (message.optBoolean("remember", true)) edit.putString("defaultMode", value)
+                    edit.apply()
+                }
                 null
             }
             WINDOWS -> {
                 require(enabled("official-desktop")) { "请先启用桌面与浏览器" }
                 lastWindowSession = session
-                lastSnapshot = JSONObject().put("time", System.currentTimeMillis()).put("windows", snapshot())
+                val current = JSONObject().put("time", System.currentTimeMillis()).put("windows", snapshot())
+                lastSnapshot = current
+                CoreIoDispatcher.execute {
+                    val data = status.probe()
+                    main.post {
+                        if (lastSnapshot === current && enabled(WINDOWS) && enabled("official-desktop")) {
+                            current.put("permissions", data.put("desktopStarted", workspace.desktopStarted()))
+                            changed()
+                        }
+                    }
+                }
                 null
             }
             LIBRARY -> {
@@ -224,6 +274,14 @@ internal class HegimiActionPlugins(
         if (name !in schemas) return null
         return try {
             check(available(name, session)) { "当前会话未授权该工具或尚无资料" }
+            if (name == "desktop_permissions") {
+                val data = status.probe()
+                val started = FutureTask { workspace.desktopStarted() }
+                main.post(started)
+                data.put("desktopStarted", started.get(3, TimeUnit.SECONDS))
+                check(available(name, session)) { "窗口核验已停用" }
+                return data.put("ok", true).toString()
+            }
             if (name == "desktop_observe") return observe(session, args).toString()
             val rows = synchronized(lock) { documents(session) }
             val result = if (name == "reference_list") JSONObject().put("ok", true).put("items", catalog(rows))
@@ -239,7 +297,7 @@ internal class HegimiActionPlugins(
     }
 }
 
-private object HegimiActionNative {
+internal object HegimiActionNative {
     init {
         System.loadLibrary("androiddesktop_core")
     }

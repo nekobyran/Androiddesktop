@@ -187,11 +187,43 @@ fn read(args: Value, docs: &[Value]) -> Result<Value, String> {
     Ok(json!({"title":doc["title"], "content":out, "next":next}))
 }
 
+/// Preserve authorship, order and original messages. Only shorten the model's copy.
+fn compact(args: Value, rows: &[Value]) -> Result<Value, String> {
+    let keep = args["keep"].as_u64().ok_or("缺少完整保留轮数")? as usize;
+    let budget = args["budget"].as_u64().ok_or("缺少上下文预算")? as usize;
+    let size = rows
+        .iter()
+        .map(|row| row["text"].as_str().map_or(0, str::len) + 32)
+        .sum::<usize>();
+    if args["auto"] == true && size < budget.saturating_mul(4) / 5 {
+        return Ok(json!({"changed": []}));
+    }
+    let boundary = rows
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, row)| row["role"] == "user")
+        .nth(keep.saturating_sub(1))
+        .map_or(0, |(index, _)| index);
+    let mut changed = Vec::new();
+    for (index, row) in rows[..boundary].iter().enumerate() {
+        let source = row["text"].as_str().ok_or("缺少历史消息")?;
+        let count = source.chars().count();
+        if count > 360 {
+            let start: String = source.chars().take(200).collect();
+            let end: String = source.chars().skip(count - 100).collect();
+            changed.push(json!({"index": index, "text":format!("{start}\n[…本地精简，省略 {} 字…]\n{end}", count - 300)}));
+        }
+    }
+    Ok(json!({"changed": changed}))
+}
+
 fn query(raw: &str) -> Result<String, String> {
     let mut input: Value = serde_json::from_str(raw).map_err(|_| "工具请求格式无效")?;
     let args = input["args"].take();
     let rows = input["rows"].as_array().ok_or("缺少可查询的资料")?;
     let mut result = match input["name"].as_str() {
+        Some("compact_local") => compact(args, rows)?,
         Some("desktop_observe") => observe(args, rows)?,
         Some("reference_search") => search(args, rows)?,
         Some("reference_read") => read(args, rows)?,

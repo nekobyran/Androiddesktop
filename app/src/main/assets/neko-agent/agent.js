@@ -1,10 +1,13 @@
+import { createApproval, toolLibrary } from "./official-permissions.js";
+import { installEffort } from "./official-model-controls.js";
+import { installPreferences } from "./official-preferences.js";
 import { installAgentProfiles } from "./agent-profiles.js";
 import { contextUsageText, installAgentSettings } from "./agent-settings.js";
 import { installModelPicker, officialModelProvider } from "./official-model-provider.js";
 import { cancelPageFade, changePage, revealPage } from "./agent-motion.js";
 import "./agent-workspace.js";
 import { chatLayout } from "./official-chat-layout.js";
-import commands, { commandMenu } from "./official-commands.js";
+import commands, { commandChoices, commandMenu } from "./official-commands.js";
 import sessionTools from "./official-session-tools.js";
 import { renderReply } from "./official-replies.js";
 
@@ -324,6 +327,7 @@ function toolActivityNode(item, sessionId) {
   const expand = icon("chevron");
   expand.classList.add("expand");
   if (receipt?.issue) detail.classList.add("act-warning");
+  if (preferences.expand(!!receipt?.issue)) detail.open = true;
   summary.append(icon(receipt?.issue ? "detail" : hasResult ? "check" : "term"), make("span", "", label), expand);
   const body = make("div", "tool-activity");
   for (const message of item.messages) {
@@ -491,7 +495,7 @@ function renderMessages(session) {
     messageKeys.push(keys[index]);
   }
   $("welcome").hidden = !state || messages.length !== 0;
-  if ((switched || atBottom) && shared < keys.length) transcript.scrollTop = transcript.scrollHeight;
+  if ((switched || (atBottom && preferences.follow())) && shared < keys.length) transcript.scrollTop = transcript.scrollHeight;
   if (animateSwitch) revealPage($("message-column"));
 }
 
@@ -602,12 +606,16 @@ function update(next) {
     $("input").value = drafts.get(String(next.sessionId)) || "";
   }
   state = next;
+  preferences.update(next, prev);
+  approval(next);
+  effort.update(next,prev);
   refreshLayoutPlugin();
   pageUpdate?.("state");
   const session = activeSession();
   const skill = next.skills.find((item) => item.id === session?.skillId);
   $("title").textContent = session?.title || "新聊天";
   $("active-skill").textContent = skill?.title || "技能";
+  $("active-skill").parentElement.title = skill ? "当前技能 · " + skill.title : "选择技能";
   modelPicker.update(next, prev);
   updateContextRing(next.contextUsage);
   renderSessions();
@@ -638,18 +646,31 @@ function rowTitle(title, subtitle, handler) {
 
 function showSkills() {
   if (!state) return;
-  const selected = activeSession()?.skillId;
-  const list = make("div", "list");
-  for (const item of state.skills) {
-    const row = make("div", "list-item");
-    row.append(rowTitle(item.title, `${item.official ? "官方" : "自定义"}${item.description ? ` · ${item.description}` : ""}`, () => showSkill(item)));
-    row.append(button(selected === item.id ? "停用" : "选用", () => {
-      send("select-skill", { id: selected === item.id ? "" : item.id });
-      $("dialog").close();
-    }));
-    list.append(row);
+  const current = activeSession()?.skillId;
+  const search = inputField("", "search");
+  search.placeholder = "搜索技能名称、用途或 ID";
+  search.setAttribute("aria-label",search.placeholder);
+  search.className = "act-field";
+  const list = make("div","list pref-skills");
+  function render() {
+    const term = search.value.trim().toLowerCase();
+    list.replaceChildren();
+    for (const item of [...state.skills].sort((a,b)=>Number(b.id===current)-Number(a.id===current))) {
+      if (![item.title, item.description, item.id].join(" ").toLowerCase().includes(term)) continue;
+      const row = make("div","list-item");
+      const active = item.id === current;
+      const badge = [item.official ? "内置" : "我的技能", item.id===state.defaultSkill ? "新会话默认" : ""].filter(Boolean).join(" · ");
+      row.append(rowTitle(item.title, badge+" · "+item.description,()=>showSkill(item)),
+        button(active?"停用":"选用",()=>{send("select-skill",{id:active?"":item.id});$("dialog").close();},active?"small":"small primary"));
+      list.append(row);
+    }
+    if (!list.children.length) list.append(make("p","pref-muted","没有匹配的技能。"));
   }
-  showDialog("skills", "技能库", list, controls(button("创建技能", () => editSkill(), "small primary")));
+  search.oninput=render;
+  render();
+  showDialog("skills","技能库",make("p","pref-muted",activeSession()?.subagent ? "只修改当前子代理的技能。" :
+    "主会话选择会自动保留到新聊天。输入 @ 可快速切换。"),search,list,
+    controls(button("创建技能",()=>editSkill(),"small primary")));
 }
 
 function showSkill(skill) {
@@ -687,7 +708,7 @@ function editSkill(skill) {
 }
 
 function showConfig() {
-  agentSettings.open("models");
+  agentSettings.open("general");
 }
 
 function confirmAction(title, text, callback) {
@@ -711,7 +732,10 @@ function pagePluginHost(module) {
   const key = "hegimi.plugin." + module.id;
   return {
     make, button, icon, controls, field, inputField, notice, getSession: activeSession,
-    hasDestination: key => agentWorkspace.enabled(key === "goal" ? "goals" : key),
+    hasDestination: key => {
+      if (key === "plan") return agentWorkspace.enabled("goals") && pagePluginEnabled({id:"official-tool-access"});
+      return agentWorkspace.enabled(key === "goal" ? "goals" : key);
+    },
     navigate(key, args) {
       if (!pagePluginEnabled(module)) return;
       if ($("dialog").open) {
@@ -719,12 +743,8 @@ function pagePluginHost(module) {
         $("dialog").close();
         return;
       }
-      if (key === "models") $("model-picker-trigger").click();
-      else if (key === "connect") agentSettings.open("providers");
-      else if (key === "goal") agentWorkspace.goal(args);
-      else if (key === "skills") showSkills();
-      else if (key === "plugins") showPlugins();
-      else agentWorkspace.open(key);
+      if (key === "goal") agentWorkspace.goal(args);
+      else openAction(key);
     },
     onUpdate: update => { pageUpdate = update; },
     getInput: () => $("input").value, focus: () => $("input").focus(),
@@ -782,19 +802,8 @@ function showSessionMenu() {
 
 function showTools() {
   if (!state) return;
-  const list = make("div", "list");
-  for (const item of state.tools) {
-    const tool = item.function || item;
-    const row = make("details", "tool-definition");
-    row.append(make("summary", "", tool.name), make("p", "muted", tool.description));
-    if (tool.parameters) row.append(make("pre", "detail-code", JSON.stringify(tool.parameters, null, 2)));
-    if (tool.name.startsWith("plugin_") || tool.name.startsWith("mcp_") || tool.name.startsWith("agent_")) row.append(controls(button("填入调用", () => {
-      $("dialog").close();
-      fill(`/tool ${tool.name} {}`);
-    })));
-    list.append(row);
-  }
-  showDialog("tools", "Agent 工具", list, controls(button("MCP 服务器", showMcp)));
+  toolLibrary({make,button,controls,showDialog,inputField,getState:()=>state,openSettings:id=>agentSettings.open(id),
+    fill,close:()=>$("dialog").close(),showMcp});
 }
 
 function showQuickActions() {
@@ -1330,7 +1339,7 @@ $("inspector-close").addEventListener("click", () => {
 $("session-menu").addEventListener("click", showSessionMenu);
 $("quick-actions").addEventListener("click", showQuickActions);
 document.addEventListener("keydown", event => {
-  if (event.isComposing || !state || $("dialog").open || !pagePluginEnabled(commands)) return;
+  if (preferences.enabled() || event.isComposing || !state || $("dialog").open || !pagePluginEnabled(commands)) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     showQuickActions();
@@ -1356,7 +1365,7 @@ $("search-button").addEventListener("click", () => {
 $("search").addEventListener("input", renderSessions);
 $("input").addEventListener("input", updateComposer);
 $("input").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+  if (event.key === "Enter" && preferences.enter(event) && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     $("composer").requestSubmit();
   }
@@ -1386,11 +1395,46 @@ const agentSettings = installAgentSettings({ make, icon, button, field, inputFie
     instance.frame.focus();
     return true;
   },
+  windows: () => { $("dialog").close(); agentWorkspace.open("windows"); },
+  tools: showTools,
   profiles: agentProfiles.showSettings,
   skills: showSkills,
   plugins: showPlugins,
   mcp: showMcp,
 } });
+const approval = createApproval({ make,button,send });
+const effort = installEffort({ make,button,send,getState:()=>state,openSettings:id=>agentSettings.open(id) });
+const preferences = installPreferences({ make, button, send, notice, getState:()=>state, input:$("input"),
+  choices: () => pagePluginEnabled(commands) ? commandChoices(pagePluginHost(commands)) : [],
+  open: openAction,
+});
+function openAction(key) {
+    if (!state) return;
+    switch (key) {
+      case "palette": showQuickActions(); document.querySelector(".command-destinations input")?.focus(); return;
+      case "models": $("model-picker-trigger").click(); return;
+      case "connect": agentSettings.open("providers"); return;
+      case "effort": effort.show(); return;
+      case "settings": agentSettings.open("general"); return;
+      case "context":
+      case "permissions":
+      case "history": agentSettings.open(key); return;
+      case "tools": showTools(); return;
+      case "mcp": showMcp(); return;
+      case "skills": showSkills(); return;
+      case "plugins": showPlugins(); return;
+      case "new": document.querySelector("[data-action=new-session]")?.click(); return;
+      case "plan":
+        if (state.busy) return notice("请先停止当前任务。",true);
+        if (!pagePluginEnabled({id:"official-tool-access"}) || !agentWorkspace.enabled("goals"))
+          return notice("请先启用工具权限和目标与计划。",true);
+        send("action-plugin",{plugin:"official-tool-access",operation:"change",sessionId:state.sessionId,mode:"plan"});
+        agentWorkspace.open("goals"); return;
+      default:
+        if (!agentWorkspace.enabled(key)) return notice("该工作区插件已停用。",true);
+        agentWorkspace.open(key);
+    }
+}
 const modelPicker = installModelPicker({ make, icon, button, inputField, getState: () => state, send,
   anchor: $("model-picker-trigger"), openSettings: id => agentSettings.open(id) });
 const agentWorkspace = window.NekoWorkspace.create({
@@ -1400,15 +1444,16 @@ const agentWorkspace = window.NekoWorkspace.create({
   spawn: agentProfiles.showSpawn,
   sidebarToggle: toggleSidebar,
   isSidebarOpen: () => sidebarOpen,
-  fill: (annotation) => {
+  fill: (annotation, { focus = true } = {}) => {
     const input = $("input");
     input.value = [input.value.trimEnd(), annotation].filter(Boolean).join("\n\n");
     if (layoutPlugin?.singlePage || document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
-    input.focus();
+    if (focus) input.focus();
     updateComposer();
   },
   onOpenChange: (open) => {
     if (open) {
+      $("input").blur();
       detailsOpen = false;
       if (drawerMode()) sidebarOpen = false;
       applyLayout();

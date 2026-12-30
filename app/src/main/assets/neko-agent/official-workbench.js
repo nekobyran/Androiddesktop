@@ -53,8 +53,10 @@ export function installWorkbench(ui) {
       const item = button("", () => open(mod.key), "sidebar-action workspace-link");
       item.dataset.workspace = mod.key;
       item.setAttribute("aria-current", String(section === mod.key));
-      item.append(icon(mod.icon), el("span", "", mod.title));
       const count = mod.count?.(state);
+      item.title = mod.title;
+      item.setAttribute("aria-label", count ? mod.title + " " + count : mod.title);
+      item.append(icon(mod.icon), el("span", "", count ? mod.short : mod.title));
       if (count) item.append(el("small", "", String(count)));
       return item;
     }));

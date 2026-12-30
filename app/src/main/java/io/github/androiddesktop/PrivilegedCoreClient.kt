@@ -110,18 +110,8 @@ class PrivilegedCoreClient(context: Context) {
         return null
     }
 
-        fun ping(timeoutMs: Int = 1_500): Result {
-        val raw = request(
-            "ping",
-            readTimeoutMs = timeoutMs.coerceIn(250, 3_500),
-        )
-        return if (raw.success && !isCurrentProtocolResponse(raw.response)) {
-            Result(false, "stale core protocol · ${raw.response}")
-        } else {
-            raw
-        }
-    }
-
+    fun ping(timeoutMs: Int = 1_500): Result =
+        pingResult(request("ping", readTimeoutMs = pingTimeout(timeoutMs)))
 
     fun createTrustedDisplay(width: Int, height: Int, densityDpi: Int, fps: Int, remote: Boolean = false, localSurface: Boolean = false): TrustedDisplayCreateResult {
         require(width in 160..4096) { "invalid trusted display width=$width" }
@@ -619,21 +609,14 @@ class PrivilegedCoreClient(context: Context) {
         }
     }
 
-            private fun request(
+    private fun request(
         command: String,
         readTimeoutMs: Int = 3_500,
     ): Result = runCatching {
-        CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs).use { socket ->
-            val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
-            writer.write(authToken)
-            writer.write('|'.code)
-            writer.write(command)
-            writer.write("\n")
-            writer.flush()
-            val response = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)).readLine().orEmpty()
-            Result(response.startsWith("OK"), response.ifEmpty { "empty response" })
-        }
+        val socket = CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs)
+        exchange(socket, authToken, command) ?: Result(false, "empty response")
     }.getOrElse { Result(false, "${it.javaClass.simpleName}: ${it.message}") }
+
     private fun sanitizePackage(value: String): String {
         val normalized = value.trim()
         require(DesktopCoreNative.adbValidPackage(normalized)) { "invalid package: $value" }
@@ -649,6 +632,37 @@ class PrivilegedCoreClient(context: Context) {
 
         internal fun reserveSurfaces(keys: List<String>) {
             pendingSurfaceKeys = keys.joinToString(",")
+        }
+
+        private fun pingTimeout(timeoutMs: Int) = timeoutMs.coerceIn(250, 3_500)
+
+        private fun pingResult(raw: Result): Result =
+            if (raw.success && !isCurrentProtocolResponse(raw.response)) {
+                Result(false, "stale core protocol · ${raw.response}")
+            } else raw
+
+        /** No credentials means not ready. Transport failures propagate to the status reader. */
+        internal fun pingExisting(context: Context, timeoutMs: Int = 500): Boolean? {
+            val token = CoreAuthTokenStore(context).existingToken() ?: return false
+            // Reuse the registered broker. An app UID may not reach a shell socket directly.
+            val socket = CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, pingTimeout(timeoutMs))
+            val raw = exchange(socket, token, "ping") ?: return null
+            return pingResult(raw).success
+        }
+
+        private fun exchange(
+            connection: CoreLocalTransport.Connection,
+            authToken: String,
+            command: String,
+        ): Result? = connection.use { socket ->
+            val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
+            writer.write(authToken)
+            writer.write('|'.code)
+            writer.write(command)
+            writer.write("\n")
+            writer.flush()
+            val response = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)).readLine().orEmpty()
+            if (response.isEmpty()) null else Result(response.startsWith("OK"), response)
         }
 
         const val CORE_PROTOCOL_VERSION = 27

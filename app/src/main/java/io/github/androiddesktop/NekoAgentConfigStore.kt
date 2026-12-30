@@ -22,8 +22,9 @@ class NekoAgentConfigStore(context: Context) {
         return vault.decode(encrypted).getString("key")
     }
 
-    internal fun put(id: String, record: JSONObject, secret: String? = null) {
+    internal fun put(id: String, record: JSONObject, secret: String? = null, resetOptions: Boolean = false) {
         val edit = prefs.edit().putString(RECORDS, records().put(id, record).toString())
+        if (resetOptions) edit.putString(OPTIONS, modelOptions().apply { remove(id) }.toString())
         if (secret != null) edit.putString("credential.$id", vault.encode(JSONObject().put("key", secret)))
         edit.apply()
     }
@@ -44,19 +45,37 @@ class NekoAgentConfigStore(context: Context) {
     internal fun withOptions(config: AgentEngine.Config, item: JSONObject): AgentEngine.Config {
         val value = modelOptions().optJSONObject(config.providerId)?.optJSONObject(config.model)
         val limit = value?.optInt("contextTokens") ?: 0
+        val nominal = item.optInt("contextTokens", 0)
+        val levels = item.optJSONArray("reasoningEfforts") ?: JSONArray()
+        val efforts = (0 until levels.length()).mapNotNull { levels.opt(it) as? String }
         return config.copy(
-            contextTokens = limit.takeIf { it > 0 } ?: item.optInt("contextTokens", 0),
+            contextTokens = limit.takeIf { it > 0 } ?: nominal,
+            contextOverride = limit,
+            contextLimit = nominal,
+            reasoningEffort = value?.optString("reasoningEffort").orEmpty(),
+            reasoningEfforts = if (efforts.isEmpty() && !config.chatgpt) HegimiModels.standardEfforts else efforts,
+            defaultReasoningEffort = (item.opt("defaultReasoningEffort") as? String).orEmpty(),
+            reserveTokens = value?.optInt("reserveTokens") ?: 0,
+            maxRounds = value?.optInt("maxRounds", 12) ?: 12,
+            historyTurns = value?.optInt("historyTurns") ?: 0,
             streamReplies = config.chatgpt || value?.optBoolean("streamReplies", true) != false,
             imageInput = item.optBoolean("imageInput", true) && (value?.optBoolean("imageInput", true) ?: true),
         )
     }
 
-    internal fun saveOptions(config: AgentEngine.Config) {
+    internal fun saveOptions(config: AgentEngine.Config, changes: JSONObject? = null) {
         val all = modelOptions()
         val provider = all.optJSONObject(config.providerId) ?: JSONObject()
-        provider.put(config.model, JSONObject().put("contextTokens", config.contextTokens)
+        val options = provider.optJSONObject(config.model) ?: JSONObject()
+        val update = changes ?: JSONObject().put("contextTokens", config.contextOverride)
+            .put("reasoningEffort", config.reasoningEffort)
+            .put("reserveTokens", config.reserveTokens)
+            .put("maxRounds", config.maxRounds)
+            .put("historyTurns", config.historyTurns)
             .put("imageInput", config.imageInput)
-            .put("streamReplies", config.streamReplies))
+            .put("streamReplies", config.streamReplies)
+        update.keys().forEach { key -> options.put(key, update.get(key)) }
+        provider.put(config.model, options)
         prefs.edit().putString(OPTIONS, all.put(config.providerId, provider).toString()).apply()
     }
 

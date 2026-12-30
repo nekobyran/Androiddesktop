@@ -419,7 +419,7 @@ import { installWorkbench } from "./official-workbench.js";
         plugins.update(opened ? (selected ? origin : section) : "");
         const enabled = plugins.modules.map(m => plugins.enabled(m.key));
         const key = JSON.stringify([next.sessionId, next.workspace, sessionPreviews, next.goals, enabled,
-          plugins.actions.key(section, next)]);
+          plugins.actions.key(section, next), section === "goals" && next.busy]);
         if (key !== renderKey) { renderKey = key; render(); }
       },
       preview(event) {
