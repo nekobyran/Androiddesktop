@@ -162,6 +162,7 @@ object KotlinDesignActionMenu {
         anchor: View,
         items: List<Item>,
         gravity: Int = Gravity.END,
+        point: android.graphics.Point? = null,
     ): Handle {
         require(items.isNotEmpty())
         val activity = anchor.context.findActivity()
@@ -186,10 +187,10 @@ object KotlinDesignActionMenu {
         }
         val rootLocation = IntArray(2).also(root::getLocationOnScreen)
         val anchorLocation = IntArray(2).also(anchor::getLocationOnScreen)
-        val anchorLeft = anchorLocation[0] - rootLocation[0]
-        val anchorTop = anchorLocation[1] - rootLocation[1]
-        val anchorRight = anchorLeft + anchor.width
-        val anchorBottom = anchorTop + anchor.height
+        val anchorLeft = anchorLocation[0] - rootLocation[0] + (point?.x ?: 0)
+        val anchorTop = anchorLocation[1] - rootLocation[1] + (point?.y ?: 0)
+        val anchorRight = anchorLeft + if (point == null) anchor.width else 0
+        val anchorBottom = anchorTop + if (point == null) anchor.height else 0
         val edgeInset = dp(8f)
         val rootGap = dp(8f)
         val fullHeight = minOf(contentHeight, (root.height - edgeInset * 2).coerceAtLeast(1))
@@ -321,7 +322,7 @@ object KotlinDesignActionMenu {
         val menuWidth = panel.measuredWidth.coerceIn(dp(176f), dp(360f)).coerceAtMost(availableWidth)
         val horizontalGravity = Gravity.getAbsoluteGravity(gravity, anchor.layoutDirection) and Gravity.HORIZONTAL_GRAVITY_MASK
         val desiredX = when (horizontalGravity) {
-            Gravity.CENTER_HORIZONTAL -> anchorLeft + (anchor.width - menuWidth) / 2
+            Gravity.CENTER_HORIZONTAL -> anchorLeft + (anchorRight - anchorLeft - menuWidth) / 2
             Gravity.RIGHT -> anchorRight - menuWidth
             else -> anchorLeft
         }
@@ -350,10 +351,11 @@ object KotlinDesignActionMenu {
             val item = (node as? Node.Action)?.item ?: return@forEachIndexed
             rowViews[index].setOnClickListener {
                 if (!item.enabled) return@setOnClickListener
-                handle.dismiss()
                 if (item.children.isNotEmpty()) {
-                    show(rowViews[index], item.children, Gravity.END)
+                    // Read the row's screen position before show() removes the previous menu.
+                    show(rowViews[index], item.children, Gravity.START)
                 } else {
+                    handle.dismiss()
                     item.onInvoke()
                 }
             }

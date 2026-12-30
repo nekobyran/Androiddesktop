@@ -91,6 +91,13 @@ class AndroidFileManagerController(
     val sharedRoot: File by lazy { Environment.getExternalStorageDirectory() }
     // Use the same root as direct listings even when Android aliases /data/user/0 to /data/data.
     val documentsRoot = File(activity.filesDir.canonicalFile, "documents")
+    val desktopRoot = File(documentsRoot, "桌面")
+    internal var desktopTrash: DesktopTrashSource? = null
+    private val directoryListeners = mutableSetOf<(String) -> Unit>()
+
+    internal fun addDirectoryListener(listener: (String) -> Unit) { directoryListeners += listener }
+    internal fun removeDirectoryListener(listener: (String) -> Unit) { directoryListeners -= listener }
+    internal fun directoryChanged(path: String) = directoryListeners.toList().forEach { it(path) }
     val aswDriveRoot: File by lazy { File(activity.filesDir.canonicalFile, "asw/prefix/drive_c").absoluteFile.normalize() }
     /** 需求 05：文件管理器的回收站。删除先移动到这里，清空或再次删除才真正落盘删除。 */
     val trashRoot: File by lazy { File(sharedRoot, ".androiddesktop-trash") }
@@ -107,6 +114,7 @@ class AndroidFileManagerController(
             Location("下载", "↓", publicDirectory(Environment.DIRECTORY_DOWNLOADS)),
             Location("文档", "▤", publicDirectory(Environment.DIRECTORY_DOCUMENTS)),
             Location("应用文档", "▤", documentsRoot.absolutePath),
+            Location("桌面文件", "▤", desktopRoot.absolutePath),
             Location("图片", "▧", publicDirectory(Environment.DIRECTORY_PICTURES)),
             Location("视频", "▶", publicDirectory(Environment.DIRECTORY_MOVIES)),
             Location("音乐", "♫", publicDirectory(Environment.DIRECTORY_MUSIC)),
@@ -307,6 +315,46 @@ class AndroidFileManagerController(
         }
         ioExecutor.execute {
             val result = runCatching { searchDirect(path, trimmed).withSort(sort) }
+            mainHandler.post { callback(result) }
+        }
+    }
+
+    private fun writableDirectory(path: String): File {
+        val dir = safeDirectFile(path)
+        if (isInTrash(dir.path) || isRestrictedPath(dir.path)) throw IOException("请在普通可写目录中新建项目")
+        if (isInsideSharedRoot(dir) && !hasBroadStorageAccess()) throw IOException("需要共享存储访问权限")
+        if (dir == desktopRoot && !dir.isDirectory && !dir.mkdirs()) throw IOException("无法创建桌面文件目录")
+        if (!dir.isDirectory) throw IOException("目标目录不存在")
+        return dir
+    }
+
+    internal fun createFile(parent: String, name: String, callback: (Result<File>) -> Unit) {
+        ioExecutor.execute {
+            val result = runCatching {
+                val valid = validateChildName(name) ?: throw IOException("文件名无效")
+                val file = File(writableDirectory(parent), valid)
+                if (!file.createNewFile()) throw IOException("同名项目已存在")
+                file
+            }
+            mainHandler.post { callback(result) }
+        }
+    }
+
+    internal fun desktopArchiveSources(paths: List<String>, callback: (Result<List<FileEntry>>) -> Unit) {
+        ioExecutor.execute {
+            val result = runCatching {
+                val directory = writableDirectory(desktopRoot.path)
+                val sources = if (paths.isNotEmpty()) paths.distinct() else {
+                    directory.listFiles()?.map { it.path }?.sorted() ?: throw IOException("无法读取桌面文件")
+                }
+                sources.map { path ->
+                    val file = safeDirectFile(path)
+                    if (!file.canRead() || isInTrash(file.path) || isRestrictedPath(file.path)) {
+                        throw IOException("无法直接读取：${file.name}")
+                    }
+                    directEntry(file)
+                }
+            }
             mainHandler.post { callback(result) }
         }
     }
@@ -689,10 +737,12 @@ class AndroidFileManagerController(
     }
 
     private fun listDirect(path: String): DirectoryListing {
-        val directory = safeDirectFile(path)
+        val directory = if (path == desktopRoot.path) writableDirectory(path) else safeDirectFile(path)
         // 回收站目录按需创建，保证首次点开「回收站」不是一条「目录不存在」错误。
         val trashCanonical = trashRoot.canonicalPath
-        if (directory.path == trashCanonical && !directory.exists()) directory.mkdirs()
+        if (directory.path == trashCanonical && !directory.exists() && hasBroadStorageAccess()) {
+            if (!directory.mkdirs() && !directory.isDirectory) throw IOException("无法打开回收站目录")
+        }
         if (isInsideSharedRoot(directory) && !hasBroadStorageAccess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             throw SecurityException("需要授予全部文件访问权限后才能读取共享存储")
         }

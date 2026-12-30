@@ -245,6 +245,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val officeSourceKeys get() = this@MainActivity.officeSourceKeys
         val officeFilePicker get() = this@MainActivity.officeFilePicker
         val pendingBrowserTabs get() = this@MainActivity.pendingBrowserTabs
+        val desktopFiles = DesktopFileActions(this)
         val fileManagerController get() = this@MainActivity.fileManagerController
         val fileApplicationRouter get() = this@MainActivity.fileApplicationRouter
         val internalSpreadsheetPackage get() = this@MainActivity.internalSpreadsheetPackage
@@ -2129,6 +2130,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         settingsPanels.clear()
         idePanels.values.toList().forEach { it.dispose() }
         idePanels.clear()
+        desktopHost.desktopFiles.dispose()
         if (fileManagerControllerDelegate.isInitialized()) fileManagerController.dispose()
         if (fileApplicationRouterDelegate.isInitialized()) fileApplicationRouter.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }

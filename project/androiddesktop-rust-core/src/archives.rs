@@ -165,9 +165,6 @@ fn create(
     destination: &Path,
     progress: &mut Progress<'_>,
 ) -> ArchiveResult<()> {
-    if sources.is_empty() {
-        return Err("请选择要压缩的文件".into());
-    }
     let parent = destination
         .parent()
         .ok_or("缺少目标目录")?
@@ -1065,6 +1062,9 @@ fn command(request: &str, progress: &mut Progress<'_>) -> ArchiveResult<String> 
                         .ok_or_else(|| "无效压缩项目".to_owned())
                 })
                 .collect::<ArchiveResult<Vec<_>>>()?;
+            if sources.is_empty() && request.get("allowEmpty").and_then(Value::as_bool) != Some(true) {
+                return Err("请选择要压缩的文件".into());
+            }
             create(&sources, Path::new(field("destination")?), progress)?;
             Ok("{}".into())
         }

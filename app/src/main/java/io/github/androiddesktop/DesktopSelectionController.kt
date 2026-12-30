@@ -71,24 +71,24 @@ class DesktopSelectionController(
     /** 本次按下是否已经弹出过长按菜单，抬手时不再重复弹。 */
     private var contextShown = false
 
-    fun install(onPointer: (Float, Float) -> Unit = { _, _ -> }) {
+    fun install() {
         if (!overlayInstalled) {
-        overlayInstalled = true
-        desktop.overlay.add(overlay)
-        desktop.addOnLayoutChangeListener { _, _, _, right, bottom, _, _, _, _ -> overlay.setBounds(0, 0, right - desktop.left, bottom - desktop.top) }
-        overlay.setBounds(0, 0, desktop.width, desktop.height)
-        }
-        desktop.setOnTouchListener { _, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_UP) onPointer(event.x, event.y)
-            if (!enabled()) return@setOnTouchListener false
-            // 鼠标右键按下：桌面空白处直接弹上下文菜单；落在图标上时由图标自己的
-            // OnContextClickListener 处理，这里只吞掉事件避免误触框选。
-            if (event.buttonState and MotionEvent.BUTTON_SECONDARY != 0) {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN && !hitsItem(event.x, event.y)) {
-                    onEmptyContextClick?.invoke(event.x, event.y)
-                }
-                return@setOnTouchListener true
+            overlayInstalled = true
+            desktop.overlay.add(overlay)
+            desktop.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                overlay.setBounds(0, 0, right - left, bottom - top)
             }
+            overlay.setBounds(0, 0, desktop.width, desktop.height)
+        }
+        var secondary = false
+        desktop.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                secondary = event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
+                if (secondary && !hitsItem(event.x, event.y)) onEmptyContextClick?.invoke(event.x, event.y)
+            }
+            if (secondary) return@setOnTouchListener true
+            // 手机桌面的触摸长按和滑动仍交给 MobileHomeGestureLayout。
+            if (!enabled()) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     anchorX = event.x; anchorY = event.y; active = false; contextShown = false
@@ -137,9 +137,8 @@ class DesktopSelectionController(
         }
         // 右键通常以 ACTION_BUTTON_PRESS 的 generic motion 到达，不会走 onTouch。
         desktop.setOnGenericMotionListener { _, event ->
-            if (!enabled() || event.actionMasked != MotionEvent.ACTION_BUTTON_PRESS) return@setOnGenericMotionListener false
+            if (event.actionMasked != MotionEvent.ACTION_BUTTON_PRESS) return@setOnGenericMotionListener false
             if (event.buttonState and MotionEvent.BUTTON_SECONDARY == 0) return@setOnGenericMotionListener false
-            onPointer(event.x, event.y)
             if (!hitsItem(event.x, event.y)) onEmptyContextClick?.invoke(event.x, event.y)
             true
         }
@@ -162,7 +161,7 @@ class DesktopSelectionController(
             val origin = IntArray(2); view.getLocationOnScreen(origin)
             val item = RectF((origin[0] - base[0]).toFloat(), (origin[1] - base[1]).toFloat(),
                 (origin[0] - base[0] + view.width).toFloat(), (origin[1] - base[1] + view.height).toFloat())
-            if (view.isShown && RectF.intersects(box, item)) selected.add(id)
+            if (id != RecycleBinStore.ICON_ID && view.isShown && RectF.intersects(box, item)) selected.add(id)
         }
         onSelectionChanged(selected.toSet())
         overlay.invalidateSelf()

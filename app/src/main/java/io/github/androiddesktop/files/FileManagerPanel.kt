@@ -41,6 +41,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import androidx.appcompat.widget.TooltipCompat
 import androidx.drawerlayout.widget.DrawerLayout
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -151,6 +152,8 @@ class FileManagerPanel(
     private lateinit var listView: RecyclerView
     private lateinit var listMessageHost: FrameLayout
     private val directoryAdapter = FileListAdapter()
+    private val shortcutAdapter = DesktopTrashAdapter()
+    private val trashList by lazy { ConcatAdapter(directoryAdapter, shortcutAdapter) }
     private val archives by lazy {
         ArchiveDialogs(activity, controller, dialogHost, onOpenFile, ::refresh, ::showOperationError)
     }
@@ -203,6 +206,10 @@ class FileManagerPanel(
     /** 侧栏位置条目：Material 图标 + 文案 + 选中状态底衬。 */
     private class LocationItem(val row: LinearLayout, val label: TextView, val icon: ImageView)
 
+    private val directoryListener: (String) -> Unit = { path ->
+        if (!disposed && currentPath == path) refresh()
+    }
+
     private val accessListener: (AndroidFileManagerController.AccessState) -> Unit = {
         if (!disposed) updateAccessBar()
     }
@@ -212,6 +219,7 @@ class FileManagerPanel(
         setBackgroundColor(Material3Tokens.SurfaceContainerLow)
         setPadding(dp(6), dp(6), dp(6), dp(6))
         controller.addAccessListener(accessListener)
+        controller.addDirectoryListener(directoryListener)
         sort = loadSortPreference()
         toolbar = buildToolbar()
         pathView.setMobileLayout(mobile)
@@ -498,7 +506,7 @@ class FileManagerPanel(
             if (preview || !mobile && shortLayout) compactPreview = false
             applyResponsiveLayout()
             if (hadPreview != previewPane.isVisible && previewEntry != null) showPreview(previewEntry)
-            directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
+            listView.adapter?.let { it.notifyItemRangeChanged(0, it.itemCount) }
         }
         if (!compact) sidebar.layoutParams.width = sidebarWidth
         if (preview) previewPane.layoutParams.width = previewWidth
@@ -660,6 +668,7 @@ class FileManagerPanel(
         archives.dispose()
         searchRunnable?.let(mainHandler::removeCallbacks)
         controller.removeAccessListener(accessListener)
+        controller.removeDirectoryListener(directoryListener)
         onLocationChanged = null
         onOpenDirectoryTab = null
     }
@@ -820,13 +829,9 @@ class FileManagerPanel(
             }
             if (!sortButton.isVisible || mobile && !phoneDock.isVisible) items += KotlinDesignActionMenu.Item(10, "排序", iconRes = R.drawable.ic_sort_24, children = sortItems())
             if (selectionMode == null) {
-                items += KotlinDesignActionMenu.Item(3, "新建文件夹", iconRes = R.drawable.ic_folder_add_24) { showCreateFolderDialog() }
-                items += KotlinDesignActionMenu.Item(4, "粘贴", iconRes = R.drawable.ic_paste_24, enabled = fileClipboard != null) { pasteClipboard() }
+                items += directoryActions()
                 items += KotlinDesignActionMenu.Item(5, if (multiSelectMode) "取消多选" else "多选", iconRes = R.drawable.ic_select_all_24) {
                     if (multiSelectMode) exitMultiSelect() else enterMultiSelect()
-                }
-                items += KotlinDesignActionMenu.Item(6, "创建 ZIP", iconRes = R.drawable.ic_archive_24, enabled = zipListingPath != null) {
-                    zipListingPath?.let { archives.create(it, directoryAdapter.currentList) }
                 }
             }
             if (!accessBar.isVisible && accessButton.isVisible) {
@@ -894,6 +899,30 @@ class FileManagerPanel(
             clipToPadding = false
             setPadding(0, dp(4), 0, dp(4))
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            if (selectionMode == null) {
+                setOnTouchListener { _, event ->
+                    if (event.actionMasked != MotionEvent.ACTION_DOWN ||
+                        !event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) ||
+                        findChildViewUnder(event.x, event.y) != null
+                    ) return@setOnTouchListener false
+                    showDirectoryMenu(android.graphics.Point(event.x.toInt(), event.y.toInt()))
+                    true
+                }
+                setOnGenericMotionListener { _, event ->
+                    if (event.actionMasked != MotionEvent.ACTION_BUTTON_PRESS ||
+                        event.actionButton != MotionEvent.BUTTON_SECONDARY ||
+                        findChildViewUnder(event.x, event.y) != null
+                    ) return@setOnGenericMotionListener false
+                    if (!KotlinDesignActionMenu.isOpen) {
+                        showDirectoryMenu(android.graphics.Point(event.x.toInt(), event.y.toInt()))
+                    }
+                    true
+                }
+                setOnContextClickListener {
+                    if (!KotlinDesignActionMenu.isOpen) showDirectoryMenu(android.graphics.Point(width / 2, height / 2))
+                    true
+                }
+            }
         }
         listMessageHost = FrameLayout(activity)
         listHost.addView(listView, FrameLayout.LayoutParams(-1, -1))
@@ -1150,7 +1179,7 @@ class FileManagerPanel(
         label == "音乐" -> R.drawable.ic_music_note_24
         label == "应用文档" -> R.drawable.ic_desktop_file_description_24
         label == "文档" -> R.drawable.ic_desktop_file_description_24
-        label == "此电脑" -> R.drawable.ic_desktop_24
+        label == "此电脑" || label == "桌面文件" -> R.drawable.ic_desktop_24
         else -> R.drawable.ic_folder_24
     }
 
@@ -1265,6 +1294,8 @@ class FileManagerPanel(
         val requestPath = currentPath
         zipListingPath = null
         setActionEnabled(zipButton, false)
+        createFolderButton?.let { setActionEnabled(it, false) }
+        updatePasteButton()
         showLoading(if (query.isEmpty()) "正在读取目录…" else "正在搜索…")
         val callback: (Result<AndroidFileManagerController.DirectoryListing>) -> Unit = callback@{ result ->
             if (disposed || requestGeneration != generation) return@callback
@@ -1275,8 +1306,12 @@ class FileManagerPanel(
                 pathView.show(currentPath)
                 renderListing(listing, query) {
                     if (!disposed && generation == requestGeneration && currentPath == requestPath) {
-                        zipListingPath = listing.path
-                        setActionEnabled(zipButton, true)
+                        val normal = !controller.isInTrash(listing.path)
+                        createFolderButton?.let { setActionEnabled(it, normal) }
+                        if (normal && !isRestrictedPath(listing.path)) {
+                            zipListingPath = listing.path
+                            setActionEnabled(zipButton, true)
+                        }
                     }
                 }
                 updateNavigationButtons()
@@ -1285,7 +1320,12 @@ class FileManagerPanel(
                 updateNavigationButtons()
             }
         }
-        if (query.isEmpty()) controller.listDirectory(currentPath, sort, callback) else controller.search(currentPath, query, sort, callback)
+        when {
+            requestPath == controller.trashRoot.path && selectionMode == null && !controller.hasBroadStorageAccess() ->
+                callback(Result.success(AndroidFileManagerController.DirectoryListing(requestPath, controller.sharedRoot.path, emptyList())))
+            query.isEmpty() -> controller.listDirectory(requestPath, sort, callback)
+            else -> controller.search(requestPath, query, sort, callback)
+        }
     }
 
     private fun scheduleSearch() {
@@ -1299,6 +1339,14 @@ class FileManagerPanel(
             listing.entries.filter { it.isDirectory || mode.extensions.isEmpty() ||
                 it.name.substringAfterLast('.', "").lowercase(Locale.ROOT) in mode.extensions }
         } ?: listing.entries
+        val showTrash = selectionMode == null && listing.path == controller.trashRoot.path
+        if (showTrash) {
+            shortcutAdapter.show(desktopTrashRows(controller.desktopTrash, query))
+            if (listView.adapter !== trashList) listView.adapter = trashList
+        } else if (listView.adapter !== directoryAdapter) {
+            listView.adapter = directoryAdapter
+            shortcutAdapter.show(emptyList())
+        }
         directoryAdapter.submitList(visibleEntries) { onCommitted() }
         previewEntry?.let { old ->
             val refreshed = visibleEntries.firstOrNull { it.path == old.path }
@@ -1327,13 +1375,17 @@ class FileManagerPanel(
             selectedPaths.retainAll(existing)
         }
         listMessageHost.removeAllViews()
-        if (visibleEntries.isEmpty()) {
+        if (visibleEntries.isEmpty() && (!showTrash || shortcutAdapter.itemCount == 0)) {
             listMessageHost.addView(DirectoryMessage(activity, query))
         }
         val dirs = visibleEntries.count { it.isDirectory }
         val files = visibleEntries.size - dirs
         statusView.text = buildString {
-            append("${visibleEntries.size} 个项目 · $dirs 个文件夹 · $files 个文件")
+            val desktopCount = if (showTrash) shortcutAdapter.shortcutCount else 0
+            append("${visibleEntries.size + desktopCount} 个项目")
+            if (desktopCount > 0) append(" · $desktopCount 个桌面项目")
+            if (showTrash && !accessBar.isVisible && accessButton.isVisible) append(" · 可在更多选项中授权查看回收文件")
+            if (!showTrash || visibleEntries.isNotEmpty()) append(" · $dirs 个文件夹 · $files 个文件")
             listing.searchedNodes?.let { append(" · 已扫描 $it 项") }
             if (isRestrictedPath(currentPath)) append(" · Android 受限目录")
         }
@@ -1359,8 +1411,56 @@ class FileManagerPanel(
         }
     }
 
-    /** Both DocumentsUI presentations share one interaction contract and one thumbnail binding. */
-    private inner class DocumentHolder(view: View, private val grid: Boolean) : RecyclerView.ViewHolder(view) {
+    private inner class DesktopTrashAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        private var rows: List<DesktopTrashRow> = emptyList()
+        var shortcutCount = 0
+            private set
+
+        fun show(items: List<DesktopTrashRow>) {
+            rows = items
+            shortcutCount = items.count { it.entry != null }
+            notifyDataSetChanged()
+        }
+
+        override fun getItemCount() = rows.size
+        override fun getItemViewType(position: Int): Int = when {
+            rows[position].entry == null -> VIEW_TYPE_ACTION
+            gridMode -> VIEW_TYPE_GRID
+            else -> VIEW_TYPE_LIST
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, type: Int): RecyclerView.ViewHolder {
+            if (type == VIEW_TYPE_ACTION) {
+                val button = BuiltinMaterialActions.text(activity).apply {
+                    layoutParams = RecyclerView.LayoutParams(-1, -2)
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                    iconTint = ColorStateList.valueOf(Material3Tokens.Primary)
+                    isAllCaps = false
+                }
+                return object : RecyclerView.ViewHolder(button) {}
+            }
+            val grid = type == VIEW_TYPE_GRID
+            return DocumentHolder(activity.layoutInflater.documentRow(parent, grid), grid, shortcut = true)
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val row = rows[position]
+            if (holder is DocumentHolder) {
+                holder.bindShortcut(row)
+            } else {
+                (holder.itemView as MaterialButton).apply {
+                    text = row.label
+                    setIconResource(row.icon)
+                    setOnClickListener { row.action() }
+                }
+            }
+        }
+    }
+
+    /** 回收站的快捷方式也使用相同的 DocumentsUI 列表行、表格列和网格卡片。 */
+    private inner class DocumentHolder(view: View, private val grid: Boolean, shortcut: Boolean = false) :
+        RecyclerView.ViewHolder(view) {
         private lateinit var entry: AndroidFileManagerController.FileEntry
         private val glyph = view.findViewById<ImageView>(if (grid) R.id.icon_mime_lg else R.id.icon_mime)
         private val thumbnail = view.findViewById<ImageView>(R.id.icon_thumb)
@@ -1381,10 +1481,37 @@ class FileManagerPanel(
         private var thumbGeneration = 0
 
         init {
+            // 单行居中的网格标题按卡片可用宽度排版，窗口首次绘制前也不依赖水平滚动校正。
+            if (grid) title.setHorizontallyScrolling(false)
             more.isVisible = selectionMode == null
-            more.setOnClickListener { showEntryMenu(it, entry) }
             selectedIcon.imageTintList = ColorStateList.valueOf(Material3Tokens.Primary)
-            bindInteractions(view)
+            if (!shortcut) {
+                more.setOnClickListener { showEntryMenu(it, entry) }
+                bindInteractions(view)
+            }
+        }
+
+        fun bindShortcut(row: DesktopTrashRow) {
+            val shortcut = requireNotNull(row.entry)
+            itemView.contentDescription = "${shortcut.title} · ${row.label}"
+            title.text = shortcut.title
+            title.setTextColor(Material3Tokens.OnSurface)
+            metadata.setTextColor(Material3Tokens.OnSurfaceVariant)
+            val label = if (grid) row.label.removePrefix("桌面") else row.label
+            val deleted = if (grid) DateFormat.format("yy-MM-dd", Date(shortcut.deletedAt)).toString()
+                else formatDate(shortcut.deletedAt)
+            bindDetails(label, "", deleted)
+            gridChoice?.isVisible = false
+            selectedIcon.alpha = 0f
+            card.setCardBackgroundColor(Material3Tokens.PrimaryContainer)
+            glyph.setImageResource(row.icon)
+            glyph.imageTintList = ColorStateList.valueOf(Material3Tokens.OnPrimaryContainer)
+            if (!grid) glyph.setPadding(dp(5), dp(5), dp(5), dp(5))
+            more.contentDescription = "回收站操作 ${shortcut.title}"
+            more.setOnClickListener { row.action() }
+            itemView.setOnClickListener { row.action() }
+            itemView.setOnLongClickListener { it.performClick() }
+            itemView.setOnContextClickListener { it.performClick() }
         }
 
         private fun bindInteractions(view: View) = with(view) {
@@ -1410,7 +1537,9 @@ class FileManagerPanel(
                 true
             }
             setOnContextClickListener {
-                if (selectionMode != null) false else { showEntryMenu(this, entry); true }
+                if (selectionMode != null) return@setOnContextClickListener false
+                if (!KotlinDesignActionMenu.isOpen) showEntryMenu(this, entry)
+                true
             }
             var mouseDown = false
             var startX = 0f
@@ -1419,6 +1548,10 @@ class FileManagerPanel(
             setOnTouchListener { target, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        if (selectionMode == null && event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
+                            showEntryMenu(target, entry, android.graphics.Point(event.x.toInt(), event.y.toInt()))
+                            return@setOnTouchListener true
+                        }
                         if (!mobile && entry.isDirectory && event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
                             onOpenDirectoryTab?.let { open ->
                                 open(entry.path)
@@ -1480,7 +1613,11 @@ class FileManagerPanel(
             metadata.setTextColor(if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant)
             val kind = if (value.isDirectory) "文件夹" else fileType(value.name)
             val bytes = if (value.isDirectory) "" else value.size?.let(::formatBytes).orEmpty()
-            val modified = formatDate(value.modifiedAt)
+            bindDetails(kind, bytes, formatDate(value.modifiedAt))
+            if (newItem) bindThumbnail(value)
+        }
+
+        private fun bindDetails(kind: String, bytes: String, modified: String) {
             columns?.isVisible = detailedList
             date?.text = modified
             type?.text = kind
@@ -1503,7 +1640,6 @@ class FileManagerPanel(
                     else -> resources.getDimensionPixelSize(R.dimen.files_ui_list_item_height_m3)
                 }
             }
-            if (newItem) bindThumbnail(value)
         }
 
         private fun bindThumbnail(value: AndroidFileManagerController.FileEntry) {
@@ -1553,6 +1689,7 @@ class FileManagerPanel(
 
     private fun renderError(message: String) {
         if (previewEntry != null) clearPreview()
+        if (listView.adapter !== directoryAdapter) listView.adapter = directoryAdapter
         directoryAdapter.submitList(emptyList())
         listMessageHost.removeAllViews()
         val box = LinearLayout(activity).apply {
@@ -1623,7 +1760,11 @@ class FileManagerPanel(
             )
         } else {
             val granted = controller.hasBroadStorageAccess()
-            accessText.text = if (granted) "共享存储：已获得文件访问权限" else "共享存储需要“所有文件访问权限”才能像桌面文件管理器一样浏览目录"
+            accessText.text = when {
+                granted -> "已获得共享存储访问权限"
+                currentPath == controller.trashRoot.path -> "桌面项目可直接还原。授权后可查看共享存储中的回收文件。"
+                else -> "共享存储需要“所有文件访问权限”才能像桌面文件管理器一样浏览目录"
+            }
             accessButton.visibility = if (granted) View.GONE else View.VISIBLE
             accessButton.text = "授权"
             accessButton.setOnClickListener { controller.requestBroadStorageAccess() }
@@ -1664,7 +1805,7 @@ class FileManagerPanel(
         return layout to input
     }
 
-    private fun showCreateFolderDialog() {
+    private fun showCreateFolderDialog(directory: String = currentPath) {
         val (inputLayout, input) = materialNameInput("文件夹名称")
         dialogHost.showDesktopMaterialDialog(
             DesktopMaterialDialogSpec(
@@ -1672,10 +1813,10 @@ class FileManagerPanel(
                 content = inputLayout,
                 negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
                 positiveAction = DesktopMaterialDialogAction("create", "创建") {
-                    controller.createFolder(currentPath, input.text?.toString().orEmpty()) { result ->
+                    controller.createFolder(directory, input.text?.toString().orEmpty()) { result ->
                         result.onSuccess {
                             DesktopFeedback.show(this@FileManagerPanel, "文件夹已创建")
-                            refresh()
+                            controller.directoryChanged(directory)
                         }.onFailure { showOperationError("创建失败", it) }
                     }
                 },
@@ -1721,6 +1862,7 @@ class FileManagerPanel(
                     controller.delete(entry) { result ->
                         result.onSuccess {
                             DesktopFeedback.show(this@FileManagerPanel, if (permanent) "已永久删除" else "已移入回收站")
+                            if (!permanent) controller.directoryChanged(controller.trashRoot.path)
                             refresh()
                         }.onFailure { showOperationError("删除失败", it) }
                     }
@@ -1807,10 +1949,11 @@ class FileManagerPanel(
 
     private fun updatePasteButton() {
         if (!::pasteButton.isInitialized) return
-        setActionEnabled(pasteButton, fileClipboard != null)
+        setActionEnabled(pasteButton, fileClipboard != null && !controller.isInTrash(currentPath))
     }
 
     private fun pasteClipboard() {
+        if (controller.isInTrash(currentPath)) return
         val (cut, paths) = fileClipboard ?: return
         if (paths.isEmpty()) return
         val destination = currentPath
@@ -1867,6 +2010,7 @@ class FileManagerPanel(
                             if (--remaining == 0) {
                                 exitMultiSelect()
                                 refresh()
+                                if (!permanent && failed < entries.size) controller.directoryChanged(controller.trashRoot.path)
                                 val done = if (permanent) "已永久删除" else "已移入回收站"
                                 DesktopFeedback.show(this@FileManagerPanel, if (failed == 0) done else "删除完成，$failed 项失败", longDuration = failed > 0)
                             }
@@ -1938,12 +2082,48 @@ class FileManagerPanel(
         }
     }
 
-    private fun showEntryMenu(anchor: View, entry: AndroidFileManagerController.FileEntry) {
+    private fun directoryActions(directory: String = currentPath): List<KotlinDesignActionMenu.Item> {
+        if (controller.isInTrash(directory) || createFolderButton?.isEnabled != true) return emptyList()
+        val direct = !isRestrictedPath(directory)
+        val actions = creationItems(
+            onFolder = { showCreateFolderDialog(directory) },
+            onFile = if (!direct) null else { kind ->
+                showNewFileDialog(activity, dialogHost, controller, directory, kind) { file ->
+                    DesktopFeedback.show(this@FileManagerPanel, "已创建 ${file.name}")
+                }
+            },
+            onArchive = if (directory == currentPath && zipListingPath == directory) {
+                { archives.create(directory, directoryAdapter.currentList, selectedPaths.toList()) }
+            } else null,
+        )
+        if (fileClipboard == null || directory != currentPath) return actions
+        return actions + KotlinDesignActionMenu.Item(4, "粘贴", iconRes = R.drawable.ic_paste_24) { pasteClipboard() }
+    }
+
+    private fun showDirectoryMenu(point: android.graphics.Point) {
+        val actions = directoryActions() + listOf(
+            KotlinDesignActionMenu.Item(71, "排序", groupId = 1, iconRes = R.drawable.ic_sort_24, children = sortItems()),
+            KotlinDesignActionMenu.Item(72, if (gridMode) "列表视图" else "网格视图", groupId = 1,
+                iconRes = if (gridMode) R.drawable.ic_view_list_24 else R.drawable.ic_view_grid_24) { toggleViewMode() },
+            KotlinDesignActionMenu.Item(73, "刷新", groupId = 1, iconRes = R.drawable.ic_refresh_24) { refresh() },
+        )
+        KotlinDesignActionMenu.show(listView, actions, Gravity.START, point)
+    }
+
+    private fun showEntryMenu(
+        anchor: View,
+        entry: AndroidFileManagerController.FileEntry,
+        point: android.graphics.Point? = null,
+    ) {
         val items = buildList {
             if (controller.isInTrash(entry.path)) {
                 add(KotlinDesignActionMenu.Item(11, "还原", iconRes = R.drawable.ic_open_24) {
                     controller.restoreFromTrash(entry) { result ->
-                        result.onSuccess { DesktopFeedback.show(this@FileManagerPanel, "已还原"); refresh() }
+                        result.onSuccess {
+                            DesktopFeedback.show(this@FileManagerPanel, "已还原")
+                            controller.directoryChanged(controller.trashRoot.path)
+                            if (currentPath != controller.trashRoot.path) refresh()
+                        }
                             .onFailure { showOperationError("还原失败", it) }
                     }
                 })
@@ -1961,6 +2141,19 @@ class FileManagerPanel(
                 add(KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) { openFile(entry) })
                 add(KotlinDesignActionMenu.Item(5, "打开方式", iconRes = R.drawable.ic_open_24) { openFile(entry, choose=true) })
             }
+            if (entry.isDirectory) {
+                val actions = directoryActions(entry.path)
+                if (actions.isNotEmpty()) {
+                    add(KotlinDesignActionMenu.Item(14, "在此文件夹中新建", iconRes = R.drawable.ic_add_24, children = actions))
+                }
+            }
+            zipListingPath?.let { destination ->
+                val paths = if (entry.path in selectedPaths) selectedPaths.toList() else listOf(entry.path)
+                val label = if (paths.size > 1) "压缩选中项为 ZIP…" else "压缩为 ZIP…"
+                add(KotlinDesignActionMenu.Item(15, label, iconRes = R.drawable.ic_archive_24) {
+                    archives.create(destination, directoryAdapter.currentList, paths)
+                })
+            }
             // 回收站内改名会让还原索引失效，先把项目还原再改名。
             if (!controller.isInTrash(entry.path)) {
                 add(KotlinDesignActionMenu.Item(2, "重命名", iconRes = R.drawable.ic_edit_24) { showRenameDialog(entry) })
@@ -1971,12 +2164,12 @@ class FileManagerPanel(
             add(KotlinDesignActionMenu.Item(8, "剪切", iconRes = R.drawable.ic_edit_24) {
                 fileClipboard = true to listOf(entry.path); updatePasteButton(); DesktopFeedback.show(this@FileManagerPanel, "已剪切")
             })
-            if (fileClipboard != null) add(KotlinDesignActionMenu.Item(9, "粘贴到此处", iconRes = R.drawable.ic_copy_24) { pasteClipboard() })
+            if (fileClipboard != null && !controller.isInTrash(currentPath)) add(KotlinDesignActionMenu.Item(9, "粘贴到此处", iconRes = R.drawable.ic_copy_24) { pasteClipboard() })
             add(KotlinDesignActionMenu.Item(3, "复制路径", iconRes = R.drawable.ic_copy_24) { copyPath(entry.path) })
             add(KotlinDesignActionMenu.Item(6, "属性", iconRes = R.drawable.ic_desktop_file_description_24) { showFileDetails(entry) })
             add(KotlinDesignActionMenu.Item(4, "删除", iconRes = R.drawable.ic_delete_24, destructive = true) { confirmDelete(entry) })
         }
-        KotlinDesignActionMenu.show(anchor, items)
+        KotlinDesignActionMenu.show(anchor, items, if (point == null) Gravity.END else Gravity.START, point)
     }
 
     private fun openFile(entry: AndroidFileManagerController.FileEntry, choose: Boolean = false) {
@@ -2213,11 +2406,19 @@ class FileManagerPanel(
         val first = (listView.layoutManager as LinearLayoutManager).findFirstVisibleItemPosition()
         MaterialSurfaceControls.crossFade(listHost) {
             listView.layoutManager = if (gridMode) {
-                GridLayoutManager(activity, gridSpanCount)
+                GridLayoutManager(activity, gridSpanCount).apply {
+                    spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                        override fun getSpanSize(position: Int): Int {
+                            val localIndex = position - directoryAdapter.itemCount
+                            if (localIndex < 0 || listView.adapter === directoryAdapter) return 1
+                            return if (localIndex >= shortcutAdapter.shortcutCount) spanCount else 1
+                        }
+                    }
+                }
             } else {
                 LinearLayoutManager(activity)
             }
-            directoryAdapter.notifyDataSetChanged()
+            listView.adapter?.notifyDataSetChanged()
             if (first >= 0) listView.scrollToPosition(first)
         }
     }
@@ -2279,6 +2480,7 @@ class FileManagerPanel(
         const val SEARCH_DEBOUNCE_MS = 220L
         const val VIEW_TYPE_LIST = 0
         const val VIEW_TYPE_GRID = 1
+        const val VIEW_TYPE_ACTION = 2
         const val SORT_PREFS = "androiddesktop.file_manager"
         const val KEY_SORT_FIELD = "file_manager_sort_field"
         const val KEY_SORT_ASCENDING = "file_manager_sort_ascending"

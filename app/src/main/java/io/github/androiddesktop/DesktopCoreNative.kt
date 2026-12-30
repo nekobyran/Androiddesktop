@@ -178,6 +178,19 @@ object DesktopCoreNative {
     private external fun pageRange(total: Int, rows: Int, columns: Int, page: Int): Long
 
     @JvmStatic
+    external fun desktopItemsFitGrid(
+        stateJson: String,
+        columns: Int,
+        rows: Int,
+        oldPitchX: Int,
+        oldPitchY: Int,
+        oldPadding: Int,
+        pitchX: Int,
+        pitchY: Int,
+        padding: Int,
+    ): String
+
+    @JvmStatic
     external fun desktopItemsTransition(
         stateJson: String,
         action: Int,

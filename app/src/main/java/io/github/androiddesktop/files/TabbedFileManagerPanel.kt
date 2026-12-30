@@ -138,6 +138,18 @@ class TabbedFileManagerPanel(
         slots.forEach { (it.page as? FilesTabPage)?.panel?.setUltraCompactPickerLayout(compact) }
     }
 
+    internal fun containsDirectory(path: String) = slots.any { it.page.locationPath == path }
+
+    internal fun openOrSelectDirectory(path: String) {
+        val slot = slots.firstOrNull { it.page.locationPath == path }
+        if (slot == null) {
+            addTab(directory = path)
+        } else {
+            slot.tab.select()
+            openLocation(path)
+        }
+    }
+
     fun openLocation(path: String) {
         activeFilesPage?.panel?.openLocation(path)
     }
@@ -184,7 +196,7 @@ class TabbedFileManagerPanel(
             transfer?.panel != null -> FilesTabPage(requireNotNull(transfer.panel))
             else -> FilesTabPage(
                 FileManagerPanel(activity, controller, dialogHost, onMessage, onOpenFile,
-                    initialPath = directory ?: activeFilesPage?.panel?.locationPath?.takeIf { selectionMode != null }
+                    initialPath = transfer?.directory ?: directory ?: activeFilesPage?.panel?.locationPath?.takeIf { selectionMode != null }
                         ?: controller.sharedRoot.absolutePath,
                     selectionMode = selectionMode).apply {
                     setShortPickerLayout(shortPickerLayout)
@@ -592,7 +604,10 @@ class FileTabTransfer private constructor(
     internal val folder: DesktopFolderTab?,
     /** Screen rect the chip occupied when the user released it; null for keyboard/programmatic handoff. */
     val launchOriginRect: RectF?,
+    internal val directory: String? = null,
 ) {
+    internal constructor(directory: String) : this(null, null, null, directory)
+
     internal constructor(panel: FileManagerPanel, launchOriginRect: RectF? = null) :
         this(panel, null, launchOriginRect)
 

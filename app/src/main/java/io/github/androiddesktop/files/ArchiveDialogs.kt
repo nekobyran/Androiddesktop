@@ -296,6 +296,7 @@ internal class ArchiveDialogs(
         directory: String,
         entries: List<AndroidFileManagerController.FileEntry>,
         preselect: List<String> = emptyList(),
+        onCreated: (File) -> Unit = {},
     ) {
         if (closed) return
         val name = createDesktopMaterialTextField(activity, "ZIP 文件名", "压缩文件.zip")
@@ -304,7 +305,7 @@ internal class ArchiveDialogs(
         val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(name.layout)
-            addView(TextView(activity).apply { text = "选择文件或文件夹（仅支持应用可直接访问的位置）" })
+            addView(TextView(activity).apply { text = if (preselect.isEmpty()) "选择文件或文件夹，不勾选时创建空 ZIP" else "选择要压缩的文件或文件夹" })
             addView(listView("archive-create-list").apply {
                 adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                     override fun getItemCount() = entries.size
@@ -336,12 +337,18 @@ internal class ArchiveDialogs(
             negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
             positiveAction = DesktopMaterialDialogAction("create", "创建", dismissAfterClick = false) { handle ->
                 val filename = name.input.text?.toString()?.trim().orEmpty()
-                if (selection.isEmpty() || filename.isEmpty() || filename == "." || filename == ".." || filename.contains('/') || filename.contains('\\')) {
+                if ((selection.isEmpty() && preselect.isNotEmpty()) || filename.isEmpty() || filename == "." || filename == ".." || filename.contains('/') || filename.contains('\\')) {
                     onError("创建 ZIP", IllegalArgumentException("请选择项目并填写有效文件名"))
                 } else {
                     handle.dismiss()
                     val target = File(directory, if (filename.endsWith(".zip", true)) filename else "$filename.zip")
-                    execute("创建 ZIP", JSONObject().put("action", "create").put("sources", JSONArray(selection.toList())).put("destination", target.absolutePath), refreshOnStop = true) { DesktopFeedback.show(activity.window.decorView, "ZIP 已创建"); onChanged() }
+                    val request = JSONObject().put("action", "create").put("sources", JSONArray(selection.toList()))
+                        .put("allowEmpty", preselect.isEmpty()).put("destination", target.absolutePath)
+                    execute("创建 ZIP", request, refreshOnStop = true) {
+                        DesktopFeedback.show(activity.window.decorView, "ZIP 已创建")
+                        onCreated(target)
+                        onChanged()
+                    }
                 }
             }, preferredHeightDp = 500))
     }

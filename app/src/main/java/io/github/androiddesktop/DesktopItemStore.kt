@@ -84,6 +84,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
     private var prefs = appContext.getSharedPreferences(prefsNameFor(profile), Context.MODE_PRIVATE)
     private var cachedState: String? = null
     private var cachedRecords: List<DesktopItemRecord> = emptyList()
+    private var cachedGrid: List<DesktopItemRecord> = emptyList()
     private val currentUserId = android.os.Process.myUid() / 100_000
 
     init {
@@ -132,12 +133,16 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
     fun adoptItemsFrom(other: DesktopItemStore): Boolean {
         if (prefs.getBoolean(KEY_ADOPTED, false)) return false
         val source = other.rawState()
-        val hasSource = DesktopCoreNative.desktopItemIds(source).isNotEmpty()
+        val hasSource = other.load().isNotEmpty()
         if (load().isNotEmpty() || !hasSource) {
             prefs.edit().putBoolean(KEY_ADOPTED, true).commit()
             return false
         }
         val editor = prefs.edit().putBoolean(KEY_ADOPTED, true).putString(KEY_ITEMS, source)
+        for (key in listOf("gridPitchX", "gridPitchY", "gridPadding")) {
+            if (other.prefs.contains(key)) editor.putInt(key, other.prefs.getInt(key, 0))
+            else editor.remove(key)
+        }
         other.load().forEach { record ->
             if (other.prefs.getBoolean(customTitleKey(record.id), false)) {
                 editor.putBoolean(customTitleKey(record.id), true)
@@ -163,7 +168,7 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
                 parents.size == ids.size &&
                 data.size == ids.size * 4
         ) { "Desktop item state shape mismatch" }
-        return List(ids.size) { index ->
+        cachedGrid = List(ids.size) { index ->
             val offset = index * 4
             DesktopItemRecord(
                 id = ids[index],
@@ -176,8 +181,33 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
                 y = data[offset + 2],
                 userId = data[offset + 3],
             )
-        }.filterNot { RecycleBinStore.isSystemObjectId(it.id) }
-            .also { records -> cachedState = state; cachedRecords = records }
+        }
+        cachedRecords = cachedGrid.filterNot { RecycleBinStore.isSystemObjectId(it.id) }
+        cachedState = state
+        return cachedRecords
+    }
+
+    /** Root rendering includes the system shortcut. User operations (delete, group, export) do not. */
+    internal fun gridItems(): List<DesktopItemRecord> {
+        load()
+        return cachedGrid
+    }
+
+    internal fun addRecycleBin(title: String, x: Int, y: Int) {
+        transition(ACTION_ADD_APP, id = RecycleBinStore.ICON_ID, title = title,
+            packageName = RecycleBinStore.ICON_ID, value0 = x, value1 = y)
+    }
+
+    /** Save the grid pitch with the items, so resizing never packs manually placed icons. */
+    internal fun fitGrid(columns: Int, rows: Int, pitchX: Int, pitchY: Int, pad: Int) {
+        val oldX = prefs.getInt("gridPitchX", pitchX)
+        val oldY = prefs.getInt("gridPitchY", pitchY)
+        val oldPad = prefs.getInt("gridPadding", pad)
+        val state = DesktopCoreNative.desktopItemsFitGrid(
+            rawState(), columns, rows, oldX, oldY, oldPad, pitchX, pitchY, pad,
+        )
+        check(prefs.edit().putString(KEY_ITEMS, state).putInt("gridPitchX", pitchX)
+            .putInt("gridPitchY", pitchY).putInt("gridPadding", pad).commit())
     }
 
     fun addFolder(title: String, x: Int, y: Int): String {
@@ -462,6 +492,9 @@ class DesktopItemHost(
     private val onAddMobileWidget: () -> Unit = {},
     /** 桌面模式没有文件夹浮层，由宿主打开对应的文件管理器窗口。 */
     private val onOpenDesktopFolder: (DesktopItemRecord) -> Unit = {},
+    private val onOpenTrash: () -> Unit = {},
+    private val onTrashChanged: () -> Unit = {},
+    private val onArchiveDesktopFiles: ((List<String>) -> Unit)? = null,
 ) {
     private val preferredGap = dp(8)
     private val gridPadding = dp(12)
@@ -491,7 +524,7 @@ class DesktopItemHost(
     }
 
     /** 按配置的行列数把桌面图标重新吸附到网格。 */
-    fun applyGrid() {
+    fun applyGrid(pack: Boolean = true) {
         val metrics = currentMetrics()
         lastGridSignature = gridSignature(metrics)
         android.util.Log.i(
@@ -499,7 +532,9 @@ class DesktopItemHost(
             "gridDiag layer=${layer.width}x${layer.height} layerPad=${layer.paddingLeft},${layer.paddingTop},${layer.paddingRight},${layer.paddingBottom} " +
                 "cols=${metrics.columns} rows=${metrics.rows} pitch=${metrics.pitchX}x${metrics.pitchY} item=${metrics.itemWidth}x${metrics.itemHeight} gap=${metrics.gap} pad=${metrics.padding}",
         )
-        store.arrangeRoot(metrics.columns, metrics.itemWidth + metrics.gap, metrics.itemHeight + metrics.gap, metrics.padding)
+        ensureRecycleBin(metrics)
+        store.fitGrid(metrics.columns, metrics.rows, metrics.pitchX, metrics.pitchY, metrics.padding)
+        if (pack) store.arrangeRoot(metrics.columns, metrics.pitchX, metrics.pitchY, metrics.padding)
         refresh(animate = true)
     }
 
@@ -522,7 +557,8 @@ class DesktopItemHost(
                 "profileAdopt from=$previousProfile to=$profile",
             )
         }
-        refresh(animate = false)
+        gridAppliedAtSize = false
+        if (layer.width > 0 && layer.height > 0) reflowIfMetricsChanged() else refresh(animate = false)
         return true
     }
 
@@ -542,7 +578,6 @@ class DesktopItemHost(
     internal fun onLayerSizeChanged(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         reflowIfMetricsChanged()
-        if (recycleBinView != null) syncRecycleBinIcon()
         mobileSelection?.onHostLayoutChanged()
     }
 
@@ -552,11 +587,7 @@ class DesktopItemHost(
      */
     internal fun onChromeInsetsChanged() {
         if (layer.width <= 0 || layer.height <= 0) return
-        val signature = gridSignature(currentMetrics())
-        val gridWillReflow = !gridAppliedAtSize || signature != lastGridSignature
         reflowIfMetricsChanged()
-        // 网格步长没变时 applyGrid 不会跑，回收站仍要按新 padding 重新钳位。
-        if (!gridWillReflow) syncRecycleBinIcon()
         mobileSelection?.onHostLayoutChanged()
     }
 
@@ -570,7 +601,7 @@ class DesktopItemHost(
         val signature = gridSignature(metrics)
         if (gridAppliedAtSize && signature == lastGridSignature) return
         gridAppliedAtSize = true
-        applyGrid()
+        applyGrid(pack = false)
     }
 
     /**
@@ -643,7 +674,7 @@ class DesktopItemHost(
 
     fun setSelectedItems(ids: Set<String>) {
         if (mobileSelection?.isActive == true) return
-        selectedIds = ids
+        selectedIds = ids - RecycleBinStore.ICON_ID
     }
 
     /**
@@ -660,7 +691,7 @@ class DesktopItemHost(
             layer = layer,
             overlayLayer = overlayLayer,
             store = store,
-            itemViews = { itemViews },
+            itemViews = { itemViews - RecycleBinStore.ICON_ID },
             selectableRecords = {
                 store.load().filter(visibleItem).filter { it.parentFolderId == null }
             },
@@ -690,8 +721,7 @@ class DesktopItemHost(
         return ended
     }
 
-    /** 桌面回收站图标视图；常驻右下角，作为批量拖放落点。 */
-    private var recycleBinView: View? = null
+    private val recycleBinView: View? get() = itemViews[RecycleBinStore.ICON_ID]
 
     /** 移动桌面回收站始终可见；参数只用于拖动会话中把落点提到最前。 */
     fun setMobileRecycleBinVisible(visible: Boolean) {
@@ -735,6 +765,7 @@ class DesktopItemHost(
         }
         if (expanded.isEmpty()) return
         recycleBin.addRecords(expanded.values)
+        onTrashChanged()
         // 先移除叶子条目，再按由深到浅删除文件夹记录；Rust 的 removeItem 不接受 Folder。
         val expandedList = expanded.values.toList()
         expandedList.filter { it.kind != DesktopItemKind.Folder }.forEach { store.removeItem(it.id) }
@@ -806,9 +837,9 @@ class DesktopItemHost(
         // 切回桌面模式后旧批选不能再接收点击或继续挂工具栏。
         if (!mobileDrag()) mobileSelection?.finish()
         val generation = ++refreshGeneration
-        val records = store.load().filter(visibleItem)
-        val roots = records.filter { it.parentFolderId == null }
         val metrics = currentMetrics()
+        ensureRecycleBin(metrics)
+        val roots = store.gridItems().filter { it.parentFolderId == null && visibleItem(it) }
         // 格子尺寸变了就必须重建图标视图：refresh() 平时只改外框 LayoutParams，
         // 里面那个 ImageView 还留着按旧格子算出的尺寸，顶栏/Dock 让位后图标会溢出格子、压掉标签。
         val layoutSignature = listOf(metrics.itemWidth, metrics.itemHeight, mobileDrag(),
@@ -896,84 +927,27 @@ class DesktopItemHost(
             }
             if (popId == record.id) popItem(view)
         }
-        syncRecycleBinIcon(rebuildAll)
         mobileSelection?.onHostLayoutChanged()
     }
 
-    // The bin is a fixed system drop target, never a removable store entry.
-    private fun syncRecycleBinIcon(rebuild: Boolean = false) {
-        val metrics = currentMetrics()
-        val title = context.desktopText("回收站")
-        val occupied = store.load().filter { it.parentFolderId == null }.mapTo(mutableSetOf()) {
-            metrics.cellAt(it.x.toFloat(), it.y.toFloat())
-        }
-        val slot = (metrics.rows * metrics.columns - 1 downTo 0).first {
-            GridCell(it % metrics.columns, it / metrics.columns) !in occupied
-        }
-        val previous = recycleBinView
-        if (previous == null || rebuild || previous.contentDescription != title) {
-            previous?.let(layer::removeView)
-            val record = DesktopItemRecord(RecycleBinStore.ICON_ID, DesktopItemKind.App, title, userId = 0)
-            recycleBinView = buildRootItem(record, metrics).also {
-                layer.addView(it, FrameLayout.LayoutParams(metrics.itemWidth, metrics.itemHeight))
-            }
-        }
-        val view = requireNotNull(recycleBinView)
-        val params = view.layoutParams as FrameLayout.LayoutParams
-        if (params.leftMargin != metrics.x(slot) || params.topMargin != metrics.y(slot)) {
-            params.leftMargin = metrics.x(slot)
-            params.topMargin = metrics.y(slot)
-            view.layoutParams = params
-        }
-        if (layer.indexOfChild(view) != layer.childCount - 1) view.bringToFront()
+    private fun ensureRecycleBin(metrics: RootGridMetrics) {
+        if (store.gridItems().any { it.id == RecycleBinStore.ICON_ID }) return
+        val position = requireNotNull(freeRootPosition(metrics, GridCell(0, 0)))
+        store.addRecycleBin(context.desktopText("回收站"), position.first, position.second)
     }
 
-    private fun binCell(metrics: RootGridMetrics): GridCell? {
-        val params = recycleBinView?.layoutParams as? FrameLayout.LayoutParams ?: return null
-        return metrics.cellAt(params.leftMargin.toFloat(), params.topMargin.toFloat())
+    private fun binCell(metrics: RootGridMetrics) = currentRecord(RecycleBinStore.ICON_ID)?.let {
+        metrics.cellAt(it.x.toFloat(), it.y.toFloat())
     }
 
-    private fun showRecycleBinPanel() {
-        val entries = recycleBin.load()
-        if (entries.isEmpty()) {
-            DesktopFeedback.show(overlayLayer, "回收站是空的")
-            return
-        }
-        // 只列出顶层条目：文件夹的子孙跟随文件夹整体还原/删除，不单独出现在列表里。
-        val entryIds = entries.mapTo(hashSetOf<String>()) { it.id }
-        val topLevel = entries.filter { entry ->
-            val parent = entry.parentFolderId
-            parent == null || parent !in entryIds
-        }
-        val items = topLevel
-            .sortedByDescending { it.deletedAt }
-            .map { entry ->
-                val kindLabel = when (entry.kind) {
-                    DesktopItemKind.File -> "文件快捷方式"
-                    DesktopItemKind.Folder -> "文件夹"
-                    DesktopItemKind.App -> "应用快捷方式"
-                }
-                DesktopMaterialDialogItem(
-                    label = "${entry.title}  ·  $kindLabel",
-                    onClick = { showRecycleEntryActions(entry) },
-                )
-            } + DesktopMaterialDialogItem(
-                label = "清空回收站（${entries.size} 项）",
-                onClick = { confirmEmptyRecycleBin() },
-            )
-        dialogHost.showDesktopMaterialDialog(
-            DesktopMaterialDialogSpec(
-                title = "回收站",
-                message = "删除的桌面项目在这里暂存；源文件不会被删除，除非是本应用导入的受管副本。",
-                items = items,
-                negativeAction = DesktopMaterialDialogAction("close", "关闭"),
-                preferredHeightDp = 460,
-            )
-        )
+    internal fun recycledItems(): List<RecycleBinStore.Entry> {
+        val all = recycleBin.load()
+        val ids = all.mapTo(hashSetOf()) { it.id }
+        return all.filter { it.parentFolderId !in ids }.sortedByDescending { it.deletedAt }
     }
 
     /** 回收站单项操作：还原回桌面，或永久删除。 */
-    private fun showRecycleEntryActions(entry: RecycleBinStore.Entry) {
+    internal fun showRecycleEntryActions(entry: RecycleBinStore.Entry) {
         dialogHost.showDesktopMaterialDialog(
             DesktopMaterialDialogSpec(
                 title = entry.title,
@@ -983,7 +957,11 @@ class DesktopItemHost(
                     "还原会把快捷方式放回桌面（源文件始终不受影响）。"
                 },
                 items = listOf(
-                    DesktopMaterialDialogItem("还原到桌面", onClick = { restoreFromBin(entry) }),
+                    DesktopMaterialDialogItem("还原到桌面", onClick = {
+                        runCatching { restoreFromBin(entry) }.onFailure { error ->
+                            DesktopFeedback.show(overlayLayer, error.message ?: "无法还原到桌面", longDuration = true)
+                        }
+                    }),
                     DesktopMaterialDialogItem("永久删除此项", onClick = { permanentlyDeleteFromBin(entry) }),
                 ),
                 negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
@@ -1032,6 +1010,7 @@ class DesktopItemHost(
             }
         }
         recycleBin.removeEntries(restoredIds)
+        onTrashChanged()
         refresh(animate = true)
         DesktopFeedback.show(overlayLayer, "已还原到桌面")
     }
@@ -1063,6 +1042,7 @@ class DesktopItemHost(
                 recycleBin.subtreeEntries(entry.id).any { it.kind == DesktopItemKind.File && recycleBin.isManagedCopy(it.filePath) })
         if (!managed) {
             recycleBin.permanentlyDelete(entry.id, deleteSource = false)
+            onTrashChanged()
             refresh(animate = false)
             return
         }
@@ -1078,6 +1058,7 @@ class DesktopItemHost(
                 negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
                 positiveAction = DesktopMaterialDialogAction("delete", "永久删除") {
                     recycleBin.permanentlyDelete(entry.id, deleteSource = true)
+                    onTrashChanged()
                     refresh(animate = false)
                 },
                 preferredHeightDp = 260,
@@ -1085,15 +1066,16 @@ class DesktopItemHost(
         )
     }
 
-    private fun confirmEmptyRecycleBin() {
+    internal fun confirmEmptyRecycleBin() {
         dialogHost.showDesktopMaterialDialog(
             DesktopMaterialDialogSpec(
-                title = "清空回收站",
-                message = "将永久移除回收站内的全部项目。普通源文件不受影响；本应用导入的受管副本会被删除。",
+                title = "清空回收的桌面项目",
+                message = "此操作只清空回收站中的桌面项目，不会清空文件列表。原文件会保留，本应用导入的受管副本会被删除。",
                 negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
                 positiveAction = DesktopMaterialDialogAction("delete", "清空") {
                     val deleted = recycleBin.empty(deleteManagedCopies = true)
-                    DesktopFeedback.show(overlayLayer, if (deleted > 0) "回收站已清空，删除受管副本 $deleted 个" else "回收站已清空")
+                    onTrashChanged()
+                    DesktopFeedback.show(overlayLayer, if (deleted > 0) "已清空桌面回收项目，删除受管副本 $deleted 个" else "已清空桌面回收项目")
                 },
                 preferredHeightDp = 260,
             )
@@ -1260,9 +1242,13 @@ class DesktopItemHost(
         val picks = apps
             .filter { it.packageName.isNotBlank() }
             .distinctBy { it.instanceKey }
-            .take(capacity)
+            .take(capacity - 1)
         if (picks.isEmpty()) return false
-        picks.forEachIndexed { index, app ->
+        ensureRecycleBin(grid)
+        val bin = requireNotNull(binCell(grid))
+        val binIndex = bin.row * grid.columns + bin.col
+        picks.forEachIndexed { order, app ->
+            val index = if (order >= binIndex) order + 1 else order
             store.addApp(
                 app = app,
                 parentFolderId = null,
@@ -1381,16 +1367,12 @@ class DesktopItemHost(
             topMargin = gap
         })
 
-        if (bin) {
-            container.setOnClickListener { showRecycleBinPanel() }
-            container.setOnLongClickListener { showRecycleBinPanel(); true }
-            return container
-        }
+        if (bin) container.setOnClickListener { onOpenTrash() }
         installGestures(container, record.id)
         container.setOnContextClickListener {
             if (isMobileSelectionActive()) {
-                mobileSelection?.toggle(record.id)
-            } else {
+                if (!bin) mobileSelection?.toggle(record.id)
+            } else if (!KotlinDesignActionMenu.isOpen) {
                 currentRecord(record.id)?.let { current -> showItemMenu(current, container) }
             }
             true
@@ -1447,6 +1429,7 @@ class DesktopItemHost(
     }
 
     private fun installGestures(view: View, recordId: String) {
+        var contextPress = false
         var dragged = false
         var longPressed = false
         var hoverTargetId: String? = null
@@ -1465,7 +1448,7 @@ class DesktopItemHost(
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 if (!dragged && !longPressed) {
                     if (isMobileSelectionActive()) {
-                        mobileSelection?.toggle(recordId)
+                        if (recordId != RecycleBinStore.ICON_ID) mobileSelection?.toggle(recordId)
                     } else {
                         currentRecord(recordId)?.let { openRecord(it, view) }
                     }
@@ -1488,6 +1471,12 @@ class DesktopItemHost(
         })
 
         view.setOnTouchListener { _, event ->
+            // 右键抬起时 buttonState 已清零，不能再交给单击打开手势。
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                contextPress = event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
+                if (contextPress) view.performContextClick()
+            }
+            if (contextPress) return@setOnTouchListener true
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     reflowAnimations.remove(view)?.cancel()
@@ -1579,7 +1568,7 @@ class DesktopItemHost(
                         if (source != null) {
                             val bin = recycleBinView
                             val groupDrag = isMobileSelectionActive() && recordId in selectedIds
-                            if (!isMobileSelectionActive() && bin != null && isOverRecycleBin(bin, event.rawX, event.rawY)) {
+                            if (!isMobileSelectionActive() && bin != null && view !== bin && isOverRecycleBin(bin, event.rawX, event.rawY)) {
                                 val moving = if (recordId in selectedIds && selectedIds.size > 1) {
                                     store.load().filter { it.parentFolderId == null && it.id in selectedIds }
                                 } else {
@@ -1645,7 +1634,7 @@ class DesktopItemHost(
         if (mobileDrag()) {
             // Give-way translations must be relative to each item's saved grid cell, even if a
             // previous reflow is still running when the next drag begins.
-            val records = store.load().associateBy { it.id }
+            val records = store.gridItems().associateBy { it.id }
             itemViews.forEach { (id, item) ->
                 if (item === view) return@forEach
                 reflowAnimations.remove(item)?.cancel()
@@ -1783,7 +1772,7 @@ class DesktopItemHost(
 
     private fun findDropTarget(sourceId: String, centerX: Float, centerY: Float): DesktopItemRecord? {
         val source = currentRecord(sourceId) ?: return null
-        if (source.kind == DesktopItemKind.Folder || source.parentFolderId != null) return null
+        if (source.id == RecycleBinStore.ICON_ID || source.kind == DesktopItemKind.Folder || source.parentFolderId != null) return null
         var best: DesktopItemRecord? = null
         var bestDistance = Float.MAX_VALUE
         val records = store.load()
@@ -1815,7 +1804,7 @@ class DesktopItemHost(
         val reach = dp(170).toFloat()
         val maxShift = dp(18).toFloat()
         itemViews.forEach { (id, item) ->
-            if (id == sourceId || id == targetId) return@forEach
+            if (id == sourceId || id == targetId || id == RecycleBinStore.ICON_ID) return@forEach
             val dx = item.x + item.width / 2f - centerX
             val dy = item.y + item.height / 2f - centerY
             val distance = hypot(dx, dy)
@@ -2040,6 +2029,7 @@ class DesktopItemHost(
 
     private fun openRecord(record: DesktopItemRecord, anchor: View) {
         if (isMobileSelectionActive()) return
+        if (record.id == RecycleBinStore.ICON_ID) return onOpenTrash()
         when (record.kind) {
             DesktopItemKind.Folder -> showFolder(record, anchor)
             DesktopItemKind.App -> resolveApp(instanceKeyFor(record.packageName, record.userId))?.let { launchApp(it, anchor) }
@@ -2064,6 +2054,12 @@ class DesktopItemHost(
 
     private fun showItemMenu(record: DesktopItemRecord, anchor: View) {
         if (isMobileSelectionActive()) return
+        if (record.id == RecycleBinStore.ICON_ID) {
+            KotlinDesignActionMenu.show(anchor, listOf(
+                KotlinDesignActionMenu.Item(1, "打开回收站", iconRes = R.drawable.ic_folder_open_24, onInvoke = onOpenTrash),
+            ))
+            return
+        }
         val items = when (record.kind) {
             DesktopItemKind.Folder -> listOf(
                 KotlinDesignActionMenu.Item(1, context.getString(R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) { showFolder(record, anchor) },
@@ -2096,6 +2092,12 @@ class DesktopItemHost(
                             else launchFile(path, record.title, true)
                         }
                     })
+                    onArchiveDesktopFiles?.let { archive ->
+                        add(KotlinDesignActionMenu.Item(21, "压缩为 ZIP…", iconRes = R.drawable.ic_archive_24) {
+                            val paths = if (record.id in selectedIds) selectedFilePaths() else listOf(requireNotNull(record.filePath))
+                            closeFolderOverlay { archive(paths) }
+                        })
+                    }
                     add(KotlinDesignActionMenu.Item(6, context.getString(R.string.desktop_file_reference_rename), iconRes = R.drawable.ic_edit_24) {
                         closeFolderOverlay { renameItem(record) }
                     })
@@ -2576,7 +2578,7 @@ class DesktopItemHost(
         )
     }
 
-    private fun currentRecord(id: String): DesktopItemRecord? = store.load().firstOrNull { it.id == id }
+    private fun currentRecord(id: String): DesktopItemRecord? = store.gridItems().firstOrNull { it.id == id }
 
     private fun moveChildToDesktop(child: DesktopItemRecord) {
         if (store.load().any { it.parentFolderId == null && sameLeafIdentity(it, child) }) {
@@ -2594,7 +2596,13 @@ class DesktopItemHost(
         if (view is ViewGroup) for (index in 0 until view.childCount) unregisterFolderIcons(view.getChildAt(index))
     }
 
-    private fun nextRootPosition(): Pair<Int, Int>? = freeRootPosition(currentMetrics(), GridCell(0, 0)).also {
+    internal fun firstFreeDesktopCell() = freeRootPosition(currentMetrics(), GridCell(0, 0))
+
+    internal fun selectedFilePaths(): List<String> = store.load().mapNotNull { item ->
+        item.filePath?.takeIf { item.kind == DesktopItemKind.File && item.id in selectedIds }
+    }
+
+    private fun nextRootPosition(): Pair<Int, Int>? = firstFreeDesktopCell().also {
         if (it == null) DesktopFeedback.show(overlayLayer, R.string.desktop_grid_full, longDuration = true)
     }
 

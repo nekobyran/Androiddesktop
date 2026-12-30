@@ -334,6 +334,32 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_pageRange
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopItemsFitGrid(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JString,
+    columns: jint,
+    rows: jint,
+    old_pitch_x: jint,
+    old_pitch_y: jint,
+    old_padding: jint,
+    pitch_x: jint,
+    pitch_y: jint,
+    padding: jint,
+) -> jstring {
+    let result = jni_string_arg(&mut env, &state, "desktop item state").and_then(|json| {
+        desktop_items_fit_grid(
+            &json,
+            columns,
+            rows,
+            [old_pitch_x, old_pitch_y, old_padding],
+            [pitch_x, pitch_y, padding],
+        )
+    });
+    jni_command_result(&mut env, result, "desktop grid")
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_desktopItemsTransition(
     mut env: JNIEnv,
     _class: JClass,

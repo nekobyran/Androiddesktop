@@ -322,6 +322,309 @@ class FileUiMigrationTest {
         }
     }
 
+    private fun desktop() = main {
+        MainActivity::class.java.getDeclaredField("desktopHost").apply { isAccessible = true }
+            .get(activity) as MainActivity.DesktopHost
+    }
+
+    private fun menuRow(label: String) = descendants(activity.window.decorView).lastOrNull {
+        it.contentDescription?.toString() == label && it.isShown && it.isEnabled
+    }
+
+    private fun rightClick(view: View) {
+        val down = SystemClock.uptimeMillis()
+        val pointer = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        }
+        val position = MotionEvent.PointerCoords().apply {
+            x = view.width * 0.35f
+            y = view.height * 0.5f
+        }
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(
+                down, SystemClock.uptimeMillis(), action, 1, arrayOf(pointer), arrayOf(position), 0,
+                if (action == MotionEvent.ACTION_DOWN) MotionEvent.BUTTON_SECONDARY else 0,
+                1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
+            )
+            try {
+                view.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
+    private fun captureMenu(label: String, filename: String) {
+        await("菜单布局 $label") {
+            (menuRow(label)?.parent as? View)?.let { it.width > 0 && it.height > 0 && it.alpha == 1f } == true
+        }
+        main { capture(requireNotNull(menuRow(label)).parent as View, filename) }
+    }
+
+    private fun clickMenu(label: String) {
+        await("菜单 $label") { menuRow(label) != null }
+        main { assertTrue(requireNotNull(menuRow(label)).performClick()) }
+    }
+
+    private fun submitName(title: String, name: String, checkedPath: String? = null) {
+        fun dialog() = descendants(activity.window.decorView).lastOrNull {
+            it.contentDescription == "Material 3 弹窗：$title" && it.isShown
+        }
+        await(title) {
+            val view = dialog() ?: return@await false
+            checkedPath == null || descendants(view).filterIsInstance<MaterialCheckBox>().any {
+                it.contentDescription == "archive-select-$checkedPath" && it.isChecked
+            }
+        }
+        main {
+            val view = requireNotNull(dialog())
+            descendants(view).filterIsInstance<android.widget.EditText>().single().setText(name)
+            assertTrue(descendants(view).filterIsInstance<android.widget.Button>().single { it.text.toString() == "创建" }.performClick())
+        }
+        await("关闭 $title") { dialog() == null }
+    }
+
+    @Test fun desktopMenuCreatesAndRecoversFileThroughTrashTab() = withFiles {
+        check(activity.packageName.endsWith(".builtinui"))
+        val host = desktop()
+        val config = DesktopCustomizationStore(activity)
+        val original = config.load()
+        try {
+            val desktop = original.copy(displayMode = DesktopDisplayMode.Desktop, finderEnabled = false)
+            config.save(desktop)
+            main { host.applyDesktopCustomization(desktop, requestDesktopAuthorization = false) }
+            await("隐藏顶栏时的桌面网格") {
+                host.customization.displayMode == DesktopDisplayMode.Desktop &&
+                    host.isDesktopItemHostInitialized && host.desktopItemHost.recycleBinAnchor()?.isLaidOut == true &&
+                    host.isWindowLayerInitialized && host.windowLayer.width > 0
+            }
+            checkDesktopFileActions(host)
+        } finally {
+            config.save(original)
+        }
+    }
+
+    private fun checkDesktopFileActions(host: MainActivity.DesktopHost) {
+        val store = host.desktopItemStore
+        val directory = host.fileManagerController.desktopRoot
+        val name = "文件菜单-${SystemClock.elapsedRealtime()}"
+        val file = File(directory, "$name.txt")
+        val archive = File(directory, "$name.zip")
+        val targets = listOf(file, archive)
+        val originalPanels = main { host.fileManagerPanels.keys.toSet() }
+        check(targets.none(File::exists))
+        try {
+            main {
+                assertTrue(host.desktopLayer.performContextClick())
+                assertTrue(menuRow("新建文件夹") != null && menuRow("创建压缩包…") != null)
+                assertTrue(menuRow("领航工作台") == null && menuRow("外接显示器…") == null)
+            }
+            captureMenu("创建压缩包…", "ui092-desktop-menu.png")
+            clickMenu("新建，子菜单")
+            captureMenu("文本文档", "ui092-desktop-new.png")
+            clickMenu("文本文档")
+            submitName("新建文本文档", name)
+            await("桌面文档快捷方式") { file.isFile && store.load().any { it.filePath == file.path } }
+            val record = main { store.load().single { it.filePath == file.path } }
+            await("文件图标布局") { host.desktopItemHost.selectionViews()[record.id]?.isLaidOut == true }
+            main {
+                val windows = host.columnViews.keys.toSet()
+                rightClick(host.desktopItemHost.selectionViews().getValue(record.id))
+                assertEquals("右键不能同时打开文件", windows, host.columnViews.keys)
+            }
+            clickMenu("压缩为 ZIP…")
+            submitName("创建 ZIP", name, file.path)
+            await("桌面压缩包") { archive.isFile && store.load().any { it.filePath == archive.path } }
+            java.util.zip.ZipFile(archive).use { assertEquals(file.name, it.entries().nextElement().name) }
+            main {
+                host.desktopItemHost.moveToRecycleBin(listOf(record))
+                assertTrue(requireNotNull(host.desktopItemHost.recycleBinAnchor()).performClick())
+            }
+            val trash = host.fileManagerController.trashRoot.path
+            await("文件回收站") { host.fileManagerPanels.values.any { it.locationPath == trash } }
+            val panel = main { host.fileManagerPanels.values.first { it.locationPath == trash } }
+            fun shortcut() = descendants(panel).firstOrNull {
+                it.contentDescription == "${file.name} · 桌面快捷方式" && it.isShown
+            }
+            await("桌面快捷方式进入回收站") { shortcut() != null }
+            main {
+                val strip = find(panel, "androiddesktop-files-tabs") as TabLayout
+                val count = strip.tabCount
+                assertTrue(requireNotNull(host.desktopItemHost.recycleBinAnchor()).performClick())
+                assertEquals(count, strip.tabCount)
+                assertEquals(1, host.fileManagerPanels.values.count { it.locationPath == trash })
+            }
+            await("重新选中回收站") { shortcut() != null }
+            main {
+                if (host.desktopItemHost.recycledItems().size == 1 && !host.fileManagerController.hasBroadStorageAccess()) {
+                    capture(panel, "ui092-files-trash.png")
+                } else {
+                    capture(requireNotNull(shortcut()), "ui092-trash-shortcut.png")
+                }
+                assertTrue(requireNotNull(shortcut()).performContextClick())
+            }
+            fun restore() = descendants(activity.window.decorView).filterIsInstance<android.widget.Button>()
+                .firstOrNull { it.text.toString() == "还原到桌面" && it.isShown }
+            await("还原操作") { restore() != null }
+            main { assertTrue(requireNotNull(restore()).performClick()) }
+            await("还原快捷方式") { file.exists() && store.load().any { it.filePath == file.path } && shortcut() == null }
+        } finally {
+            main {
+                KotlinDesignActionMenu.dismissActive()
+                (host.fileManagerPanels.keys - originalPanels).forEach(host::removeColumnImmediate)
+                val paths = targets.map { it.path }
+                val trash = RecycleBinStore(activity)
+                val ids = trash.load().filter { it.filePath in paths }.map { it.id }
+                if (ids.isNotEmpty()) trash.removeEntries(ids)
+                store.load().filter { it.filePath in paths }.forEach { store.removeItem(it.id) }
+                host.desktopItemHost.refresh(animate = false)
+            }
+            val root = controller.documentsRoot.canonicalFile
+            check(directory.canonicalFile == File(root, "桌面"))
+            for (target in targets.filter(File::exists)) {
+                check(target.name.isNotBlank() && target.isFile && target.canonicalFile.parentFile == directory)
+                check(target.delete())
+            }
+        }
+    }
+
+    @Test fun trashShowsOneAccessActionInListAndPhoneGrid() = withFiles { folder ->
+        check(activity.packageName.endsWith(".builtinui") && !controller.hasBroadStorageAccess())
+        val file = File(folder, "行程安排.md")
+        val entry = RecycleBinStore.Entry(
+            "trash-display", file.name, DesktopItemKind.File, "", file.path, 0, file.lastModified(),
+        )
+        val tabs = main {
+            controller.desktopTrash = io.github.androiddesktop.files.DesktopTrashSource(
+                { listOf(entry) }, { error("查看列表时不应操作条目") }, { error("查看列表时不应清空回收站") },
+            )
+            TabbedFileManagerPanel(activity, controller, activity, FileTabTransfer(controller.trashRoot.path),
+                {}, {}, {}, { _, _, _ -> }).apply { applyBuiltinMode(DesktopDisplayMode.Desktop) }
+        }
+        val list = main { descendants(tabs).filterIsInstance<RecyclerView>().single() }
+        fun assertAccess() {
+            val buttons = descendants(tabs).filterIsInstance<android.widget.Button>().filter {
+                generateSequence<View>(it) { view -> view.parent as? View }.all { view -> view.visibility == View.VISIBLE }
+            }.toList()
+            assertEquals(1, buttons.count { it.text.contains("授权") })
+            assertEquals(2, list.adapter?.itemCount)
+            assertTrue(descendants(list).any { it.contentDescription == "${file.name} · 桌面快捷方式" })
+        }
+        val oldOrientation = main { activity.requestedOrientation }
+        val fades = MaterialSurfaceControls::class.java.getDeclaredField("fadeAnimators")
+            .apply { isAccessible = true }.get(MaterialSurfaceControls) as Map<*, *>
+        try {
+            main {
+                layout(tabs, 620, 448)
+                assertAccess()
+                capture(tabs, "ui094-files-trash.png")
+                tabs.applyBuiltinMode(DesktopDisplayMode.Android)
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                activity.addContentView(tabs, ViewGroup.LayoutParams(-1, -1))
+            }
+            await("手机竖屏文件窗口") {
+                tabs.isAttachedToWindow && !tabs.isLayoutRequested && tabs.isShown && tabs.height > tabs.width
+            }
+            main { assertTrue(find(tabs, "切换为网格视图").performClick()) }
+            await("回收站网格") {
+                // 刚切换时淡出尚未走到第一帧，alpha 也是 1，必须等待两段动画都结束。
+                list.layoutManager is GridLayoutManager && !fades.containsKey(list.parent) &&
+                    !list.isLayoutRequested && list.alpha == 1f && list.translationY == 0f &&
+                    list.findViewHolderForAdapterPosition(0)?.itemView?.findViewById<View>(R.id.icon_mime_lg) != null
+            }
+            main {
+                assertAccess()
+                val item = requireNotNull(list.findViewHolderForAdapterPosition(0)).itemView
+                val title = item.findViewById<TextView>(android.R.id.title)
+                assertEquals(file.name, title.text.toString())
+                for (text in listOf(title, item.findViewById<TextView>(R.id.details), item.findViewById<TextView>(R.id.date))) {
+                    val line = requireNotNull(text.layout)
+                    assertTrue(text.isShown && text.width > 0 && text.height > 0)
+                    assertEquals("截断 ${text.text}", 0, line.getEllipsisCount(0))
+                    assertTrue("左边界 ${text.text}", line.getLineLeft(0) - text.scrollX >= -1)
+                    assertTrue("右边界 ${text.text}", line.getLineRight(0) - text.scrollX <= text.width + 1)
+                }
+                val grid = list.layoutManager as GridLayoutManager
+                assertEquals(1, grid.spanSizeLookup.getSpanSize(0))
+                assertEquals(grid.spanCount, grid.spanSizeLookup.getSpanSize(1))
+                capture(tabs, "ui094-phone-trash.png", title)
+            }
+        } finally {
+            main {
+                (tabs.parent as? ViewGroup)?.removeView(tabs)
+                tabs.dispose()
+                activity.requestedOrientation = oldOrientation
+            }
+        }
+    }
+
+    @Test fun directoryAndItemMenusWriteActualFiles() = withFiles { sandbox ->
+        check(activity.packageName.endsWith(".builtinui"))
+        val host = desktop()
+        val root = File(sandbox, "右键新建")
+        check(root.mkdir())
+        await("文件窗口就绪") { host.isWindowLayerInitialized && host.windowLayer.width > 0 }
+        val (page, windowId) = main {
+            val files = FileManagerPanel(activity, controller, activity, {}, { _, _, _ -> }, root.path)
+            host.addWindow(host.fileManagerApp(), DisplayMode.PlaceholderSurface, "文件右键菜单",
+                allowDuplicate = true, fileInitialTab = FileTabTransfer(files))
+            files to host.fileManagerPanels.keys.last()
+        }
+        try {
+            val list = main { descendants(page).filterIsInstance<RecyclerView>().single() }
+            fun ready(count: Int) = list.adapter?.itemCount == count && list.width > 0 &&
+                descendants(page).any { it.contentDescription == "新建文件夹" && it.isEnabled }
+            await("可写空目录") { ready(0) }
+            main { rightClick(list) }
+            captureMenu("创建压缩包…", "ui092-directory-menu.png")
+            clickMenu("创建压缩包…")
+            submitName("创建 ZIP", "空包")
+            await("空 ZIP 落盘") { ready(1) }
+            java.util.zip.ZipFile(File(root, "空包.zip")).use { assertEquals(0, it.size()) }
+            main { assertTrue(list.performContextClick()) }
+            clickMenu("新建文件夹")
+            submitName("新建文件夹", "资料")
+            await("新文件夹") { ready(2) && File(root, "资料").isDirectory }
+            main { assertTrue(list.performContextClick()) }
+            clickMenu("新建，子菜单")
+            clickMenu("Markdown 文档")
+            submitName("新建 Markdown 文档", "记录")
+            val file = File(root, "记录.md")
+            await("新文档") { ready(3) && file.isFile }
+            main { list.scrollToPosition(2) }
+            await("文档列表项") {
+                descendants(list).filterIsInstance<TextView>().any { it.id == android.R.id.title && it.text.toString() == file.name }
+            }
+            file.writeText("已保存")
+            main { rightClick(row(list, file.name)) }
+            captureMenu("压缩为 ZIP…", "ui092-file-menu.png")
+            clickMenu("压缩为 ZIP…")
+            submitName("创建 ZIP", "资料备份", file.path)
+            await("压缩文档") { ready(4) }
+            java.util.zip.ZipFile(File(root, "资料备份.zip")).use { zip ->
+                assertEquals(1, zip.size())
+                assertEquals("已保存", zip.getInputStream(zip.getEntry(file.name)).bufferedReader().use { it.readText() })
+            }
+            val result = java.util.concurrent.CompletableFuture<Boolean>()
+            controller.createFile(root.path, file.name) { result.complete(it.isFailure) }
+            assertTrue(result.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("已保存", file.readText())
+            main { page.applyBuiltinMode(DesktopDisplayMode.Android) }
+            await("手机工具栏") { find(page, "更多选项").isShown }
+            main {
+                assertTrue(find(page, "更多选项").performClick())
+                assertTrue(menuRow("新建，子菜单") != null && menuRow("创建压缩包…") != null)
+            }
+            captureMenu("新建，子菜单", "ui092-phone-menu.png")
+        } finally {
+            main {
+                KotlinDesignActionMenu.dismissActive()
+                host.removeColumnImmediate(windowId)
+            }
+        }
+    }
+
     private fun withFiles(checkPanel: (File) -> Unit) {
         val context = instrumentation.targetContext
         check(context.packageName != "io.github.androiddesktop") { "Requires an isolated test application ID" }
@@ -636,10 +939,20 @@ class FileUiMigrationTest {
         view.layout(0, 0, dp(w), dp(h))
     }
 
-    private fun capture(view: View, name: String) {
+    private fun capture(view: View, name: String, visibleTitle: TextView? = null) {
         view.finishDetachedInputLayout()
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
+        if (visibleTitle != null) {
+            val bounds = android.graphics.Rect()
+            visibleTitle.getDrawingRect(bounds)
+            (view as ViewGroup).offsetDescendantRectToMyCoords(visibleTitle, bounds)
+            assertTrue("文件名应完整落在截图中", android.graphics.Rect(0, 0, bitmap.width, bitmap.height).contains(bounds))
+            val background = bitmap.getPixel(bounds.left, bounds.top)
+            assertTrue("标题区域不能是空白", (bounds.top until bounds.bottom).any { y ->
+                (bounds.left until bounds.right).any { x -> bitmap.getPixel(x, y) != background }
+            })
+        }
         activity.openFileOutput(name, 0).use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         bitmap.recycle()
     }

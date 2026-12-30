@@ -29,7 +29,6 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 
 import android.view.ViewGroup
@@ -39,7 +38,6 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
-import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 
@@ -104,12 +102,6 @@ class DesktopSystemUiController(
         fun showDisplayOutput()
 
                 fun pickWallpaper()
-        fun addDesktopWidget(type: DesktopWidgetType)
-        fun showAppWidgetPicker()
-        fun createDesktopFolder()
-        fun addAppToDesktop()
-        fun arrangeDesktopItems()
-        fun refreshDesktop()
         fun shortcutLabel(action: DesktopShortcutAction): String
 
         fun toggleTheme()
@@ -189,10 +181,6 @@ class DesktopSystemUiController(
         }
     }
     private var disposed = false
-    private var desktopPointerX = Float.NaN
-    private var desktopPointerY = Float.NaN
-
-
     private var workspaceVisible = true
 
     internal fun setWorkspaceVisible(visible: Boolean) {
@@ -1203,56 +1191,6 @@ class DesktopSystemUiController(
         layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
     }
 
-    internal fun updateDesktopPointer(x: Float, y: Float) {
-        desktopPointerX = x
-        desktopPointerY = y
-    }
-
-        /** 供桌面空白处长按/右键复用同一个全局菜单。 */
-        fun showDesktopContextMenu(target: View, x: Float, y: Float) = showDesktopMenu(target, x, y)
-
-        fun installDesktopContextMenu(target: View) {
-        target.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN,
-                MotionEvent.ACTION_MOVE,
-                MotionEvent.ACTION_UP,
-                -> {
-                    desktopPointerX = event.x
-                    desktopPointerY = event.y
-                }
-            }
-            false
-        }
-        target.setOnGenericMotionListener { _, event ->
-
-            when (event.actionMasked) {
-                MotionEvent.ACTION_HOVER_ENTER,
-                MotionEvent.ACTION_HOVER_MOVE,
-                MotionEvent.ACTION_BUTTON_PRESS,
-                -> {
-                    desktopPointerX = event.x
-                    desktopPointerY = event.y
-                }
-            }
-            false
-        }
-                target.setOnLongClickListener {
-            val x = desktopPointerX.takeIf { it.isFinite() } ?: target.width * 0.5f
-            val y = desktopPointerY.takeIf { it.isFinite() } ?: target.height * 0.5f
-            showDesktopMenu(target, x, y)
-            true
-        }
-
-        target.setOnContextClickListener {
-            val x = desktopPointerX.takeIf { it.isFinite() } ?: target.width * 0.5f
-            val y = desktopPointerY.takeIf { it.isFinite() } ?: target.height * 0.5f
-            showDesktopMenu(target, x, y)
-            true
-        }
-    }
-
-
     private fun refreshTopBarState() {
         // 电量 / CPU / 内存读数已按用户要求从顶栏移除，这里不再刷新对应视图。
 
@@ -1828,92 +1766,6 @@ class DesktopSystemUiController(
             }
             show()
         }
-    }
-
-        private fun showDesktopMenu(target: View, x: Float, y: Float) {
-        val host = target as? FrameLayout
-        val menuAnchor = if (host != null) {
-            View(activity).also { point ->
-                val pointSize = dp(1).coerceAtLeast(1)
-                host.addView(
-                    point,
-                    FrameLayout.LayoutParams(pointSize, pointSize).apply {
-                        leftMargin = x.toInt().coerceIn(0, (host.width - pointSize).coerceAtLeast(0))
-                        topMargin = y.toInt().coerceIn(0, (host.height - pointSize).coerceAtLeast(0))
-                    },
-                )
-            }
-        } else {
-            target
-        }
-        val handle = KotlinDesignActionMenu.show(
-            anchor = menuAnchor,
-            gravity = Gravity.START,
-            items = listOf(
-                KotlinDesignActionMenu.Item(1, activity.desktopText("添加桌面组件"), groupId = 1, onInvoke = { showWidgetPalette(menuAnchor) }),
-                KotlinDesignActionMenu.Item(2, activity.getString(R.string.desktop_new_folder), groupId = 1, onInvoke = { callbacks.createDesktopFolder() }),
-                KotlinDesignActionMenu.Item(3, activity.getString(R.string.desktop_add_app), groupId = 1, onInvoke = { callbacks.addAppToDesktop() }),
-                KotlinDesignActionMenu.Item(4, activity.getString(R.string.desktop_arrange_items), groupId = 1, onInvoke = { callbacks.arrangeDesktopItems() }),
-                KotlinDesignActionMenu.Item(5, activity.getString(R.string.desktop_refresh), groupId = 2, onInvoke = { callbacks.refreshDesktop() }),
-                KotlinDesignActionMenu.Item(6, activity.desktopText("更改壁纸…"), groupId = 2, onInvoke = { callbacks.pickWallpaper() }),
-                KotlinDesignActionMenu.Item(7, "显示启动台    ${callbacks.shortcutLabel(DesktopShortcutAction.ToggleLauncher)}", groupId = 3, onInvoke = { callbacks.showLauncher(false) }),
-                KotlinDesignActionMenu.Item(8, "全局搜索    ${callbacks.shortcutLabel(DesktopShortcutAction.Search)}", groupId = 3, onInvoke = { callbacks.showLauncher(true) }),
-                KotlinDesignActionMenu.Item(
-                    14, activity.desktopText("工作区"), groupId = 4, iconRes = R.drawable.ic_workspace_24,
-                    children = listOf(
-                        DesktopShortcutAction.Overview, DesktopShortcutAction.WorkspaceUp,
-                        DesktopShortcutAction.WorkspaceDown, DesktopShortcutAction.WorkspacePrevious,
-                    ).map { action ->
-                        KotlinDesignActionMenu.Item(
-                            100 + action.ordinal, activity.getString(action.titleRes),
-                            shortcut = callbacks.shortcutLabel(action),
-                            onInvoke = { callbacks.workspaceAction(action) },
-                        )
-                    },
-                ),
-                KotlinDesignActionMenu.Item(
-                    15, activity.desktopText("浮动终端"), groupId = 4,
-                    shortcut = callbacks.shortcutLabel(DesktopShortcutAction.Scratchpad),
-                    onInvoke = { callbacks.workspaceAction(DesktopShortcutAction.Scratchpad) },
-                ),
-                KotlinDesignActionMenu.Item(9, activity.desktopText("领航工作台"), groupId = 4, onInvoke = { callbacks.openWorkbench() }),
-                KotlinDesignActionMenu.Item(12, activity.desktopText("移动模式工作台"), groupId = 4, onInvoke = { callbacks.openMobileWorkbench() }),
-                KotlinDesignActionMenu.Item(13, activity.desktopText("键位映射…"), groupId = 4, onInvoke = { callbacks.openKeymapEditor() }),
-                KotlinDesignActionMenu.Item(11, activity.desktopText("外接显示器…"), groupId = 4, onInvoke = { callbacks.showDisplayOutput() }),
-                KotlinDesignActionMenu.Item(10, activity.desktopText("系统设置…"), groupId = 5, onInvoke = { callbacks.openSettings() }),
-            ).filter { item ->
-                callbacks.customization().displayMode != DesktopDisplayMode.Android || item.id !in setOf(9, 12, 14, 15)
-            },
-        )
-        if (host != null) {
-            handle.setOnDismissListener { host.removeView(menuAnchor) }
-        }
-    }
-
-
-    private fun showWidgetPalette(anchor: View) {
-        val body = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(16))
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(18))
-            addView(label(activity.desktopText("添加桌面组件"), 16f, true, Material3Tokens.OnSurface))
-            addView(actionButton(activity.desktopText("时钟")) { callbacks.addDesktopWidget(DesktopWidgetType.Clock) })
-            addView(actionButton(activity.desktopText("电量")) { callbacks.addDesktopWidget(DesktopWidgetType.Battery) })
-            addView(actionButton(activity.desktopText("应用小组件…")) { callbacks.showAppWidgetPicker() })
-            addView(label(activity.desktopText("应用小组件由已安装应用提供，首次添加时系统会请求绑定授权。"), 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
-            addView(label(activity.desktopText("时钟与电量组件可拖动，长按可移除；应用小组件可在长按菜单中调整大小（由提供方支持时）。"), 11f, false, Material3Tokens.OnSurfaceVariant), marginTop(4))
-        }
-        val popup = PopupWindow(body, minOf(dp(320), activity.window.decorView.width), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            isOutsideTouchable = true
-            elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
-        }
-        val location = IntArray(2).also(anchor::getLocationOnScreen)
-        val decor = activity.window.decorView
-        val origin = IntArray(2).also(decor::getLocationOnScreen)
-        val x = (location[0] - origin[0]).coerceIn(0, (decor.width - popup.width).coerceAtLeast(0))
-        val y = (location[1] - origin[1]).coerceIn(0, (decor.height - dp(300)).coerceAtLeast(0))
-        popup.showAtLocation(decor, Gravity.TOP or Gravity.LEFT, x, y)
     }
 
     fun hasOpenTopBarPanel(): Boolean = topBarPopout.isShowing

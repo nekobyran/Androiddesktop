@@ -242,11 +242,18 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 mobileDrag = { customization.displayMode == DesktopDisplayMode.Android },
                 onAddMobileWidget = { showMobileWidgetPicker() },
                 onOpenDesktopFolder = ::openDesktopFolder,
+                onOpenTrash = ::openDesktopTrash,
+                onTrashChanged = { fileManagerController.directoryChanged(fileManagerController.trashRoot.path) },
+                onArchiveDesktopFiles = desktopFiles::archive,
             ).also {
+                fileManagerController.desktopTrash = io.github.androiddesktop.files.DesktopTrashSource(
+                    it::recycledItems, it::showRecycleEntryActions, it::confirmEmptyRecycleBin,
+                )
                 // 移动模式与桌面模式的桌面分开存储：先切到当前模式对应的那档，再渲染。
                 it.switchProfile(desktopItemProfile(customization.displayMode))
                 it.refresh()
             }
+            desktopFiles.installMenu()
             seedOnboardingDesktopIfPending()
             installDesktopFileDrop()
             // 需求 11：独立任务里的移动模式需要读取本 Activity 的实时窗口快照。

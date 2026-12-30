@@ -26,39 +26,40 @@ import java.util.UUID
 class MobileDesktopDragRegressionTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun labelsAndFixedBinShareGrid() {
+    @Test fun labelsAndMovableBinShareGrid() {
         check(instrumentation.targetContext.packageName.endsWith(".builtinui"))
         withMigrationWindow { scenario ->
-            scenario.onActivity { activity ->
-                val prefs = mutableSetOf<String>()
-                val prefix = "grid-check-" + UUID.randomUUID()
-                val isolated = object : ContextWrapper(activity.applicationContext) {
-                    override fun getApplicationContext(): Context = this
-                    override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
-                        prefs.add(prefix + name)
-                        return super.getSharedPreferences(prefix + name, mode)
+            val prefs = mutableSetOf<String>()
+            lateinit var finishPhoneDrag: () -> Unit
+            try {
+                scenario.onActivity { activity ->
+                    val prefix = "grid-check-" + UUID.randomUUID()
+                    val isolated = object : ContextWrapper(activity.applicationContext) {
+                        override fun getApplicationContext(): Context = this
+                        override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                            prefs.add(prefix + name)
+                            return super.getSharedPreferences(prefix + name, mode)
+                        }
                     }
-                }
-                val layer = FrameLayout(activity)
-                val store = DesktopItemStore(isolated)
-                val app = DesktopApp("文件管理器", "fixture.desktop.files", "File", "")
-                val id = store.addApp(app, null, 0, 0)
-                var mobile = true
-                val host = DesktopItemHost(
-                    activity, layer, layer, BlurTarget(activity), BlurTarget(activity), store,
-                    { listOf(app) }, { app }, { ColorDrawable(Color.BLUE) },
-                    { _, _ -> }, { _, _, _ -> }, activity,
-                    gridColumns = { 6 }, gridRows = { 6 }, mobileDrag = { mobile },
-                )
-                val density = activity.resources.displayMetrics.density
-                fun layout(w: Int, h: Int) {
-                    val width = (w * density).toInt()
-                    val height = (h * density).toInt()
-                    layer.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                    layer.layout(0, 0, width, height)
-                }
-                try {
+                    val layer = FrameLayout(activity)
+                    val store = DesktopItemStore(isolated)
+                    val app = DesktopApp("文件管理器", "fixture.desktop.files", "File", "")
+                    val id = store.addApp(app, null, 0, 0)
+                    var mobile = true
+                    val host = DesktopItemHost(
+                        activity, layer, layer, BlurTarget(activity), BlurTarget(activity), store,
+                        { listOf(app) }, { app }, { ColorDrawable(Color.BLUE) },
+                        { _, _ -> }, { _, _, _ -> }, activity,
+                        gridColumns = { 6 }, gridRows = { 6 }, mobileDrag = { mobile },
+                    )
+                    val density = activity.resources.displayMetrics.density
+                    fun layout(w: Int, h: Int) {
+                        val width = (w * density).toInt()
+                        val height = (h * density).toInt()
+                        layer.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                        layer.layout(0, 0, width, height)
+                    }
                     for ((w, h) in listOf(390 to 468, 760 to 320, 800 to 500)) {
                         mobile = w != 800
                         layout(w, h)
@@ -77,18 +78,56 @@ class MobileDesktopDragRegressionTest {
                             if (w == 390) assertEquals(0, label.layout.getEllipsisCount(label.lineCount - 1))
                         }
                         val down = SystemClock.uptimeMillis()
-                        val x = bin.x
-                        val y = bin.y
+                        assertTrue(host.selectionViews()[RecycleBinStore.ICON_ID] === bin)
+                        val before = store.gridItems().single { it.id == RecycleBinStore.ICON_ID }
+                        val pitch = (layer.width - 2 * tile.left) / 6
+                        val stride = (layer.height - 2 * tile.top) / 6
+                        val dx = 1.22f * pitch
+                        val dy = 1.33f * stride
                         send(bin, down, MotionEvent.ACTION_DOWN, 0f, 0f)
-                        send(bin, down, MotionEvent.ACTION_MOVE, -100f, -100f)
-                        send(bin, down, MotionEvent.ACTION_UP, -100f, -100f)
-                        layout(w, h)
-                        assertEquals(x, bin.x, 0f)
-                        assertEquals(y, bin.y, 0f)
+                        send(bin, down, MotionEvent.ACTION_MOVE, dx, dy)
+                        send(bin, down, MotionEvent.ACTION_UP, dx, dy)
+                        val after = DesktopItemStore(isolated).gridItems().single { it.id == before.id }
+                        if (mobile) {
+                            assertEquals("手机短划不应拖动图标", before, after)
+                        } else {
+                            assertEquals(before.x + pitch, after.x)
+                            assertEquals(before.y + stride, after.y)
+                            layout(688, 420)
+                            host.onLayerSizeChanged(layer.width, layer.height)
+                            host.refresh(animate = false)
+                            layout(688, 420)
+                            val updated = requireNotNull(host.recycleBinAnchor())
+                            val pad = requireNotNull(host.selectionViews()[id]).left
+                            assertEquals(pad + 2 * ((layer.width - 2 * pad) / 6), updated.left)
+                            assertEquals(pad + (layer.height - 2 * pad) / 6, updated.top)
+                        }
                         assertEquals(1, store.load().size)
                     }
-                } finally {
-                    prefs.forEach { activity.deleteSharedPreferences(it) }
+                    mobile = true
+                    layout(390, 468)
+                    host.arrange()
+                    host.refresh(animate = false)
+                    layout(390, 468)
+                    val phoneBin = requireNotNull(host.recycleBinAnchor())
+                    val start = store.gridItems().single { it.id == RecycleBinStore.ICON_ID }
+                    val stride = (layer.height - 2 * start.y) / 6
+                    val down = SystemClock.uptimeMillis()
+                    send(phoneBin, down, MotionEvent.ACTION_DOWN, 0f, 0f)
+                    finishPhoneDrag = {
+                        send(phoneBin, down, MotionEvent.ACTION_MOVE, 0f, stride * 1.3f)
+                        send(phoneBin, down, MotionEvent.ACTION_UP, 0f, stride * 1.3f)
+                        val moved = DesktopItemStore(isolated).gridItems().single { it.id == start.id }
+                        assertEquals(start.x, moved.x)
+                        assertEquals(start.y + stride, moved.y)
+                    }
+                }
+                waitForLongPress()
+                scenario.onActivity { finishPhoneDrag() }
+            } finally {
+                prefs.forEach { name ->
+                    check(name.startsWith("grid-check-"))
+                    instrumentation.targetContext.deleteSharedPreferences(name)
                 }
             }
         }

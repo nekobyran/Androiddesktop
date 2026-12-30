@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import io.github.androiddesktop.files.DesktopFolderSource
+import io.github.androiddesktop.files.FileTabTransfer
 import io.github.androiddesktop.files.desktopFolderTab
 
 internal fun MainActivity.DesktopHost.openDesktopFolder(folder: DesktopItemRecord) {
@@ -26,5 +27,25 @@ internal fun MainActivity.DesktopHost.openDesktopFolder(folder: DesktopItemRecor
         note = folder.title,
         allowDuplicate = true,
         fileInitialTab = desktopFolderTab(source),
+    )
+}
+
+internal fun MainActivity.DesktopHost.openDesktopTrash() {
+    val path = fileManagerController.trashLocation.path
+    val windows = fileManagerPanels.filterKeys { it !in filePickerDialogs && it !in closingWindowIds }
+    val existing = windows.entries.firstOrNull { it.value.containsDirectory(path) }
+        ?: windows.entries.firstOrNull { it.key == niriManager.snapshot().focusedWindowId }
+        ?: windows.entries.lastOrNull()
+    if (existing != null) {
+        focusColumn(existing.key)
+        existing.value.openOrSelectDirectory(path)
+        return
+    }
+    addWindow(
+        requestedApp = fileManagerApp(),
+        mode = DisplayMode.PlaceholderSurface,
+        note = fileManagerController.trashLocation.label,
+        allowDuplicate = true,
+        fileInitialTab = FileTabTransfer(path),
     )
 }

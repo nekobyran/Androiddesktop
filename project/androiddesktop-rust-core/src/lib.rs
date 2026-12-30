@@ -194,6 +194,43 @@ fn desktop_items_encode(items: &[DesktopItemCore]) -> Result<String, String> {
         .map_err(|error| format!("desktop items JSON encode failed: {error}"))
 }
 
+/// Keep valid cells occupied before relocating duplicates or out-of-bounds items.
+/// Decode and encode once per layout change, including full desktops.
+fn desktop_items_fit_grid(
+    state_json: &str,
+    columns: i32,
+    rows: i32,
+    old: [i32; 3],
+    new: [i32; 3],
+) -> Result<String, String> {
+    let mut items = desktop_items_decode(state_json)?;
+    let [old_x, old_y, old_pad] = old;
+    let [pitch_x, pitch_y, pad] = new;
+    let mut occupied = vec![false; (columns * rows) as usize];
+    let mut displaced = Vec::new();
+    for item in items.iter_mut().filter(|item| item.parent_folder_id.is_none()) {
+        let col = (item.x - old_pad + old_x / 2) / old_x;
+        let row = (item.y - old_pad + old_y / 2) / old_y;
+        if (0..columns).contains(&col) && (0..rows).contains(&row) {
+            let index = (row * columns + col) as usize;
+            if !occupied[index] {
+                occupied[index] = true;
+                item.x = pad + col * pitch_x;
+                item.y = pad + row * pitch_y;
+                continue;
+            }
+        }
+        displaced.push(item);
+    }
+    let mut free = occupied.iter().enumerate().filter(|(_, used)| !**used);
+    for item in displaced {
+        let (cell, _) = free.next().ok_or("Desktop grid is full")?;
+        item.x = pad + cell as i32 % columns * pitch_x;
+        item.y = pad + cell as i32 / columns * pitch_y;
+    }
+    desktop_items_encode(&items)
+}
+
 pub fn desktop_item_ids(state_json: &str) -> Result<Vec<String>, String> {
     Ok(desktop_items_decode(state_json)?
         .into_iter()

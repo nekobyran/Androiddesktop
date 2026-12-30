@@ -21,7 +21,6 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
-import androidx.core.view.doOnPreDraw
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.slider.Slider
 import eightbitlab.com.blurview.CroppedBlurView as BlurView
@@ -36,9 +35,6 @@ private const val START_MENU_TILE_WIDTH_DP = 512
 private const val START_MENU_PINNED_WIDTH_DP = 480
 
 internal class DesktopActivityBarsState {
-    var desktopSelectionController: DesktopSelectionController? = null
-    /** 桌面上下文菜单的 1px 落点锚点；复用它让菜单跟随鼠标/手指落点。 */
-    var desktopMenuAnchorHost: FrameLayout? = null
     var chromeSuppressedByShell = false
     var startMenuBackdrop: StartMenuAttachedBackdrop? = null
     lateinit var scaleValueView: TextView
@@ -131,20 +127,6 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                     override fun showDisplayOutput() = showDisplayOutputDialog()
                     override fun pickWallpaper() = pickDesktopWallpaper()
 
-                    override fun addDesktopWidget(type: DesktopWidgetType) {
-                        desktopWidgetHost.add(type)
-                    }
-                    override fun showAppWidgetPicker() {
-                        desktopAppWidgetController?.showPicker()
-                    }
-                    override fun createDesktopFolder() = desktopItemHost.createFolder()
-                    override fun addAppToDesktop() = desktopItemHost.addAppToDesktop()
-                    override fun arrangeDesktopItems() = desktopItemHost.arrange()
-                    override fun refreshDesktop() {
-                        loadLauncherAppsAsync()
-                        desktopItemHost.refresh()
-                        rebuildDesktopChrome()
-                    }
                     override fun shortcutLabel(action: DesktopShortcutAction): String =
                         (shortcuts[action] ?: shortcutStore.defaultFor(action)).displayLabel(customization.superKeyStyle)
                     override fun toggleTheme() {
@@ -155,45 +137,8 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                     override fun requestNotificationPermission() = ensurePairingNotificationPermission()
                 },
             )
-                    desktopSystemUi = controller
-            controller.installDesktopContextMenu(desktopLayer)
-            val selection = desktopSelectionController ?: DesktopSelectionController(
-                desktopLayer,
-                { desktopItemHost.selectionViews() },
-                { customization.displayMode == DesktopDisplayMode.Desktop },
-                desktopItemHost::setSelectedItems,
-            ).also { desktopSelectionController = it }
-            selection.onEmptyLongPress = { x, y -> showDesktopContextMenuAt(x, y) }
-            selection.onEmptyContextClick = { x, y -> showDesktopContextMenuAt(x, y) }
-            selection.install(controller::updateDesktopPointer)
+            desktopSystemUi = controller
             return controller.buildTopBar()
-        }
-    }
-}
-
-/**
- * Android 的 PopupWindow 以锚点视图的实际屏幕位置定位；直接把尚未布局的 1px
- * 视图塞进桌面层会得到 (0,0)，菜单就固定跑到左上角。这里先把锚点宿主放到
- * 落点并等待布局，再交给既有的桌面菜单，保证弹窗跟随落点。
- */
-private fun MainActivity.DesktopHost.showDesktopContextMenuAt(x: Float, y: Float) {
-    with(barsState) {
-        with(hostActivity) {
-            val controller = desktopSystemUi ?: return
-            val host = desktopMenuAnchorHost ?: FrameLayout(this).apply {
-                isClickable = false
-                isFocusable = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                alpha = 0f
-                desktopLayer.addView(this, FrameLayout.LayoutParams(1, 1))
-                desktopMenuAnchorHost = this
-            }
-            val params = host.layoutParams as FrameLayout.LayoutParams
-            params.leftMargin = x.toInt().coerceIn(0, (desktopLayer.width - 1).coerceAtLeast(0))
-            params.topMargin = y.toInt().coerceIn(0, (desktopLayer.height - 1).coerceAtLeast(0))
-            host.layoutParams = params
-            host.requestLayout()
-            host.doOnPreDraw { if (!isFinishing && !isDestroyed) controller.showDesktopContextMenu(host, 0f, 0f) }
         }
     }
 }

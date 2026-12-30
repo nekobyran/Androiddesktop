@@ -845,7 +845,7 @@ internal fun MainActivity.DesktopHost.addLauncherAppToDesktop(app: DesktopApp) {
             desktopItemHost.acceptAppDrop(app, 0f, 0f)
             return
         }
-        val position = firstFreeDesktopCell()
+        val position = desktopItemHost.firstFreeDesktopCell()
         if (position == null) {
             DesktopFeedback.show(rootLayer, "桌面已满，无法添加「${app.label}」", longDuration = true)
             return
@@ -853,35 +853,6 @@ internal fun MainActivity.DesktopHost.addLauncherAppToDesktop(app: DesktopApp) {
         val id = desktopItemStore.addApp(app, null, position.first, position.second)
         desktopItemHost.refresh(animate = true, popId = id)
         DesktopFeedback.show(rootLayer, "已添加到桌面：${app.label}")
-    }
-}
-
-/**
- * 桌面网格的第一个空位（左上起按行扫描）。口径与 DesktopItemHost.currentMetrics() 一致：
- * 12dp 内边距、8dp 间隙、行列数取设置值；格子步长就是整格宽高，坐标可以直接算出来。
- */
-private fun MainActivity.DesktopHost.firstFreeDesktopCell(): Pair<Int, Int>? {
-    with(hostActivity) {
-        val width = desktopItemLayer.width.takeIf { it > 0 } ?: dp(900)
-        val height = desktopItemLayer.height.takeIf { it > 0 } ?: dp(600)
-        val columns = customization.desktopColumns.coerceIn(3, 24)
-        val rows = customization.desktopRows.coerceIn(3, 24)
-        val padding = dp(12)
-        val usableWidth = (width - desktopItemLayer.paddingLeft - desktopItemLayer.paddingRight - padding * 2)
-            .coerceAtLeast(columns)
-        val usableHeight = (height - desktopItemLayer.paddingTop - desktopItemLayer.paddingBottom - padding * 2)
-            .coerceAtLeast(rows)
-        val pitchX = (usableWidth / columns).coerceAtLeast(1)
-        val pitchY = (usableHeight / rows).coerceAtLeast(1)
-        val occupied = desktopItemStore.load().filter { it.parentFolderId == null }.map { record ->
-            val col = ((record.x - padding + pitchX / 2f) / pitchX).toInt().coerceIn(0, columns - 1)
-            val row = ((record.y - padding + pitchY / 2f) / pitchY).toInt().coerceIn(0, rows - 1)
-            row * columns + col
-        }.toSet()
-        for (row in 0 until rows) for (col in 0 until columns) {
-            if (row * columns + col !in occupied) return padding + col * pitchX to padding + row * pitchY
-        }
-        return null
     }
 }
 
