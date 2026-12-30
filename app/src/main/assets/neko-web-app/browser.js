@@ -13,12 +13,13 @@ window.renderBrowserState = function(next) {
   renderBrowserForm(next);
   document.body.classList.toggle("at-home", !!next.isHome);
   const address = $("browser-address");
-  if (document.activeElement !== address) address.value = next.url || "";
-  address.placeholder = next.searchHint || "搜索或输入网址";
+  if (document.activeElement !== address || browserShownInstance !== next.instanceId) address.value = next.url || "";
+  address.title = next.searchHint || "搜索或输入网址";
   $("browser-forward").disabled = !next.canGoForward;
   $("send").disabled = !bridge || !next.canSend || busy.has("web.sendToAgent");
   $("browser-start").hidden = !next.isHome;
   $("browser-engine-title").textContent = next.searchEngineTitle || "浏览器";
+  window.browserChrome?.sync(next);
   $("browser-home-input").placeholder = next.searchHint || "搜索或输入网址";
   if (browserShownInstance !== next.instanceId) {
     browserShownInstance = next.instanceId;
@@ -52,10 +53,20 @@ window.renderBrowserState = function(next) {
       close.setAttribute("aria-label", `关闭 ${tab.title || "新标签页"}`);
       close.addEventListener("pointerdown", event => event.stopPropagation());
       close.addEventListener("click", event => { event.stopPropagation(); browserRequest("browser.tab.close", { id: tab.id }); });
-      item.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); browserRequest("browser.tab.select", { id: tab.id }); } });
+      item.addEventListener("keydown", event => { if (event.target === item && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); browserRequest("browser.tab.select", { id: tab.id }); } });
       item.addEventListener("pointerdown", event => startTabDrag(event, item, tab.id));
       item.title = [tab.title, tab.host].filter(Boolean).join(" · ");
-      item.append(title, close);
+      item.append(tabSymbol(tab), title, close);
+      item.addEventListener("auxclick", event => {
+        if (event.button === 1) {
+          event.preventDefault();
+          browserRequest("browser.tab.close", { id: tab.id });
+        }
+      });
+      item.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        window.browserChrome.tabMenu(event, tab);
+      });
       $("browser-tabs").append(item);
     }
     const current = $("browser-tabs").querySelector('[aria-selected="true"]');
@@ -65,11 +76,25 @@ window.renderBrowserState = function(next) {
   }
 };
 
+function tabSymbol(tab) {
+  const icon = element("span", "site-icon");
+  icon.classList.toggle("home-icon", !!tab.home);
+  icon.setAttribute("aria-hidden", "true");
+  if (tab.icon) {
+    const image = document.createElement("img");
+    image.src = tab.icon;
+    image.alt = "";
+    icon.append(image);
+  }
+  return icon;
+}
+
 function renderBrowserForm(next) {
   const phone = !!next.phone;
   const tabs = next.tabs || [];
   if (document.body.classList.contains("phone") !== phone) {
     if (browserDrag) cancelTabDrag();
+    window.browserChrome?.dismiss();
     if (drawerKind === "mobile-tabs") closeDrawer();
     setBrowserMenu(false);
     document.body.classList.toggle("phone", phone);
@@ -113,12 +138,13 @@ function renderMobileTabs(tabs) {
       closeDrawer();
       browserRequest("browser.tab.select", { id: tab.id });
     });
-    select.append(element("strong", "", label), element("small", "", tab.host || "本地页面"));
+    select.append(element("strong", "", label), element("small", "", tab.host || (tab.home ? "主页" : "本地页面")));
     select.setAttribute("aria-pressed", String(tab.active));
     const close = browserButton("", () => browserRequest("browser.tab.close", { id: tab.id }));
     close.classList.add("tab-close");
     close.setAttribute("aria-label", "关闭 " + label);
-    row.append(select, close);
+    row.classList.toggle("current", !!tab.active);
+    row.append(tabSymbol(tab), select, close);
     list.append(row);
   }
 }
@@ -141,7 +167,7 @@ function showTabSearch() {
     closeDrawer();
     browserRequest("browser.tab.new");
   });
-  create.classList.add("filled");
+  create.className = "filled";
   const list = element("div", "phone-tab-list");
   list.id = "tab-results";
   controls.append(filter, create);
@@ -240,9 +266,11 @@ for (const button of document.querySelectorAll("[data-url]")) button.addEventLis
 function setBrowserMenu(open) {
   if ($("browser-menu").hidden === !open) return;
   if (open && drawerKind) closeDrawer();
+  if (open) window.browserChrome?.dismiss();
   $("browser-menu").hidden = !open;
   $("browser-menu-button").setAttribute("aria-expanded", String(open));
   setNativeDrawer(open);
+  window.browserChrome?.position();
 }
 $("browser-menu-button").addEventListener("click", () => setBrowserMenu($("browser-menu").hidden));
 for (const button of document.querySelectorAll("[data-browser-command]")) button.addEventListener("click", () => {
@@ -272,6 +300,7 @@ let browserForeground = true;
 
 window.browserDrawerChanged = kind => {
   document.body.classList.toggle("choosing-tabs", kind === "mobile-tabs");
+  window.browserChrome?.panelChanged(kind);
   for (const id of ["mobile-tabs", "tab-search"]) {
     $(id).setAttribute("aria-expanded", String(kind === "mobile-tabs"));
   }
@@ -287,6 +316,7 @@ function browserButton(text, handler) {
 function showBrowserLibrary(kind) {
   if (kind !== "bookmarks" && kind !== "history") return;
   const body = showDrawer("browser-library", kind === "bookmarks" ? "收藏夹" : "历史记录");
+  window.browserChrome?.libraryNav(body, kind);
   const search = element("input", "browser-library-search");
   search.type = "search"; search.placeholder = "搜索标题或网址"; search.setAttribute("aria-label", "搜索标题或网址");
   const controls = element("div", "browser-list-controls");
@@ -318,6 +348,9 @@ async function loadBrowserLibrary(reset) {
     const page = await request("browser.library.search", { kind: current.kind, query: current.search.value.trim(), offset: reset ? 0 : current.entries.length, limit: 50 });
     if (generation !== libraryGeneration || libraryState !== current) return;
     current.total = page.total;
+    if (current.kind === "bookmarks" && reset && !current.search.value.trim()) {
+      window.browserChrome?.bookmarks(page.entries);
+    }
     const known = new Set(current.entries.map(entry => entry.url));
     current.entries.push(...page.entries.filter(entry => !known.has(entry.url)));
     current.list.replaceChildren();
@@ -341,7 +374,8 @@ function renderLibraryEntry(current, entry, index) {
   actions.append(browserButton("打开", () => open(false)), browserButton("新标签页", () => open(true)));
   if (current.kind === "bookmarks") actions.append(browserButton("编辑", () => editLibraryEntry(current, entry, row)));
   actions.append(browserButton("删除", async () => {
-    try { await request("browser.library.remove", { kind: current.kind, url: entry.url }); if (libraryState === current) loadBrowserLibrary(true); }
+    try { await request("browser.library.remove", { kind: current.kind, url: entry.url }); if (current.kind === "bookmarks") window.browserChrome.loadBookmarks();
+      if (libraryState === current) loadBrowserLibrary(true); }
     catch (error) { showNotice(error.message || String(error), true); }
   }));
   current.list.append(row);
@@ -352,7 +386,8 @@ function editLibraryEntry(current, entry, row) {
   const url = element("input", "browser-library-search"); url.value = entry.url; url.setAttribute("aria-label", "收藏网址");
   const actions = element("div", "browser-row-actions");
   actions.append(browserButton("保存", async () => {
-    try { await request("browser.library.edit", { oldUrl: entry.url, title: title.value.trim(), url: url.value.trim() }); if (libraryState === current) loadBrowserLibrary(true); }
+    try { await request("browser.library.edit", { oldUrl: entry.url, title: title.value.trim(), url: url.value.trim() }); if (current.kind === "bookmarks") window.browserChrome.loadBookmarks();
+      if (libraryState === current) loadBrowserLibrary(true); }
     catch (error) { showNotice(error.message || String(error), true); }
   }), browserButton("取消", () => loadBrowserLibrary(true)));
   row.replaceChildren(title, url, actions);
@@ -361,6 +396,7 @@ function editLibraryEntry(current, entry, row) {
 
 function showBrowserDownloads() {
   const body = showDrawer("browser-downloads", "下载");
+  window.browserChrome?.libraryNav(body, "downloads");
   const controls = element("div", "browser-list-controls");
   const list = element("div", "browser-list");
   controls.append(browserButton("刷新", () => loadBrowserDownloads(list)));

@@ -134,7 +134,23 @@ class AndroidDesktopBrowserPanel(
         var origin: String? = null,
         var pageRevision: Long = 0,
         val agentResults: MutableList<JSONObject> = mutableListOf(),
-    )
+    ) {
+        private var encodedSource: Bitmap? = null
+        private var encodedIcon = ""
+
+        fun iconData(): String {
+            val source = favicon ?: return ""
+            if (encodedSource !== source) {
+                val icon = Bitmap.createScaledBitmap(source, 32, 32, true)
+                val stream = java.io.ByteArrayOutputStream()
+                if (!icon.compress(Bitmap.CompressFormat.PNG, 100, stream)) return ""
+                encodedIcon = "data:image/png;base64," +
+                    android.util.Base64.encodeToString(stream.toByteArray(), android.util.Base64.NO_WRAP)
+                encodedSource = source
+            }
+            return encodedIcon
+        }
+    }
 
     /**
      * The native new-tab page. It is a real view subtree, not a snapshot: when a tab moves to
@@ -238,7 +254,14 @@ class AndroidDesktopBrowserPanel(
         displayedInstance = ""
         publishBrowserState()
     }
-    private var requestedShellHeight = 130
+    private var requestedShellHeight = 112
+    private var showBookmarksBar = prefs.getBoolean("show_bookmarks_bar", true)
+
+    private fun toggleBookmarksBar() {
+        showBookmarksBar = !showBookmarksBar
+        prefs.edit().putBoolean("show_bookmarks_bar", showBookmarksBar).apply()
+        publishBrowserState()
+    }
     private var requestedViewportWidth = 0.0
     private var drawerOpen = false
     private var displayedInstance = ""
@@ -283,6 +306,7 @@ class AndroidDesktopBrowserPanel(
         addView(browserSurface, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         browserSurface.addView(webHost, FrameLayout.LayoutParams(-1, -1))
         browserSurface.addView(shell.view, FrameLayout.LayoutParams(-1, dp(requestedShellHeight)))
+        shell.view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         shell.view.elevation = dp(2).toFloat()
         shell.view.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left != oldRight - oldLeft) resizeShell(requestedShellHeight)
@@ -456,7 +480,7 @@ class AndroidDesktopBrowserPanel(
                     tab.origin = nextOrigin
                     tab.isHome = false
                     tab.url = url.orEmpty()
-                    if (favicon != null) tab.favicon = favicon
+                    tab.favicon = favicon
                     if (activeTab === tab && toolPanel == null) {
                         addressInput.setText(tab.url)
                                                 this@AndroidDesktopBrowserPanel.progress.visibility = VISIBLE
@@ -1150,6 +1174,20 @@ class AndroidDesktopBrowserPanel(
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when {
+                event.keyCode == KeyEvent.KEYCODE_ESCAPE && drawerOpen -> {
+                    shell.sendEvent("shell.back", JSONObject())
+                    return true
+                }
+                event.isCtrlPressed && event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_B && !phone -> {
+                    toggleBookmarksBar()
+                    return true
+                }
+                event.isCtrlPressed && event.keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
+                    val digit = event.keyCode - KeyEvent.KEYCODE_0
+                    val selected = if (digit == 9) tabs.lastOrNull() else tabs.getOrNull(digit - 1)
+                    selected?.let { closeTool(); closeFind(); activeTab = it; showTab(it); renderTabs() }
+                    return true
+                }
                 event.keyCode == KeyEvent.KEYCODE_ESCAPE && toolPanel != null -> { closeTool(); return true }
                 event.keyCode == KeyEvent.KEYCODE_ESCAPE && findBar.visibility == VISIBLE -> { closeFind(); return true }
                 event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_F -> { showFind(); return true }
@@ -1171,7 +1209,10 @@ class AndroidDesktopBrowserPanel(
                     val next = Math.floorMod(index + if (event.isShiftPressed) -1 else 1, tabs.size)
                     activeTab = tabs[next]; showTab(tabs[next]); renderTabs(); return true
                 }
-                event.keyCode == KeyEvent.KEYCODE_F5 -> { activeTab?.webView?.reload(); return true }
+                event.keyCode == KeyEvent.KEYCODE_F5 || event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_R -> {
+                    activeTab?.takeUnless { it.isHome }?.webView?.reload()
+                    return true
+                }
                 event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> { goBack(); return true }
                 event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     activeTab?.webView?.takeIf { it.canGoForward() }?.goForward(); return true
@@ -1296,7 +1337,10 @@ class AndroidDesktopBrowserPanel(
         val tab = activeTab ?: return
         if (tab.isHome) return
         BrowserLibraryStore.addBookmark(context, tab.url, tab.title, System.currentTimeMillis()) { result ->
-            if (!disposed) result.onSuccess { onStatus("已添加到收藏夹") }.onFailure { onStatus("收藏失败：${it.message}") }
+            if (!disposed) result.onSuccess {
+                shell.sendEvent("browser.bookmarksChanged", JSONObject().put("url", tab.url))
+                onStatus("已添加到收藏夹")
+            }.onFailure { onStatus("收藏失败：${it.message}") }
         }
     }
 
@@ -1357,12 +1401,14 @@ class AndroidDesktopBrowserPanel(
         tabs.forEach { page ->
             tabList.put(JSONObject().put("id", page.id).put("title", page.title)
                 .put("host", if (page.isHome) "" else browserHost(page.url))
+                .put("home", page.isHome).put("icon", if (page.isHome) "" else page.iconData())
                 .put("active", page === tab))
         }
         val engines = JSONArray()
         searchEngines.forEach { engines.put(JSONObject().put("id", it.id).put("title", it.title)) }
         shell.updateState(JSONObject().put("mode", "browser").put("phone", phone).put("instanceId", tab.instanceId)
             .put("title", tab.title).put("url", tab.url).put("isHome", tab.isHome)
+            .put("bookmarksBar", showBookmarksBar)
             .put("canGoBack", !tab.isHome).put("canGoForward", !tab.isHome && tab.webView.canGoForward())
             .put("canSend", !tab.isHome && tab.url.isNotBlank() && tab.webView.url == tab.url && tab.webView.progress == 100)
             .put("progress", if (tab.isHome) 100 else tab.webView.progress)
@@ -1464,6 +1510,23 @@ class AndroidDesktopBrowserPanel(
                     if (disposed || enabledPlugin(id)?.optBoolean("webSearch") != true) fail("插件或浏览器窗口已失效")
                     else result.fold(onSuccess = { done(Result.success(it)) }, onFailure = { done(Result.failure(it)) })
                 }
+            }
+            "browser.bar.toggle" -> { toggleBookmarksBar(); ok() }
+            "browser.stop" -> {
+                tab?.webView?.stopLoading()
+                publishBrowserState()
+                ok()
+            }
+            "browser.tab.duplicate", "browser.tab.detach", "browser.tab.reload" -> {
+                val target = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return fail("标签页不存在")
+                when (method) {
+                    "browser.tab.detach" -> detachTab(target) { null }
+                    "browser.tab.reload" -> if (!target.isHome) target.webView.reload()
+                    else -> if (target.isHome) openTab()
+                        else if (Uri.parse(target.url).scheme in listOf("http", "https")) openUrlInNewTab(target.url)
+                        else return fail("此页面不支持复制")
+                }
+                ok()
             }
             "browser.tab.new" -> { openTab(); ok() }
             "browser.tab.select" -> {

@@ -40,6 +40,71 @@ class BrowserCapabilitiesTest {
         }
     }
 
+    @Test fun wideDesktopAndPhoneChromeFitTheirWindows() {
+        check(instrumentation.targetContext.packageName.endsWith(".builtinui"))
+        withMigrationWindow { scenario ->
+            lateinit var panel: AndroidDesktopBrowserPanel
+            lateinit var shell: WebView
+            var oldOrientation = 0
+            scenario.onActivity { activity ->
+                oldOrientation = activity.requestedOrientation
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                panel = AndroidDesktopBrowserPanel(activity, activity, {}, onDetachTab = {}, onOpenNewWindow = {}, onCloseWindow = {})
+                panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
+                activity.setContentView(panel)
+                shell = shellView(panel)
+            }
+            try {
+                await { js(shell, "innerWidth > innerHeight && document.body.classList.contains('at-home') && document.querySelector('.tab')?.offsetWidth > 0") == "true" }
+                scenario.onActivity {
+                    ctrl(panel, KeyEvent.KEYCODE_T)
+                    ctrl(panel, KeyEvent.KEYCODE_T)
+                    ctrl(panel, KeyEvent.KEYCODE_1)
+                }
+                await { js(shell, "document.querySelectorAll('.tab').length===3 && document.querySelector('.tab').getAttribute('aria-selected')==='true'") == "true" }
+                assertEquals("true", js(shell, "document.querySelector('#browser-address').clientWidth > 300 && document.body.scrollWidth===innerWidth"))
+                recordWebApp(shell, "browser-wide-home")
+                scenario.onActivity { ctrl(panel, KeyEvent.KEYCODE_9) }
+                await { js(shell, "document.querySelector('.tab:last-child').getAttribute('aria-selected')==='true'") == "true" }
+                js(shell, "document.querySelector('.tab').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:125,clientY:30}))")
+                await { js(shell, "!document.querySelector('#tab-menu').hidden && !document.querySelector('[data-tab-action=detach]').disabled") == "true" }
+                recordWebApp(shell, "browser-wide-tab-menu")
+                js(shell, "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));document.querySelector('#browser-menu-button').click()")
+                await { js(shell, "document.querySelector('#browser-menu').getBoundingClientRect().height>0 && document.querySelector('#browser-menu').getBoundingClientRect().bottom<=innerHeight") == "true" }
+                recordWebApp(shell, "browser-wide-menu")
+                js(shell, "document.querySelector('#browser-menu-button').click();document.querySelector('#tab-search').click()")
+                await { js(shell, "document.querySelectorAll('.phone-tab').length===3 && !document.querySelector('#tab-filter').hidden") == "true" }
+                recordWebApp(shell, "browser-wide-tabs")
+                js(shell, "document.querySelector('#close-drawer').click()")
+                scenario.onActivity { activity ->
+                    activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    panel.applyBuiltinMode(DesktopDisplayMode.Android)
+                }
+                await { js(shell, "innerWidth < innerHeight && document.body.classList.contains('phone') && document.querySelector('#browser-address').placeholder.endsWith('网址')") == "true" }
+                assertEquals("true", js(shell, """
+                    (() => {
+                      const input = document.getElementById('browser-address');
+                      const metrics = document.createElement('canvas').getContext('2d');
+                      metrics.font = getComputedStyle(input).font;
+                      return metrics.measureText(input.placeholder).width <= input.clientWidth &&
+                        document.body.scrollWidth === innerWidth;
+                    })()
+                """.trimIndent()))
+                recordWebApp(shell, "browser-portrait-home")
+                js(shell, "document.querySelector('#mobile-tabs').click()")
+                await { js(shell, "document.querySelectorAll('.phone-tab').length===3") == "true" }
+                recordWebApp(shell, "browser-portrait-tabs")
+                js(shell, "document.querySelector('#close-drawer').click();showNotice('已添加到收藏夹');showBrowserLibrary('bookmarks')")
+                await { js(shell, "document.querySelector('#notice').hidden && document.querySelector('.library-nav')!==null") == "true" }
+            } finally {
+                scenario.onActivity { activity ->
+                    panel.dispose()
+                    activity.requestedOrientation = oldOrientation
+                }
+            }
+        }
+    }
+
     private fun exerciseBrowser() {
         withMigrationWindow { scenario ->
             lateinit var panel: AndroidDesktopBrowserPanel
@@ -54,9 +119,11 @@ class BrowserCapabilitiesTest {
             }
             await { js(shell, "document.body.classList.contains('at-home') && !!document.querySelector('.library-links')") == "true" }
             assertEquals("48px", js(shell, "getComputedStyle(document.querySelector('.home-search')).minHeight").trim('"'))
+            checkDesktopChrome(shell)
             recordWebApp(shell, "browser-desktop-home")
             scenario.onActivity { panel.applyBuiltinMode(DesktopDisplayMode.Android) }
             await { js(shell, "getComputedStyle(document.querySelector('.home-search')).minHeight") == "\"64px\"" }
+            await { js(shell, "document.querySelector('.tab-strip').offsetHeight===0 && document.querySelector('#bookmarks-bar').hidden") == "true" }
             recordWebApp(shell, "browser-phone-home")
             scenario.onActivity {
                 panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
@@ -69,6 +136,26 @@ class BrowserCapabilitiesTest {
                 scenario.onActivity { panel.dispose() }
             }
         }
+    }
+
+    private fun checkDesktopChrome(shell: WebView) {
+        await { js(shell, "typeof window.browserChrome === 'object' && document.querySelector('.tab').offsetWidth > 0") == "true" }
+        assertEquals("true", js(shell, "document.querySelector('.tab-strip').offsetHeight === 40 && document.querySelector('.browser-toolbar').offsetHeight === 46"))
+        js(shell, "document.querySelector('#browser-menu-button').click()")
+        await { js(shell, "!document.querySelector('#browser-menu').hidden") == "true" }
+        recordWebApp(shell, "browser-menu")
+        val hidden = js(shell, "document.querySelector('#bookmarks-bar').hidden")
+        js(shell, "document.querySelector('#toggle-bar').click()")
+        await { js(shell, "document.querySelector('#bookmarks-bar').hidden") != hidden }
+        js(shell, "document.querySelector('#browser-menu-button').click();document.querySelector('#toggle-bar').click()")
+        await { js(shell, "document.querySelector('#bookmarks-bar').hidden") == hidden }
+        js(shell, "document.querySelector('.tab').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:95,clientY:28}))")
+        await { js(shell, "!document.querySelector('#tab-menu').hidden") == "true" }
+        recordWebApp(shell, "browser-tab-menu")
+        js(shell, "document.querySelector('[data-tab-action=duplicate]').click()")
+        await { js(shell, "document.querySelectorAll('.tab').length") == "2" }
+        js(shell, "document.querySelector('.tab[aria-selected=true]').dispatchEvent(new MouseEvent('auxclick',{button:1,bubbles:true}))")
+        await { js(shell, "document.querySelectorAll('.tab').length") == "1" }
     }
 
     private fun checkTools(
@@ -93,6 +180,15 @@ class BrowserCapabilitiesTest {
         }
         assertTrue(saved.await(5, TimeUnit.SECONDS))
         assertTrue(bookmarked)
+        await { js(shell, "document.querySelector('#saved-links').textContent.includes('Capabilities fixture')") == "true" }
+        js(shell, "document.querySelector('#browser-find-close').click()")
+        await { js(shell, "document.querySelector('#browser-find').hidden") == "true" }
+        js(shell, "(()=>{const input=document.querySelector('#browser-address'); input.focus(); input.value='capabilities'; input.dispatchEvent(new Event('input'));})()")
+        await { js(shell, "document.querySelector('#address-results .bookmark-match')?.textContent.includes('Capabilities fixture')") == "true" }
+        js(shell, "document.querySelector('#browser-address').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown'}))")
+        assertEquals("address-match-1", js(shell, "document.querySelector('#browser-address').getAttribute('aria-activedescendant')").trim('"'))
+        js(shell, "document.querySelector('#browser-address').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+        await { js(shell, "document.querySelector('#address-results').hidden") == "true" }
         js(shell, "showBrowserLibrary('bookmarks')")
         await { js(shell, "document.querySelector('.bookmark')?.shadowRoot?.styleSheets.length") == "2" }
         assertEquals("40px", js(shell, "getComputedStyle(document.querySelector('.bookmark')).height").trim('"'))

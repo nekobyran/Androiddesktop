@@ -18,8 +18,8 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 205
-        versionName = "0.9.4"
+        versionCode = 206
+        versionName = "0.9.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -353,7 +353,10 @@ androidComponents {
             newTabLayout.set(layout.projectDirectory.dir("src/chromiumLayout"))
             icons.from(fileTree("src/main/res/drawable") {
                 include("ic_browser_*_24.xml", "ic_public_24.xml", "ic_download_24.xml",
-                    "ic_search_24.xml", "ic_expand_more_24.xml", "ic_schedule_24.xml", "ic_book_24.xml")
+                    "ic_search_24.xml", "ic_expand_more_24.xml", "ic_schedule_24.xml", "ic_book_24.xml",
+                    "ic_send_24.xml", "ic_apps_24.xml", "ic_code_24.xml", "ic_language_24.xml",
+                    "ic_open_24.xml", "ic_view_grid_24.xml", "ic_folder_24.xml", "ic_copy_24.xml",
+                    "ic_desktop_24.xml", "ic_stop_24.xml", "ic_auto_awesome_24.xml", "ic_refresh_24.xml")
             })
         }
         variant.sources.assets?.addGeneratedSourceDirectory(browserAssets, GenerateBrowserAssets::outputDirectory)

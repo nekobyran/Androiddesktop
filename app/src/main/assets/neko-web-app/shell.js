@@ -514,6 +514,7 @@ window.addEventListener("message", event => {
   bridge.on("browser.findCount", detail => window.dispatchEvent(new CustomEvent("browser-find-count", { detail })));
   bridge.on("browser.searchTabs", () => window.dispatchEvent(new CustomEvent("browser-search-tabs")));
   bridge.on("browser.focusAddress", () => { const input = $("browser-address"); if (input) { input.focus(); input.select(); } });
+  bridge.on("browser.bookmarksChanged", detail => window.dispatchEvent(new CustomEvent("browser-bookmarks-changed", { detail })));
   bridge.on("browser.openLibrary", detail => window.dispatchEvent(new CustomEvent("browser-open-library", { detail })));
   bridge.on("browser.openDownloads", () => window.dispatchEvent(new CustomEvent("browser-open-downloads")));
   bridge.on("browser.foreground", detail => window.dispatchEvent(new CustomEvent("browser-foreground", { detail })));

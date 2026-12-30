@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self'; style-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self' data:; style-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
   <title>浏览器</title>
   <link rel="stylesheet" href="shell.css">
   <link rel="stylesheet" href="history_vars.css">
@@ -13,38 +13,67 @@
   <script src="shell.js" defer></script>
   <script src="browser-items.js" defer></script>
   <script src="browser.js" defer></script>
+  <script src="browser-chrome.js" defer></script>
 </head>
 <body class="browser">
   <main id="shell" class="shell">
+    <div id="browser-chrome">
     <nav class="tab-strip" aria-label="浏览器标签页"><button id="tab-search" type="button" aria-label="搜索标签页" title="搜索标签页 (Ctrl+Shift+A)" aria-controls="drawer"></button><div id="browser-tabs" class="tabs" role="tablist"></div><button id="browser-new-tab" type="button" aria-label="新建标签页"></button></nav>
     <header class="browser-toolbar">
       <button id="back" type="button" aria-label="后退" disabled></button>
       <button id="browser-forward" type="button" aria-label="前进" disabled></button>
       <button id="reload" type="button" aria-label="刷新" disabled></button>
       <button id="browser-home" type="button" aria-label="主页"></button>
-      <form id="browser-address-form" class="address-form"><input id="browser-address" type="text" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false"></form>
+      <form id="browser-address-form" class="address-form"><input id="browser-address" type="text" role="combobox" aria-controls="address-results" aria-autocomplete="list" aria-expanded="false" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false">
+        <button id="save-page" type="button" data-browser-command="browser.bookmark" title="收藏当前页面 (Ctrl+D)" aria-label="收藏当前页面"></button>
+      </form>
+      <button id="download-button" data-browser-command="browser.downloads" title="下载 (Ctrl+J)" aria-label="下载"></button>
       <button id="mobile-tabs" type="button" aria-controls="drawer" hidden><span></span></button>
       <button id="browser-menu-button" type="button" aria-label="浏览器菜单" aria-expanded="false"></button>
     </header>
-    <div id="browser-menu" class="browser-menu" hidden>
-      <button class="compact-reload" data-browser-command="web.reload">刷新</button>
-      <button data-browser-command="browser.forward">前进</button>
-      <button data-browser-command="browser.home">打开主页</button>
-      <button data-browser-command="browser.window.new">新建窗口</button>
-      <button data-browser-command="browser.bookmark">收藏当前页面</button>
+    <nav id="bookmarks-bar" aria-label="书签栏">
       <button data-browser-command="browser.bookmarks">收藏夹</button>
+      <div id="saved-links"></div>
       <button data-browser-command="browser.history">历史记录</button>
-      <button data-browser-command="browser.downloads">下载</button>
-      <button data-browser-command="browser.find.open">查找页面内容</button>
-      <button data-browser-command="browser.share">发送到其他浏览器</button>
+      <button data-browser-command="browser.downloads" class="narrow-downloads">下载</button>
+    </nav>
+    <div id="browser-menu" class="browser-menu popup" hidden aria-label="浏览器菜单">
+      <button data-browser-command="browser.tab.new" data-keys="Ctrl+T">新建标签页</button>
+      <button data-browser-command="browser.window.new" data-keys="Ctrl+N">新建窗口</button>
+      <button class="compact-reload" data-browser-command="web.reload">刷新</button>
+      <button class="compact-nav" data-browser-command="browser.forward">前进</button>
+      <button class="compact-nav" data-browser-command="browser.home">打开主页</button>
+      <hr>
+      <button data-browser-command="browser.bookmark" data-keys="Ctrl+D">收藏当前页面</button>
+      <button data-browser-command="browser.bookmarks">收藏夹</button>
+      <button data-browser-command="browser.bar.toggle" data-keys="Ctrl+Shift+B" id="toggle-bar">隐藏书签栏</button>
+      <button data-browser-command="browser.history" data-keys="Ctrl+H">历史记录</button>
+      <button data-browser-command="browser.downloads" data-keys="Ctrl+J">下载</button>
+      <hr>
+      <button data-browser-command="browser.find.open" data-keys="Ctrl+F">在页面中查找</button>
+      <button data-browser-command="browser.share">在其他浏览器中打开</button>
+    </div>
+    <section id="address-results" class="popup" role="listbox" aria-label="地址建议" hidden></section>
+    <div id="tab-menu" class="popup browser-menu" hidden aria-label="标签页操作">
+      <button data-tab-action="new">新建标签页</button>
+      <button data-tab-action="reload">重新加载</button>
+      <button data-tab-action="duplicate">复制标签页</button>
+      <button data-tab-action="detach">移动到新窗口</button>
+      <hr>
+      <button data-tab-action="close">关闭标签页</button>
     </div>
     <div id="browser-find" class="browser-find" hidden><input id="browser-find-input" aria-label="查找页面内容"><span id="browser-find-count"></span><button id="browser-find-prev" aria-label="上一个匹配"></button><button id="browser-find-next" aria-label="下一个匹配"></button><button id="browser-find-close" aria-label="关闭查找"></button></div>
+    </div>
     <div class="browser-actions"><button id="send" class="filled" type="button" disabled>发送到 hegimi</button><button id="plugins" type="button" disabled aria-controls="drawer">插件</button><button id="agent-result" type="button" hidden aria-controls="drawer">hegimi 结果</button></div>
     <div id="progress" class="progress" hidden role="progressbar" aria-label="页面加载进度"><span id="progress-bar"></span></div>
-    <section id="drawer" class="drawer" hidden aria-labelledby="drawer-title"><div class="drawer-heading"><h2 id="drawer-title"></h2><button id="close-drawer" class="quiet" type="button">关闭</button></div><div id="drawer-body" class="drawer-body"></div></section>
+    <section id="drawer" class="drawer" hidden aria-labelledby="drawer-title"><div class="drawer-heading"><h2 id="drawer-title"></h2><button id="close-drawer" class="quiet" aria-label="关闭" type="button"></button></div><div id="drawer-body" class="drawer-body"></div></section>
     <section id="browser-start" class="browser-start" hidden>
-      <h1 id="browser-engine-title"></h1>
-      <form id="browser-home-form" class="home-search"><select id="browser-engine" aria-label="搜索引擎"></select><input id="browser-home-input" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false"><button type="submit">搜索</button></form>
+      <div class="start-brand">
+        <span aria-hidden="true"></span>
+        <h1 id="browser-engine-title"></h1>
+        <select id="browser-engine" aria-label="切换搜索引擎" title="切换搜索引擎"></select>
+      </div>
+      <form id="browser-home-form" class="home-search"><input id="browser-home-input" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false"><button type="submit" aria-label="搜索" title="搜索"></button></form>
       <div class="quick-links"><button data-url="https://www.bing.com">Bing</button><button data-url="https://github.com">GitHub</button><button data-url="https://www.wikipedia.org">Wikipedia</button></div>
       <nav class="library-links" aria-label="浏览数据">
         <button data-browser-command="browser.bookmarks">收藏夹</button>
