@@ -1487,9 +1487,9 @@ public final class ShellCoreMain {
             catch (Exception error) { return "ERR clone-profile-start " + errorChain(error); }
             final Intent launchIntent = displayLaunchIntent(packageName, userId);
             if (launchIntent == null) return "ERR launcher activity not found for " + packageName;
-            // The desktop already animates the tile. Avoid a second transition inside it.
+            // Both local output paths already animate the tile in the desktop.
             TrustedDisplaySession target = displaySession(displayId);
-            if (target != null && target.direct) launchIntent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            if (target != null && !target.mirror && !target.replayRemoteGop) launchIntent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
             final Bundle options = new Bundle();
             options.putInt(KEY_LAUNCH_DISPLAY_ID, displayId);
             final int startResult;
@@ -2036,16 +2036,15 @@ public final class ShellCoreMain {
 
         static {
             try {
-                final Class<?> inputManagerClass = Class.forName("android.hardware.input.InputManager");
-                final Method getInstance = inputManagerClass.getDeclaredMethod("getInstance");
-                getInstance.setAccessible(true);
-                INPUT_MANAGER = getInstance.invoke(null);
+                // The shell process has a system context but no application singleton.
+                final Class<?> inputManagerClass = android.hardware.input.InputManager.class;
+                INPUT_MANAGER = ShellContext.INSTANCE.getSystemService(Context.INPUT_SERVICE);
                 final Class<?> inputEventClass = Class.forName("android.view.InputEvent");
                 SET_DISPLAY_ID = inputEventClass.getDeclaredMethod("setDisplayId", int.class);
                 SET_DISPLAY_ID.setAccessible(true);
                 SET_ACTION_BUTTON = MotionEvent.class.getDeclaredMethod("setActionButton", int.class);
                 SET_ACTION_BUTTON.setAccessible(true);
-                INJECT_INPUT_EVENT = inputManagerClass.getDeclaredMethod("injectInputEvent", inputEventClass, int.class);
+                INJECT_INPUT_EVENT = inputManagerClass.getMethod("injectInputEvent", inputEventClass, int.class);
                 INJECT_INPUT_EVENT.setAccessible(true);
             } catch (Throwable error) {
                 throw new ExceptionInInitializerError(error);

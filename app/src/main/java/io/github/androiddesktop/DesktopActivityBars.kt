@@ -326,6 +326,14 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
                 dockIdleHideToken += 1
                 desktopChromeViews().forEach { view ->
                     view.animate().cancel()
+                    if (view === finderBar && fullscreenFront && !chromeSuppressedByShell &&
+                        !compactPickerExpanded && customization.finderEnabled && desktopWindowModeActive()
+                    ) {
+                        view.visibility = View.VISIBLE
+                        view.translationY = 0f
+                        view.alpha = 1f
+                        return@forEach
+                    }
                     if (AppMotion.reducedMotion(this)) {
                         view.alpha = 0f
                         if (view === finderBar) view.translationY = 8f * resources.displayMetrics.density
@@ -343,13 +351,8 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
             }
             finderBar?.let { view ->
                 view.animate().cancel()
-                // 全屏窗口前台时不允许恢复顶栏；否则会重新占用顶部高度压住全屏内容。
-                view.visibility = when {
-                    !customization.finderEnabled -> View.GONE
-                    fullscreenFront -> View.INVISIBLE
-                    else -> View.VISIBLE
-                }
-                if (customization.finderEnabled && !fullscreenFront) AppMotion.showTopBarChrome(view)
+                view.visibility = if (customization.finderEnabled) View.VISIBLE else View.GONE
+                if (customization.finderEnabled) AppMotion.showTopBarChrome(view)
             }
             bottomBar?.let { view ->
                 view.animate().cancel()

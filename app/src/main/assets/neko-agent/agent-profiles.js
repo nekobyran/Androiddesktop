@@ -2,7 +2,7 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
   const select = make("select", "composer-control profile-select");
   select.setAttribute("aria-label", "当前主代理");
   select.title = "切换当前主代理";
-  document.querySelector(".skill-control").before(select);
+  document.querySelector(".composer-actions .composer-spacer").before(select);
   select.addEventListener("change", () => send("select-profile", { id: select.value }));
 
   let settingsList;

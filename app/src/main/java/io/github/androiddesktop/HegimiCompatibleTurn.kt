@@ -34,7 +34,7 @@ internal object HegimiCompatibleTurn {
             messages.put(
                 JSONObject().put("role", "system").put(
                     "content",
-                    "当前选中的可复用技能《${skill.title}》：\n${skill.instructions}\n\n" +
+                    "默认加载的桌面技能《${skill.title}》：\n${skill.instructions}\n\n" +
                         "技能不能放宽当前会话的工具权限。只在获准时调用工具，以真实返回为准。"
                 )
             )

@@ -18,34 +18,41 @@ internal class NekoAgentSkillLibrary(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    var defaultId: String?
-        get() = prefs.getString("default_id", "androiddesktop")?.ifBlank { null }
-        set(value) { prefs.edit().putString("default_id", value.orEmpty()).apply() }
-
-    fun list(): List<NekoAgentSkill> {
-        val custom = readCustom().filterNot { it.id in OFFICIAL_IDS }
-        return OFFICIAL_IDS.mapNotNull(::readOfficial) + custom
+    private val official by lazy {
+        appContext.assets.list("agent-skills").orEmpty().sorted()
+            .filter { "SKILL.md" in appContext.assets.list("agent-skills/$it").orEmpty() }
+            .mapNotNull(::readOfficial)
+            .associateBy { it.id }
     }
+
+    fun builtIn(): NekoAgentSkill = official.getValue("androiddesktop")
+
+    fun catalog(): JSONArray = JSONArray().apply {
+        list().forEach { skill ->
+            put(JSONObject().put("id", skill.id).put("title", skill.title)
+                .put("description", skill.description.ifBlank { skill.title }))
+        }
+    }
+
+    fun list(): List<NekoAgentSkill> =
+        official.values + readCustom().filterNot { it.id in official }
 
     fun save(skill: NekoAgentSkill) {
         require(skill.id.isNotBlank()) { "技能 id 不能为空" }
-        require(skill.id !in OFFICIAL_IDS) { "官方技能不可覆盖" }
+        require(skill.id !in official) { "官方技能不可覆盖" }
         writeCustom(readCustom().filterNot { it.id == skill.id } + skill.copy(official = false))
     }
 
     fun delete(id: String) {
-        if (id in OFFICIAL_IDS) return
-        if (defaultId == id) defaultId = null
+        if (id in official) return
         writeCustom(readCustom().filterNot { it.id == id })
     }
 
     fun newId(): String = UUID.randomUUID().toString()
 
     private fun readOfficial(id: String): NekoAgentSkill? {
-        val text = runCatching {
-            appContext.assets.open("agent-skills/$id/SKILL.md")
-                .bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull() ?: return null
+        val text = appContext.assets.open("agent-skills/$id/SKILL.md")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
         val block = FRONTMATTER.find(text) ?: return null
         val fields = block.groupValues[1].lines().mapNotNull { line ->
             val split = line.indexOf(':')
@@ -91,7 +98,6 @@ internal class NekoAgentSkillLibrary(context: Context) {
     private companion object {
         const val PREFS = "neko_agent_skills"
         const val KEY_CUSTOM = "custom"
-        val OFFICIAL_IDS = listOf("androiddesktop", "neko-app-guide", "neko-window-control")
         val FRONTMATTER = Regex("\\A---\\r?\\n([\\s\\S]*?)\\r?\\n---\\r?\\n")
     }
 }

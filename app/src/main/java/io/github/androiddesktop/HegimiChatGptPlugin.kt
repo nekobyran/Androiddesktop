@@ -65,7 +65,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
         }
     }
 
-    override fun allowsTools(hasImages: Boolean) = hasImages || account.isCodex()
+    override fun allowsTools(hasImages: Boolean) = true
 
     override fun cancel(thread: Thread) = account.cancelThread(thread)
 
@@ -77,7 +77,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
         if (withTools && !account.isCodex()) append("\n请使用 " + account.config().getJSONObject("responses").getJSONObject("namespace").getString("name") +
             " 命名空间中的工具操作 Android 桌面。")
         if (!profile.isNullOrBlank()) append("\n\n").append(profile)
-        if (skill != null) append("\n\n当前选中的可复用技能《").append(skill.title).append("》：\n").append(skill.instructions)
+        if (skill != null) append("\n\n默认加载的桌面技能《").append(skill.title).append("》：\n").append(skill.instructions)
     }
 
     override fun listModels(config: AgentEngine.Config): List<HegimiModels.Item> {

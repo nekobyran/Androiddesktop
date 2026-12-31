@@ -69,7 +69,11 @@ internal fun MainActivity.DesktopHost.applyWindowWorkspaceChromeInsets() {
             if (expandPicker) desktopSystemUi?.dismissTopBarPanel()
             applyDesktopChromeSuppression()
         }
-        val insets = if (fullscreenFront || expandPicker) Rect() else reserved
+        val insets = when {
+            expandPicker -> Rect()
+            fullscreenFront -> Rect(0, if (desktopMode) topBarHeightPx else 0, 0, 0)
+            else -> reserved
+        }
         val params = windowLayer.layoutParams as FrameLayout.LayoutParams
         if (params.leftMargin == insets.left && params.topMargin == insets.top &&
             params.rightMargin == insets.right && params.bottomMargin == insets.bottom) return
@@ -79,10 +83,7 @@ internal fun MainActivity.DesktopHost.applyWindowWorkspaceChromeInsets() {
     }
 }
 
-/**
- * 结算“前台是否为一个可见的全屏窗口”。全屏窗口获得焦点时才让顶栏让位，
- * 普通窗口保持既有工作区与 UI。切换后同步顶栏可见性与工作区上边距。
- */
+/** 全屏窗口占据顶栏以下的区域，保留退出和切换窗口的入口。 */
 internal fun MainActivity.DesktopHost.refreshFullscreenFront(force: Boolean = false) {
     with(hostActivity) {
         if (!isWindowLayerInitialized) return

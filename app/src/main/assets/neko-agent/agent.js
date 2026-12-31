@@ -612,10 +612,7 @@ function update(next) {
   refreshLayoutPlugin();
   pageUpdate?.("state");
   const session = activeSession();
-  const skill = next.skills.find((item) => item.id === session?.skillId);
   $("title").textContent = session?.title || "新聊天";
-  $("active-skill").textContent = skill?.title || "技能";
-  $("active-skill").parentElement.title = skill ? "当前技能 · " + skill.title : "选择技能";
   modelPicker.update(next, prev);
   updateContextRing(next.contextUsage);
   renderSessions();
@@ -646,7 +643,6 @@ function rowTitle(title, subtitle, handler) {
 
 function showSkills() {
   if (!state) return;
-  const current = activeSession()?.skillId;
   const search = inputField("", "search");
   search.placeholder = "搜索技能名称、用途或 ID";
   search.setAttribute("aria-label",search.placeholder);
@@ -655,37 +651,29 @@ function showSkills() {
   function render() {
     const term = search.value.trim().toLowerCase();
     list.replaceChildren();
-    for (const item of [...state.skills].sort((a,b)=>Number(b.id===current)-Number(a.id===current))) {
+    for (const item of state.skills) {
       if (![item.title, item.description, item.id].join(" ").toLowerCase().includes(term)) continue;
       const row = make("div","list-item");
-      const active = item.id === current;
-      const badge = [item.official ? "内置" : "我的技能", item.id===state.defaultSkill ? "新会话默认" : ""].filter(Boolean).join(" · ");
-      row.append(rowTitle(item.title, badge+" · "+item.description,()=>showSkill(item)),
-        button(active?"停用":"选用",()=>{send("select-skill",{id:active?"":item.id});$("dialog").close();},active?"small":"small primary"));
+      const badge = item.id === "androiddesktop" ? "默认加载" : item.official ? "内置" : "我的技能";
+      row.append(rowTitle(item.title, badge+" · "+item.description,()=>showSkill(item)));
       list.append(row);
     }
     if (!list.children.length) list.append(make("p","pref-muted","没有匹配的技能。"));
   }
   search.oninput=render;
   render();
-  showDialog("skills","技能库",make("p","pref-muted",activeSession()?.subagent ? "只修改当前子代理的技能。" :
-    "主会话选择会自动保留到新聊天。输入 @ 可快速切换。"),search,list,
+  showDialog("skills","技能库",make("p","pref-muted","新对话自动加载桌面技能。其他技能由助手根据任务读取，无需手动选用。"),search,list,
     controls(button("创建技能",()=>editSkill(),"small primary")));
 }
 
 function showSkill(skill) {
   const text = make("pre", "detail-code", skill.instructions);
-  const selected = activeSession()?.skillId === skill.id;
   const items = [button("返回技能库", showSkills)];
   if (!skill.official) {
     items.push(button("编辑", () => editSkill(skill)), button("删除", () => {
       confirmAction("删除技能", `删除「${skill.title}」？`, () => send("delete-skill", { id: skill.id }));
     }, "small danger"));
   }
-  items.push(button(selected ? "停用" : "选用", () => {
-    send("select-skill", { id: selected ? "" : skill.id });
-    $("dialog").close();
-  }, "small primary"));
   showDialog("skill", skill.title, make("p", "muted", skill.description), text, controls(...items));
 }
 

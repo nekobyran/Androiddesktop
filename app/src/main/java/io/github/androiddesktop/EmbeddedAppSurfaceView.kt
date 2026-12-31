@@ -1163,29 +1163,7 @@ class EmbeddedAppSurfaceView(
                 post {
                     if (decoderEpoch != decoderGeneration) return@post
                     if (released || sessionInfo?.displayId != info.displayId) return@post
-                    if (launchAccepted) {
-                        publish(
-                            State(
-                                info.displayId,
-                                true,
-                                false,
-                                "${displayLabel(info)} · AVC 已重连，复用现有应用会话…",
-                                lastDisplayCreateMs,
-                            ),
-                        )
-                        verifyFirstFrame(info, attempt = 0)
-                    } else {
-                        publish(
-                            State(
-                                info.displayId,
-                                true,
-                                false,
-                                "${displayLabel(info)} · AVC 已连接，正在启动 $targetPackage…",
-                                lastDisplayCreateMs,
-                            ),
-                        )
-                        launchOnTrustedDisplay(info, coreDetail)
-                    }
+                    if (launchAccepted) verifyFirstFrame(info, attempt = 0)
                 }
             },
 
@@ -1233,7 +1211,10 @@ class EmbeddedAppSurfaceView(
         )
         decoder = activeDecoder
         activeDecoder.setWorkerCpuPercent(workerCpuPercent)
+        // The encoder is already publishing on the owned display. Start the app
+        // while MediaCodec configures its surface, not after the decoder connects.
         runCatching { activeDecoder.start() }
+            .onSuccess { if (!launchAccepted) launchOnTrustedDisplay(info, coreDetail) }
             .onFailure { error ->
                 terminalAndRelease(
                     "${displayLabel(info)} 解码器启动失败：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
@@ -1470,7 +1451,7 @@ class EmbeddedAppSurfaceView(
             val renderEpoch = renderingGeneration
             val delay = when {
                 directAttached && attempt < 10 -> 24L
-                directAttached && attempt < 20 -> 48L
+                (directAttached || decodedFrameSeen) && attempt < 20 -> 48L
                 attempt < 5 -> 32L
                 lateProbe && attempt < 32 -> 90L
                 lateProbe -> 200L

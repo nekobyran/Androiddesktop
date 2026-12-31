@@ -163,7 +163,6 @@
 }
 @container work-area (max-width: 330px) {
   .aw-top .aw-tab > span { display: none; }
-  .composer-actions .skill-control { display: none; }
   .composer-actions .model-control .model-selection { max-width: 105px; }
   .aw-tab { padding-inline: 3px; min-width: 30px; }
 }

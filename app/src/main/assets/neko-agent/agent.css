@@ -211,8 +211,6 @@ details.message[open] summary .expand { transform: rotate(90deg); }
 .composer-control { display: flex; align-items: center; gap: 5px; color: var(--muted); padding: 6px; border-radius: 7px; font-size: 12px; min-width: 0; }
 .composer-control:hover { background: var(--hover); color: var(--text); }
 .composer-control svg { width: 13px; height: 13px; }
-.skill-control { color: var(--text); white-space: nowrap; }
-.skill-control span { overflow: hidden; max-width: 145px; text-overflow: ellipsis; }
 .model-control .model-selection { display: grid; text-align: start; line-height: 1.25; max-width: 160px; min-width: 0; }
 .model-selection > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-selection small { font-size: 11px; color: var(--muted); }
@@ -343,7 +341,7 @@ input:not([type="checkbox"]), .field textarea, .field select { width: 100%; min-
   .composer { padding: 6px; border-radius: 15px; }
   .composer textarea { min-height: 36px; }
   .composer-control { gap: 3px; padding: 6px 3px; }
-  .model-control .model-selection, .skill-control span { max-width: 82px; }
+  .model-control .model-selection { max-width: 82px; }
   .message-user { max-width: 91%; padding: 7px 11px; margin: 7px 0 20px; }
   .message + .message { margin-top: 17px; }
   .message-tool + .message-tool { margin-top: 5px; }

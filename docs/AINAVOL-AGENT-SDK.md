@@ -16,7 +16,7 @@ AAR 由 AinaVol 的 `sdk/android-agent` 同源码构建；升级时替换 AAR �
 - 核心负责组合、权限、代次、回滚、Agent 循环驱动、事件确认和会话结算。
 - hegimi 负责界面、用户授权、凭据托管、应用私有存储和 Android 平台动作。
 - 模型循环由编译内建的 `agent.base` 提供；工具仍由已验证 APKG 插件提供，Kotlin 层不实现产品工具。
-- 纯文本轮使用无工具认证文本入口（`spec.tools` 为空），不披露、不回执、不授权任何工具。
+- SDK 的无工具认证示例使用空的 `spec.tools`。Hegimi 的普通文字和图文请求按会话模式、插件启用状态及权限生成工具清单，单独的图片检查轮不调用工具。
 - 插件启停、热替换和回滚走同一组合事务；停用工具插件后，下一次 Agent 请求不再包含该工具。
 
 ## 接入顺序
@@ -24,7 +24,7 @@ AAR 由 AinaVol 的 `sdk/android-agent` 同源码构建；升级时替换 AAR �
 1. 宿主在后台工作线程调用 `AinavolEmbeddedAgentSdk.open()`。
 2. 调用 `nativePreparePackage` 校验 APKG，向用户披露发布者、清单和权限。
 3. 用户批准后调用 `nativeCommitPackage`；官方包使用 AinaVol 发行公钥，外部包使用宿主发布者记录。
-4. 纯文本轮选择 `agent@1.advance` 提供者，构造 `nativePrepare` 规格：模型、地址、空工具选择、用户文本和请求次数。
+4. 仅测试无工具认证文本时选择 `agent@1.advance` 提供者，构造 `nativePrepare` 规格：模型、地址、空工具选择、用户文本和请求次数。
 5. 宿主按自身策略批准模型请求和实际编码正文后，提交一次性凭据。
 6. 轮询 `nativePoll`，按顺序读取并确认 `nativeFrame`，把事件投递给 hegimi 界面。
 7. 结算后调用 `nativeCheckpoint` 保存会话；冷接续重新授权并核对工具绑定。
@@ -42,7 +42,7 @@ AAR 由 AinaVol 的 `sdk/android-agent` 同源码构建；升级时替换 AAR �
 
 - AAR 已加入 Android 工程并随 APK 打包；`:app:compileDebugKotlin` 和 `:app:assembleDebug` 通过，`app-arm64-v8a-debug.apk` 包含 `lib/arm64-v8a/libainavol_embedded_agent.so`。
 - Android 12 ARM64 真机以 `.ainavolqa` 安装包运行 `AinavolEmbeddedAgentSdkTest`，JNI v1 版本查询、宿主打开/关闭和仅有 Agent Profile 的文本轮 `nativePrepare` 通过；测试包随后卸载。
-- 从 0.0.11 起，ChatGPT 计划的文本和图片请求共用现有的 `HegimiSiwcTurn`。纯文本轮不提供设备工具。账号插件接收流式终态和用量。共享核心的 `nativePrepare` 验收只覆盖请求准备，不代表已验证计划扣费。
+- 从 0.0.11 起，ChatGPT 计划的文本和图片请求共用现有的 `HegimiSiwcTurn`。0.9.6 及更早版本的非 Codex 账号纯文本轮未提供设备工具。账号插件接收流式终态和用量。共享核心的 `nativePrepare` 验收只覆盖请求准备，不代表已验证计划扣费。
 - 请求遵循 [OpenAI 的模型与推理说明](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。限额响应头字段参考 [OpenAI Codex](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/rate_limits.rs)。只在服务返回已用百分比和窗口时长时显示剩余比例，未返回时使用官方用量页。
 - 正式签名 `official.agent-loop`、`official.browser-actions` 和真实付费账号联验未包含在本次模型选择扩展中。
 
@@ -67,3 +67,11 @@ AinaVol 的两项 Rust 路由用例通过。四种 ABI 的模型选择扩展均�
 | 插件与授权 | 安装和重新启用第三方声明式供应商后，连接表单使用清单地址，密钥为空。ChatGPT 插件生成了授权请求，停用时结束等待 |
 
 设备用例为 `HegimiAgentPluginCreationTest#providerWorkbench`。触屏搜索和原生文件选择器另用模拟器实际操作检查。授权验证止于系统浏览器启动前，不涉及真实账号登录、付费推理或额度结算。其他架构只报告构建和打包结果。
+
+## 0.9.7 的工具和技能
+
+普通文字与图文对话都声明允许使用的工具。账号插件继续使用自己的请求格式。禁用、拒绝和当前模式禁止的工具不下发，需询问的工具执行前仍要得到用户确认。实际操作还取决于 Android 系统授权。
+
+桌面技能随首轮请求加载。借鉴 [OpenCode 技能发现](https://opencode.ai/docs/skills/) 和 [工具权限](https://opencode.ai/docs/permissions/)，允许查看技能时提供目录。模型通过 agent_skill_read 读取适用的技能，不再要求用户选择。技能不能修改权限。
+
+窗口输入服务的获取方式参考 [scrcpy 的 InputManager 封装](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/wrappers/InputManager.java)。从系统上下文获取服务，不依赖 shell 进程中存在 Application。

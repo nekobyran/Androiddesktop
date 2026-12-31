@@ -409,7 +409,6 @@ class NekoAgentPanel(
             "plugin-chatgpt-action" -> handleChatgptAction(message)
             "plugin-extensions-action" -> handleExtensionsAction(message)
             "save-skill" -> saveSkill(message)
-            "select-skill" -> selectSkill(message.optString("id"))
             "delete-skill" -> deleteSkill(message.optString("id"))
             "pick-plugin" -> requestPluginPick()
             "install-plugin-url" -> installPluginFromUrl(message.optString("url"))
@@ -558,7 +557,6 @@ class NekoAgentPanel(
                 .put("chatgpt", chatgptState())
                 .put("extensions", extensionsJson())
                 .put("skills", skillsJson())
-                .put("defaultSkill", skillLibrary.defaultId.orEmpty())
                 .put("linux", linuxJson())
                 .put("plugins", plugins)
                 .put("mcp", mcp.servers())
@@ -596,7 +594,6 @@ class NekoAgentPanel(
                 JSONObject()
                     .put("id", session.id)
                     .put("title", session.title)
-                    .put("skillId", session.skillId ?: "")
                     .put("profileId", session.profileId)
                     .put("parentSessionId", session.parentSessionId ?: "")
                     .put("subagent", session.parentSessionId != null)
@@ -934,7 +931,6 @@ class NekoAgentPanel(
                 val session = Session(
                     id = id,
                     title = item.optString("title").ifBlank { "新聊天" },
-                    skillId = item.optString("skillId").ifBlank { null },
                     profileId = item.optString("profileId").ifBlank { "default" },
                     parentSessionId = item.optString("parentSessionId").ifBlank { null },
                 )
@@ -999,7 +995,6 @@ class NekoAgentPanel(
                 JSONObject()
                     .put("id", session.id)
                     .put("title", session.title)
-                    .put("skillId", session.skillId ?: "")
                     .put("profileId", session.profileId)
                     .put("parentSessionId", session.parentSessionId ?: "")
                     .put("webAppSource", session.webAppSource?.let { source ->
@@ -1129,7 +1124,7 @@ class NekoAgentPanel(
         val primary = sessionPrefs.getString("preferred-primary", "default")
         val profile = profiles.list().firstOrNull { it.kind == "primary" && it.id == primary }
         val session = Session(UUID.randomUUID().toString(), "新聊天",
-            skillId = skillLibrary.defaultId, profileId = profile?.id ?: "default")
+            profileId = profile?.id ?: "default")
         actions.initialize(session.id)
         return session
     }
@@ -1161,7 +1156,7 @@ class NekoAgentPanel(
             return reject("会话正在运行或已改变，请重新选择消息")
         }
         val title = request.optString("title").trim().ifBlank { source.title }.take(80)
-        val target = Session(UUID.randomUUID().toString(), title, skillId = source.skillId, profileId = source.profileId)
+        val target = Session(UUID.randomUUID().toString(), title, profileId = source.profileId)
         val prefix = source.messages.take(end)
         fun finish() {
             copyingSession = false
@@ -1375,7 +1370,6 @@ class NekoAgentPanel(
         // 本轮 user 消息已写入；这里只传「本轮之前」的上下文，避免引擎里重复追加。
         val historyMessages = session.messages.dropLast(1)
             .filter { it.role == "user" || it.role == "assistant" }
-        val skill = selectedSkill(session)
         val driver = providers.selectedDriver()
         val providerName = providers.configJson().optString("providerName")
         val turnWebSource = session.webAppSource
@@ -1383,7 +1377,13 @@ class NekoAgentPanel(
         val profile = profiles.list().firstOrNull { it.id == session.profileId }?.markdown.orEmpty()
         val plan = if (contributions.enabled(HegimiWorkspacePlugins.GOALS))
             goals.instructions(session.id, driver?.allowsTools(attachments.isNotEmpty()) == true && actions.allowed(session.id, "update_plan") && !userText.startsWith("/tool ", true)) else null
-        val profileInstructions = listOfNotNull(profile.takeIf { it.isNotBlank() }, plan, actions.instructions(session.id)).joinToString("\n\n")
+        val catalog = if (driver?.allowsTools(attachments.isNotEmpty()) == true &&
+            actions.policy.rule("agent_skill_list") == "allow" && actions.allowed(session.id, "agent_skill_read")) {
+            "技能目录仅供匹配任务。androiddesktop 已加载，其他相关技能按需用 agent_skill_read 传入 id 读取。\n${skillLibrary.catalog()}"
+        } else null
+        val profileInstructions = listOfNotNull(
+            profile.takeIf { it.isNotBlank() }, plan, actions.instructions(session.id), catalog
+        ).joinToString("\n\n")
         val token = ++session.turnToken
         session.contextUsage = null
         session.usageModel = configSnapshot.model
@@ -1412,7 +1412,7 @@ class NekoAgentPanel(
                     userMessage = userText,
                     config = configSnapshot,
                     provider = driver,
-                    skill = skill,
+                    skill = skillLibrary.builtIn(),
                     extensionTools = turnExtensions,
                     profileInstructions = profileInstructions,
                     images = images,
@@ -1594,29 +1594,13 @@ class NekoAgentPanel(
         val task = message.optString("task").trim()
         val title = message.optString("title").trim().ifBlank { profile.name }
         val session = Session(UUID.randomUUID().toString(), title.take(80),
-            skillId = parent.skillId, profileId = profile.id, parentSessionId = parent.id)
+            profileId = profile.id, parentSessionId = parent.id)
         actions.inherit(parent.id, session.id)
         sessions.add(0, session)
         activeId = session.id
         saveSessions()
         sendState()
         if (task.isNotEmpty()) handleSend(task)
-    }
-
-    private fun selectedSkill(session: Session): NekoAgentSkill? {
-        val id = session.skillId ?: return null
-        return skillLibrary.list().firstOrNull { it.id == id }
-    }
-
-    private fun selectSkill(id: String) {
-        val session = activeSession() ?: return
-        if (id.isNotBlank() && skillLibrary.list().none { it.id == id }) return notice("找不到这项技能", true)
-        session.skillId = id.ifBlank { null }
-        if (session.parentSessionId == null) skillLibrary.defaultId = session.skillId
-        saveSessions()
-        sendState()
-        val title = session.skillId?.let { skillId -> skillLibrary.list().firstOrNull { it.id == skillId }?.title }
-        notice(if (title == null) "已停用技能" else "已选用技能：$title")
     }
 
     private fun saveSkill(message: JSONObject) {
@@ -1647,8 +1631,6 @@ class NekoAgentPanel(
             return
         }
         skillLibrary.delete(id)
-        sessions.forEach { if (it.skillId == id) it.skillId = null }
-        saveSessions()
         notice("已删除技能：${skill.title}")
         sendState()
     }
@@ -1961,10 +1943,9 @@ class NekoAgentPanel(
 
     private fun managementDefinitions(): JSONArray {
         val specs = listOf(
-            Triple("agent_skill_list", "列出技能及其 ID", "{}"),
-            Triple("agent_skill_use", "选用技能并读取其执行指南", "{\"id\":{\"type\":\"string\"}}"),
-            Triple("agent_skill_read", "读取技能正文并作为当前任务的执行指导", "{\"id\":{\"type\":\"string\"}}"),
-            Triple("agent_skill_save", "创建或更新自定义技能；更新时传 ID", "{\"id\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"}}"),
+            Triple("agent_skill_list", "列出技能 ID、名称和描述，不含正文", "{}"),
+            Triple("agent_skill_read", "按目录中的 id 读取与当前任务相关的技能正文，不改变会话设置", "{\"id\":{\"type\":\"string\"}}"),
+            Triple("agent_skill_save", "创建或更新自定义技能，更新时传 ID", "{\"id\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"}}"),
             Triple("agent_skill_delete", "删除自定义技能", "{\"id\":{\"type\":\"string\"}}"),
             Triple("agent_plugin_list", "列出可管理的插件", "{}"),
             Triple(
@@ -1980,6 +1961,7 @@ class NekoAgentPanel(
         return JSONArray().also { array -> specs.forEach { (name, description, properties) ->
             val parameters = if (name == "agent_plugin_install") pluginInstallParameters()
             else JSONObject().put("type", "object").put("properties", JSONObject(properties))
+            if (name == "agent_skill_read") parameters.put("required", JSONArray().put("id"))
             array.put(JSONObject().put("type", "function").put("function", JSONObject().put("name", name)
                 .put("description", description).put("parameters", parameters)))
         } }
@@ -2047,21 +2029,12 @@ class NekoAgentPanel(
             .put("properties", JSONObject().put("package", packageSchema))
     }
 
-    private fun invokeManagement(sessionId: String, name: String, args: JSONObject): String? {
+    private fun invokeManagement(name: String, args: JSONObject): String? {
         if (!name.startsWith("agent_skill_") && !name.startsWith("agent_plugin_") && !name.startsWith("agent_mcp_")) return null
         return try {
             val id = args.optString("id")
             val result = when (name) {
-                "agent_skill_list" -> skillsJson().toString()
-                "agent_skill_use" -> {
-                    val skill = skillLibrary.list().firstOrNull { it.id == id } ?: error("技能不存在")
-                    runOnUi {
-                        sessions.firstOrNull { it.id == sessionId }?.skillId = id
-                        saveSessions()
-                        sendState()
-                    }
-                    "已选用：${skill.title}\n${skill.instructions}"
-                }
+                "agent_skill_list" -> skillLibrary.catalog().toString()
                 "agent_skill_read" -> skillLibrary.list().firstOrNull { it.id == id }?.let { "${it.title}\n${it.instructions}" } ?: error("技能不存在")
                 "agent_skill_save" -> {
                     val title = args.getString("title").trim(); val instructions = args.getString("instructions").trim()
@@ -2073,7 +2046,6 @@ class NekoAgentPanel(
                 "agent_skill_delete" -> {
                     val skill = skillLibrary.list().firstOrNull { it.id == id } ?: error("技能不存在")
                     require(!skill.official) { "官方技能不可删除" }; skillLibrary.delete(id)
-                    runOnUi { sessions.forEach { if (it.skillId == id) it.skillId = null }; saveSessions() }
                     "技能已删除"
                 }
                 "agent_plugin_list" -> pluginsJson().toString()
@@ -2172,7 +2144,7 @@ class NekoAgentPanel(
             if (name == "web_app_action") return if (officialPluginPrefs.getBoolean("official-desktop", true)) {
                 runWebAppAction(webSource, args)
             } else JSONObject().put("ok", false).put("error", "所属官方插件已停用").toString()
-            invokeManagement(sessionId, name, args)?.let { return it }
+            invokeManagement(name, args)?.let { return it }
             mcp.invoke(name, args)?.let { return it }
             val read = pluginExecutionGate.readLock()
             while (true) {
@@ -2334,7 +2306,6 @@ class NekoAgentPanel(
         val id: String,
         var title: String,
         val messages: MutableList<Message> = ArrayList(),
-        var skillId: String? = null,
         var profileId: String = "default",
         val parentSessionId: String? = null,
     ) {

@@ -44,7 +44,7 @@ const toggle = [["on","开启"],["off","关闭"]];
 const names = {
   general: [
     ["enter","发送方式","中文输入法确认候选时不发送。",[["enter","Enter 发送"],["mod","Ctrl / ⌘ + Enter"],["button","仅按钮发送"]]],
-    ["suggestions","输入建议","输入 / 查看操作，输入 @ 选择技能。",toggle],
+    ["suggestions","输入建议","输入 / 查看可用操作。",toggle],
     ["details","工具输出","新出现的工具记录如何展开。",[["closed","折叠"],["errors","仅异常"],["open","展开"]]],
     ["follow","跟随新消息","滚动到历史消息时暂停跟随。",toggle],
     ["completion","完成提示","当前会话结束时在应用内提示。",toggle],
@@ -176,14 +176,10 @@ export function installPreferences({getState, make, button, send, open, choices,
     hide();
     const state=getState();
     if (!enabled || !state || live.suggestions==="off" || state.busy || document.activeElement!==input) return;
-    const match = input.value.match(/^([/@])([^\s]*)$/);
+    const match = input.value.match(/^\/([^\s]*)$/);
     if (!match) return;
-    const skills=match[1]==="@";
-    const items = skills ? state.skills.map(skill => ({
-      name: skill.id, label: skill.title, terms: skill.description,
-      run() { send("select-skill", {id: skill.id}); input.focus(); },
-    })) : choices().filter(item => item.shortcut);
-    const query = match[2].toLowerCase();
+    const items = choices().filter(item => item.shortcut);
+    const query = match[1].toLowerCase();
     const matches = items.filter(item => [item.name, item.label, item.terms].join(" ").toLowerCase().includes(query));
     const rank = item => item.name === query ? 0 : item.name.startsWith(query) ? 1 : 2;
     matches.sort((a, b) => rank(a) - rank(b));
@@ -197,7 +193,7 @@ export function installPreferences({getState, make, button, send, open, choices,
       node.id="suggest-"+menu.children.length;
       node.setAttribute("role","option");
       node.onmousedown=e=>e.preventDefault();
-      node.append(make("strong","",skills ? "@"+item.label : "/"+item.name),make("small","",skills?item.terms:item.label));
+      node.append(make("strong","","/"+item.name),make("small","",item.label));
       menu.append(node);
     }
     menu.hidden=!menu.childElementCount;

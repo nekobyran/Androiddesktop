@@ -36,8 +36,8 @@ internal class HegimiSiwcTurn(
             input.put(message(item.role, item.text, if (config.imageInput && item.role == "user") item.images else emptyList()))
         }
         input.put(message("user", userMessage, images))
-        // SIWC text-only sessions do not offer tools. Codex supports text-driven desktop actions.
-        val tools = if ((!codex && images.isEmpty()) || imageInspection) JSONArray() else toolDefinitions()
+        // Both text and multimodal turns use the account's own tool dialect.
+        val tools = if (imageInspection) JSONArray() else toolDefinitions()
         val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
         val completedCalls = HashSet<String>()
         try {

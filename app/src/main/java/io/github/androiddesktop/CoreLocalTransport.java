@@ -170,6 +170,11 @@ public final class CoreLocalTransport {
 
         public InputStream getInputStream() { return input; }
         public OutputStream getOutputStream() { return output; }
+        boolean reusableControlRelay() {
+            StreamBroker broker = streamBroker;
+            return duplex != null && !closed && !duplex.isClosed() && socketBroker == null
+                    && broker != null && broker.isActive();
+        }
         public FileDescriptor getFileDescriptor() {
             if (local != null) return local.getFileDescriptor();
             if (transferred != null) return transferred.getFileDescriptor();

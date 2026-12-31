@@ -915,7 +915,7 @@ final class TrustedDisplaySession implements AutoCloseable {
         if (mirror) throw new UnsupportedOperationException("display profile unsupported for mirror id=" + displayId);
         wakeComposition();
         ActivityTaskRouter.applyDisplayConfiguration(displayId, density, fontScale);
-        virtualDisplay.resize(width, height, density);
+        if (density != this.density) virtualDisplay.resize(width, height, density);
         this.density = density;
         this.fontScale = fontScale;
         requestSyncFrame();

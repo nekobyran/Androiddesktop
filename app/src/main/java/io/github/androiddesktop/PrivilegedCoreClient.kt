@@ -613,8 +613,15 @@ class PrivilegedCoreClient(context: Context) {
         command: String,
         readTimeoutMs: Int = 3_500,
     ): Result = runCatching {
-        val socket = CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, readTimeoutMs)
-        exchange(socket, authToken, command) ?: Result(false, "empty response")
+        val socket = takeControlSocket(readTimeoutMs)
+        var reusable = false
+        try {
+            val response = exchange(socket, authToken, command)
+            reusable = response?.success == true && socket.reusableControlRelay()
+            response ?: Result(false, "empty response")
+        } finally {
+            if (reusable) parkControlRelay(socket) else socket.close()
+        }
     }.getOrElse { Result(false, "${it.javaClass.simpleName}: ${it.message}") }
 
     private fun sanitizePackage(value: String): String {
@@ -624,6 +631,42 @@ class PrivilegedCoreClient(context: Context) {
     }
 
     companion object {
+        // A wireless control connection starts a shell VM. Reuse one verified
+        // relay between requests, never sharing an in-flight reader or replaying a command.
+        private val idleControl = java.util.concurrent.atomic.AtomicReference<CoreLocalTransport.Connection?>()
+        private val relayTimer by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+        private val expireControl = Runnable {
+            idleControl.getAndSet(null)?.let { socket -> CoreIoDispatcher.execute { closeRelay(socket) } }
+        }
+
+        private fun closeRelay(socket: CoreLocalTransport.Connection) {
+            try {
+                socket.close()
+            } catch (error: java.io.IOException) {
+                Log.w("AndroiddesktopAdb", "Control relay close failed", error)
+            }
+        }
+
+        private fun takeControlSocket(timeoutMs: Int): CoreLocalTransport.Connection {
+            idleControl.getAndSet(null)?.let { socket ->
+                if (socket.reusableControlRelay()) {
+                    socket.soTimeout = timeoutMs
+                    return socket
+                }
+                closeRelay(socket)
+            }
+            return CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, timeoutMs)
+        }
+
+        private fun parkControlRelay(socket: CoreLocalTransport.Connection) {
+            if (!idleControl.compareAndSet(null, socket)) {
+                closeRelay(socket)
+                return
+            }
+            relayTimer.removeCallbacks(expireControl)
+            relayTimer.postDelayed(expireControl, 30_000L)
+        }
+
         private val PROCESS_SESSION_LOCK = Any()
         private val inputLanes = Array(CoreIoDispatcher.INPUT_LANE_COUNT) { InputLane() }
         private const val BLUETOOTH_TAG = "DesktopBluetooth"
@@ -646,7 +689,7 @@ class PrivilegedCoreClient(context: Context) {
             val token = CoreAuthTokenStore(context).existingToken() ?: return false
             // Reuse the registered broker. An app UID may not reach a shell socket directly.
             val socket = CoreLocalTransport.connectTrusted(CoreLocalTransport.CONTROL_SOCKET, pingTimeout(timeoutMs))
-            val raw = exchange(socket, token, "ping") ?: return null
+            val raw = socket.use { exchange(it, token, "ping") } ?: return null
             return pingResult(raw).success
         }
 
@@ -654,7 +697,7 @@ class PrivilegedCoreClient(context: Context) {
             connection: CoreLocalTransport.Connection,
             authToken: String,
             command: String,
-        ): Result? = connection.use { socket ->
+        ): Result? = connection.let { socket ->
             val writer = OutputStreamWriter(socket.outputStream, Charsets.UTF_8)
             writer.write(authToken)
             writer.write('|'.code)
@@ -665,7 +708,7 @@ class PrivilegedCoreClient(context: Context) {
             if (response.isEmpty()) null else Result(response.startsWith("OK"), response)
         }
 
-        const val CORE_PROTOCOL_VERSION = 27
+        const val CORE_PROTOCOL_VERSION = 28
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

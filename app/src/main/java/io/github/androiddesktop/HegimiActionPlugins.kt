@@ -29,7 +29,7 @@ internal class HegimiActionPlugins(
             Triple(JOURNAL, "执行记录", "筛选工具结果，查看异常并整理交接草稿"),
         )
         private val readOnly = setOf("app_list", "window_list", "desktop_observe", "desktop_permissions",
-            "reference_list", "reference_search", "reference_read")
+            "reference_list", "reference_search", "reference_read", "agent_skill_list", "agent_skill_read")
         private val lock = Any()
     }
 
