@@ -198,9 +198,7 @@ class EmbeddedAppSurfaceView(
     private var launchAccepted = false
     private var lastLaunchResponse = ""
     private var decodedFrameSeen = false
-    private var probingDecoder = -1L
-    private var probingRender = -1L
-    private var awaitingDecoderOutput: Runnable? = null
+    private val firstProbe = FirstFrameProbe(mainHandler)
     private var firstFrameDecoderRecoveryAttempts = 0
     private var firstFrameRelaunchAttempts = 0
     private var firstFrameRelaunchEvents = 0
@@ -1346,26 +1344,13 @@ class EmbeddedAppSurfaceView(
         if (hasConfirmedSurface()) return
         val probeEpoch = decoderGeneration
         val renderEpoch = renderingGeneration
-        // 启动回执、解码输出与上屏回调可能同时到达，同一代只启动一条检查链。
-        if (attempt == 0) {
-            if (probingDecoder == probeEpoch && probingRender == renderEpoch &&
-                (awaitingDecoderOutput == null || !decodedFrameSeen)) return
-            awaitingDecoderOutput?.let(mainHandler::removeCallbacks)
-            awaitingDecoderOutput = null
-            probingDecoder = probeEpoch
-            probingRender = renderEpoch
-        }
+        if (attempt == 0 && !firstProbe.begin(probeEpoch, renderEpoch, directAttached || decodedFrameSeen)) return
         if (!directAttached && !decodedFrameSeen) {
-            // No PixelCopy can confirm a decoder that has not emitted a buffer.
-            // Its first output cancels this watchdog and probes immediately.
-            val watchdog = Runnable {
-                awaitingDecoderOutput = null
+            firstProbe.awaitOutput(FRAME_PROBE_DELAY_MS * (FRAME_PROBE_RETRIES - 5) + 5 * 32L) {
                 if (!released && probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) {
                     retryFirstFrame(info, FRAME_PROBE_RETRIES, "等待解码器输出超时")
                 }
             }
-            awaitingDecoderOutput = watchdog
-            mainHandler.postDelayed(watchdog, FRAME_PROBE_DELAY_MS * (FRAME_PROBE_RETRIES - 5) + 5 * 32L)
             return
         }
         if (!output.isReady) {
@@ -1581,7 +1566,7 @@ class EmbeddedAppSurfaceView(
                     }
                     taskStillPresent || sessionFirstFrameConfirmed -> {
                         // 允许慢启动应用在后续上屏通知时继续确认，不把任务存在当成画面就绪。
-                        probingDecoder = -1L
+                        firstProbe.reset()
                         publish(currentState.copy(launched = sessionFirstFrameConfirmed,
                             message = "${displayLabel(info)} 等待现有应用会话的可见帧（$diagnostic）"))
                     }
@@ -1592,7 +1577,7 @@ class EmbeddedAppSurfaceView(
                         val relaunchAttempt = firstFrameRelaunchAttempts
                         startInFlight = true
                         launchAccepted = false
-                        probingDecoder = -1L
+                        firstProbe.reset()
                         decodedFrameSeen = false
                         Log.i(
                             "AndroiddesktopEmbedRecovery",
@@ -1665,7 +1650,7 @@ class EmbeddedAppSurfaceView(
                     foregroundResumeStartNanos = 0L
                     lastForegroundResumeMs = null
                     firstFrameRelaunchEvents++
-                    probingDecoder = -1L
+                    firstProbe.reset()
                     Log.i("AndroiddesktopEmbedRecovery", "target=$targetPackage displayId=${info.displayId} coldTaskRestart")
                     verifyFirstFrame(info, 0)
                 } else {
