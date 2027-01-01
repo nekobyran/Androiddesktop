@@ -6,11 +6,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.random.Random
 import org.json.JSONObject
 
 /**
  * Codex unified-exec wire semantics adapted from openai/codex (Apache-2.0),
- * codex-rs/core/src/tools/handlers/unified_exec.rs. Processes run only in ASL.
+ * codex-rs/core/src/unified_exec/process_manager.rs. Processes run only in ASL.
  */
 internal object HegimiUnifiedExec {
     private data class Binding(val session: String, val owner: Thread)
@@ -71,11 +72,13 @@ internal object HegimiUnifiedExec {
                 }
                 grant
             }
-            val timeout = number(args, "yield_time_ms", if (launch) 10000 else 1000, 0..300000)
+            val requested = number(args, "yield_time_ms", if (launch) 10000 else 250, 0..300000)
             val tokens = number(args, "max_output_tokens", 10000, 1..65536)
-            val chars = if (launch) "" else {
+            val chars = if (launch || !args.has("chars")) "" else {
                 args.opt("chars") as? String ?: return "错误：chars 必须是字符串，空字符串仅轮询"
             }
+            val timeout = if (!launch && chars.isEmpty()) requested.coerceIn(5000, 300000)
+                else requested.coerceIn(250, 30000)
             val job = if (launch) {
                 val created = checkNotNull(active)
                 HegimiWaitTools.checkActive(caller.owner)
@@ -104,7 +107,8 @@ internal object HegimiUnifiedExec {
     private class Job(val session: String, val id: Int) {
         private val lock = Object()
         private val output = StringBuilder()
-        private var discarded = 0L
+        private var bufferedBytes = 0
+        private var omittedBytes = 0L
         private var exit: Int? = null
         private var failure: String? = null
         private var cancelled = false
@@ -124,7 +128,7 @@ internal object HegimiUnifiedExec {
             }
             val shell = args.optString("shell", "/bin/sh")
             require(shell.startsWith("/") || shell in listOf("sh", "bash", "ash", "zsh")) { "请使用 ASL 内的 shell 路径" }
-            val flags = if (args.optBoolean("login", false)) "-lc" else "-c"
+            val flags = if (args.optBoolean("login", true)) "-lc" else "-c"
             val directory = if (cwd.isEmpty()) "" else "cd ${quote(if (cwd.startsWith("-")) "./$cwd" else cwd)} && "
             val script = directory + "exec ${quote(shell)} $flags ${quote(cmd)}"
             require(!script.contains('\u0000')) { "命令参数不得包含空字符" }
@@ -156,6 +160,7 @@ internal object HegimiUnifiedExec {
             } else {
                 val child = linux.startCommand(script)
                 synchronized(lock) { process = child }
+                child.outputStream.close()
                 input = child.inputStream
             }
             synchronized(lock) {
@@ -167,17 +172,27 @@ internal object HegimiUnifiedExec {
         private fun pump(input: InputStream) {
             try {
                 input.reader(Charsets.UTF_8).use { reader ->
-                    val chunk = CharArray(4096)
+                    val chunk = CharArray(4097)
                     while (true) {
-                        val count = reader.read(chunk)
+                        var count = reader.read(chunk, 0, chunk.size - 1)
                         if (count < 0) break
+                        if (chunk[count - 1].isHighSurrogate()) {
+                            val low = reader.read()
+                            if (low < 0) throw IOException("输出字符不完整")
+                            chunk[count++] = low.toChar()
+                        }
                         synchronized(lock) {
                             output.append(chunk, 0, count)
-                            if (output.length > 262144) {
-                                var trim = output.length - 196608
-                                if (output[trim].isLowSurrogate()) trim++
-                                discarded += trim
-                                output.delete(0, trim)
+                            bufferedBytes += String(chunk, 0, count).toByteArray().size
+                            if (bufferedBytes > 1024 * 1024) {
+                                var from = output.length / 2
+                                if (output[from].isLowSurrogate()) from--
+                                var to = from + output.length / 8
+                                if (output[to].isLowSurrogate()) to++
+                                val dropped = output.substring(from, to).toByteArray().size
+                                omittedBytes += dropped
+                                bufferedBytes -= dropped
+                                output.delete(from, to)
                             }
                             lock.notifyAll()
                         }
@@ -203,23 +218,22 @@ internal object HegimiUnifiedExec {
         private fun sendInput(chars: String) {
             check(process != null || terminal != null) { "进程尚未启动" }
             check(!writing) { "上一次输入尚未写完，请先轮询" }
-            check(exit == null) { "进程已退出，请传空字符串读取剩余输出" }
+            if (exit != null) return
+            val handle = terminal
+            if (handle == null) {
+                check(chars == "\u0003") { "标准输入已关闭，需要交互请用 tty=true 启动命令" }
+                terminate()
+                return
+            }
             writing = true
             thread(isDaemon = true, name = "hegimi-exec-write-$id") {
                 try {
                     val bytes = chars.toByteArray(Charsets.UTF_8)
-                    val handle = terminal
-                    if (handle != null) {
-                        var offset = 0
-                        while (offset < bytes.size) {
-                            val count = handle.write(if (offset == 0) bytes else bytes.copyOfRange(offset, bytes.size))
-                            if (count <= 0) throw IOException("伪终端已关闭")
-                            offset += count
-                        }
-                    } else {
-                        val stdin = process!!.outputStream
-                        stdin.write(bytes)
-                        stdin.flush()
+                    var offset = 0
+                    while (offset < bytes.size) {
+                        val count = handle.write(if (offset == 0) bytes else bytes.copyOfRange(offset, bytes.size))
+                        if (count <= 0) throw IOException("伪终端已关闭")
+                        offset += count
                     }
                 } catch (error: IOException) {
                     synchronized(lock) { failure = "写入失败，${error.message}" }
@@ -232,6 +246,33 @@ internal object HegimiUnifiedExec {
             }
         }
 
+        private fun drain(limit: Int): JSONObject {
+            val bytes = output.toString().toByteArray()
+            val original = bytes.size + omittedBytes
+            val text = if (original <= limit) {
+                output.toString()
+            } else {
+                val half = minOf(limit, bytes.size) / 2
+                var head = half
+                var tail = bytes.size - half
+                while (head > 0 && bytes[head].toInt() and 0xc0 == 0x80) head--
+                while (tail < bytes.size && bytes[tail].toInt() and 0xc0 == 0x80) tail++
+                omittedBytes += tail - head
+                String(bytes, 0, head, Charsets.UTF_8) +
+                    "\n…省略 ${omittedBytes} 字节…\n" +
+                    String(bytes, tail, bytes.size - tail, Charsets.UTF_8)
+            }
+            val result = JSONObject()
+                .put("chunk_id", Random.nextInt(0x1000000).toString(16).padStart(6, '0'))
+                .put("original_token_count", (original + 3) / 4)
+                .put("output", text)
+            if (omittedBytes > 0) result.put("output_omitted_bytes", omittedBytes)
+            output.setLength(0)
+            bufferedBytes = 0
+            omittedBytes = 0
+            return result
+        }
+
         fun exchange(owner: Thread, chars: String, timeout: Int, limit: Int): JSONObject = synchronized(lock) {
             check(!reading) { "已有调用正在读取此进程" }
             check(!cancelled) { "执行会话已取消" }
@@ -240,7 +281,7 @@ internal object HegimiUnifiedExec {
             try {
                 if (chars.isNotEmpty()) sendInput(chars)
                 val deadline = SystemClock.elapsedRealtime() + timeout
-                while (exit == null && failure == null && output.length < limit && !cancelled) {
+                while ((exit == null || writing) && failure == null && !cancelled) {
                     HegimiWaitTools.checkActive(owner)
                     val left = deadline - SystemClock.elapsedRealtime()
                     if (left <= 0) break
@@ -248,18 +289,12 @@ internal object HegimiUnifiedExec {
                 }
                 HegimiWaitTools.checkActive(owner)
                 check(!cancelled) { "执行会话已取消" }
-                var end = minOf(output.length, limit)
-                if (end > 0 && output[end - 1].isHighSurrogate()) end--
-                val result = JSONObject().put("output", output.substring(0, end))
-                output.delete(0, end)
-                if (discarded > 0) result.put("discarded_chars", discarded)
-                discarded = 0
+                val result = drain(limit)
                 failure?.let { result.put("error", it) }
                 failure = null
-                if (exit != null && output.isEmpty() && !writing) result.put("exit_code", exit)
-                if (output.isNotEmpty()) result.put("more_output", true)
                 if (writing) result.put("stdin_pending", true)
-                if (exit == null || output.isNotEmpty() || writing) result.put("session_id", id)
+                if (exit == null || writing) result.put("session_id", id)
+                else result.put("exit_code", exit)
                 result
             } finally {
                 reading = false

@@ -17,8 +17,12 @@ internal class HegimiCodexTurn(
     private val config: AgentEngine.Config,
     private val onUsage: (AgentEngine.ContextUsage) -> Unit,
     private val emit: (AgentEngine.Step) -> Unit,
+    private val nativeSearch: Boolean,
 ) : HegimiCodexAccount.TurnHandler {
     companion object {
+        const val CODE_MODE = "official-codex-code-mode"
+        const val WEB_SEARCH = "official-codex-web-search"
+        val hosted = setOf(CODE_MODE, WEB_SEARCH)
         private val toolWorkers = Executors.newCachedThreadPool { task ->
             Thread(task, "hegimi-codex-tool").apply { isDaemon = true }
         }
@@ -27,6 +31,7 @@ internal class HegimiCodexTurn(
     private val steps = ArrayList<AgentEngine.Step>()
     private val advertised = HashSet<String>()
     private val calls = LinkedBlockingQueue<Runnable>()
+    private val pendingReads = HegimiParallelTools.Stream()
     @Volatile private var acceptingTools = false
     private val completed = CompletableFuture<JSONObject>()
     @Volatile private var turnId: String? = null
@@ -41,20 +46,26 @@ internal class HegimiCodexTurn(
         var rpc: HegimiCodexAccount.Rpc? = null
         var startingTurn: CompletableFuture<JSONObject>? = null
         try {
-            rpc = account.connection()
-            val identity = rpc.request("account/read", JSONObject().put("refreshToken", false))
-                .optJSONObject("account")
+            val connection = HegimiRetry.request(emit) {
+                val peer = account.connection()
+                peer to peer.request("account/read", JSONObject().put("refreshToken", false))
+            }
+            rpc = connection.first
+            val identity = connection.second.optJSONObject("account")
             if (identity?.optString("type") != "chatgpt")
                 return result(error = "请先连接 hegimi 的 ChatGPT 账号。")
 
             // The host approves dynamic calls. Do not expose a second shell or
             // independently configured app-server tools alongside that boundary.
             val features = JSONObject()
-            for (key in listOf("shell_tool", "unified_exec", "view_image", "code_mode",
+            for (key in listOf("shell_tool", "unified_exec", "view_image",
                 "apps", "plugins", "multi_agent", "multi_agent_v2", "image_generation")) {
                 features.put(key, false)
             }
-            val settings = JSONObject().put("features", features).put("web_search", "disabled")
+            val codeMode = extensions?.hostedToolEnabled(CODE_MODE) == true
+            val webSearch = extensions?.hostedToolEnabled(WEB_SEARCH) == true
+            features.put("code_mode", codeMode)
+            val settings = JSONObject().put("features", features).put("web_search", if (webSearch) "live" else "disabled")
                 .put("mcp_servers", JSONObject())
             val params = JSONObject().put("ephemeral", true).put("approvalPolicy", "untrusted")
                 .put("modelProvider", "openai").put("config", settings)
@@ -130,6 +141,7 @@ internal class HegimiCodexTurn(
             return result(error = "GPT 对话请求失败，请检查账号、网络及 Codex 运行环境。")
         } finally {
             acceptingTools = false
+            pendingReads.cancel()
             threadId?.let { account.unregisterTurn(it) }
         }
     }
@@ -150,8 +162,13 @@ internal class HegimiCodexTurn(
         host.definitions().let { definitions ->
             for (i in 0 until definitions.length()) {
                 val definition = definitions.optJSONObject(i)?.optJSONObject("function") ?: continue
-                functions.put(function(definition.getString("name"), definition.optString("description"),
-                    definition.getJSONObject("parameters")))
+                val name = definition.getString("name")
+                if (nativeSearch && name == HegimiToolSearch.NAME) continue
+                val spec = function(name, definition.optString("description"), definition.getJSONObject("parameters"))
+                if (nativeSearch && host.toolSearch() != null && (name.startsWith("mcp_") || name.startsWith("plugin_"))) {
+                    spec.put("deferLoading", true)
+                }
+                functions.put(spec)
             }
         }
         if (functions.length() == 0) return JSONArray()
@@ -185,6 +202,9 @@ internal class HegimiCodexTurn(
             }
             "item/completed" -> {
                 val item = params.optJSONObject("item") ?: return
+                if (item.optString("type") == "webSearch") {
+                    record(AgentEngine.Step("tool_result", item.optString("query"), "web_search"))
+                }
                 if (item.optString("type") == "agentMessage") {
                     val text = item.optString("text")
                     if (text.isNotBlank()) record(AgentEngine.Step("assistant", text))
@@ -195,6 +215,25 @@ internal class HegimiCodexTurn(
     }
 
     override fun request(rpc: HegimiCodexAccount.Rpc, id: Any, method: String, params: JSONObject) {
+        val callId = params.optString("callId").ifBlank { id.toString() }
+        fun recordCall(step: AgentEngine.Step) = record(step.copy(callId = callId))
+        if (method == "item/tool/requestUserInput") {
+            calls.add(Runnable {
+                val name = "request_user_input"
+                val host = extensions
+                val args = JSONObject().put("questions", params.optJSONArray("questions") ?: JSONArray())
+                if (host == null || name !in advertised || !acceptingTools || completed.isDone ||
+                    params.optString("turnId") != turnId || !AgentEngine.permitted(host, name, args)) {
+                    rpc.fail(id)
+                    return@Runnable
+                }
+                recordCall(AgentEngine.Step("tool", "等待用户选择", name, args.toString()))
+                val answer = host.invoke(name, args) ?: AgentEngine.DENIED
+                recordCall(AgentEngine.Step("tool_result", answer, name))
+                if (answer.startsWith("{")) rpc.reply(id, JSONObject(answer)) else rpc.fail(id)
+            })
+            return
+        }
         if (method != "item/tool/call" || params.optString("namespace") != "hegimi") {
             rpc.fail(id)
             return
@@ -206,10 +245,10 @@ internal class HegimiCodexTurn(
                 rpc.reply(id, output("工具参数格式无效。", false))
                 return@Runnable
             }
-            record(AgentEngine.Step("tool", "调用 $name", name, if (name == "view_image") null else args.toString()))
+            recordCall(AgentEngine.Step("tool", "调用 $name", name, if (name == "view_image") null else args.toString()))
             try {
                 fun reject(message: String) {
-                    record(AgentEngine.Step("tool_result", message, name))
+                    recordCall(AgentEngine.Step("tool_result", message, name))
                     rpc.reply(id, output(message, false))
                 }
                 val host = extensions
@@ -226,10 +265,34 @@ internal class HegimiCodexTurn(
                     reject(AgentEngine.imagePathError(name))
                     return@Runnable
                 }
-                // Authorization binds session-scoped tools on this worker. Never move
-                // dispatch to another executor or authorize a second time.
+                val independent = HegimiParallelTools.independent(name)
+                if (!independent) pendingReads.drain(name)
                 if (!AgentEngine.permitted(host, name, args) || !current()) {
                     reject(AgentEngine.DENIED)
+                    return@Runnable
+                }
+                if (independent) {
+                    val wait = if (name == "wait" || name == "delay") HegimiWaitTools.takeWait() else null
+                    pendingReads.launch(name) {
+                        if (!current()) return@launch
+                        try {
+                            val value = when {
+                                native && !AgentEngine.toolEnabled(name, config, host) -> AgentEngine.DENIED
+                                wait != null -> wait(name, args)
+                                native -> AgentToolBridge.invoke(bus, name, args)
+                                else -> host.invoke(name, args) ?: "错误：未知工具 $name"
+                            }
+                            if (current()) {
+                                recordCall(AgentEngine.Step("tool_result", value, name))
+                                rpc.reply(id, output(value, value != AgentEngine.DENIED && !value.startsWith("错误")))
+                            }
+                        } catch (cancelled: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            if (current()) reject("工具调用已取消")
+                        } catch (error: Exception) {
+                            if (current()) reject(error.message ?: "工具调用失败")
+                        }
+                    }
                     return@Runnable
                 }
                 if (paths != null) {
@@ -246,7 +309,7 @@ internal class HegimiCodexTurn(
                     }
                     val message = "已加载 ${images.size} 张图片。" +
                         if (failures.isEmpty()) "" else " " + failures.joinToString("；")
-                    record(AgentEngine.Step("tool_result", message, name))
+                    recordCall(AgentEngine.Step("tool_result", message, name))
                     if (images.isNotEmpty()) record(AgentEngine.Step("image_views",
                         "查看了 ${images.size} 张图片", images = images))
                     val content = JSONArray().put(JSONObject().put("type", "inputText").put("text", message))
@@ -258,10 +321,10 @@ internal class HegimiCodexTurn(
                 } else {
                     val value = if (native) {
                         AgentToolBridge.invoke(bus, name, args) { progress ->
-                            record(AgentEngine.Step("tool", progress, name))
+                            recordCall(AgentEngine.Step("tool", progress, name))
                         }
                     } else host.invoke(name, args) ?: "错误：未知工具 $name"
-                    record(AgentEngine.Step("tool_result", value, name))
+                    recordCall(AgentEngine.Step("tool_result", value, name))
                     val success = !value.startsWith("错误") && (name != "web_app_action" ||
                         runCatching { JSONObject(value).optBoolean("ok", false) }.getOrDefault(false))
                     rpc.reply(id, output(value, success))
@@ -269,7 +332,7 @@ internal class HegimiCodexTurn(
             } catch (cancelled: InterruptedException) {
                 throw cancelled
             } catch (_: Exception) {
-                record(AgentEngine.Step("tool_result", "工具调用失败。", name))
+                recordCall(AgentEngine.Step("tool_result", "工具调用失败。", name))
                 runCatching { rpc.reply(id, output("工具调用失败。", false)) }
             }
         })

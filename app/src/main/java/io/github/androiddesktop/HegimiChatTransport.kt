@@ -65,7 +65,10 @@ internal object HegimiChatTransport {
         }
     }
 
-    fun post(config: AgentEngine.Config, body: JSONObject, emit: (AgentEngine.Step) -> Unit): JSONObject {
+    fun post(config: AgentEngine.Config, body: JSONObject, emit: (AgentEngine.Step) -> Unit): JSONObject =
+        HegimiRetry.request(emit) { forward -> exchange(config, body, forward) }
+
+    private fun exchange(config: AgentEngine.Config, body: JSONObject, emit: (AgentEngine.Step) -> Unit): JSONObject {
         if (config.streamReplies) {
             body.put("stream", true).put("stream_options", JSONObject().put("include_usage", true))
         }
@@ -92,6 +95,7 @@ internal object HegimiChatTransport {
                 connection.setFixedLengthStreamingMode(payload.size)
                 connection.outputStream.use { it.write(payload) }
                 val status = connection.responseCode
+                HegimiRetry.checkStatus(connection, status)
                 if (status in 200..299) {
                     val type = connection.contentType?.substringBefore(';')?.trim()
                     if (type.equals("text/event-stream", ignoreCase = true)) {

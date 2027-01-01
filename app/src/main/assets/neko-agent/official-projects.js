@@ -91,10 +91,11 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
       const bar = make("div","project-heading");
       bar.append(action("返回","back",()=>stack.length ? browse(stack.pop()) : home()),
         make("span","",event.path || "选择位置"));
-      if(event.path)bar.append(button("选用此文件夹",()=>{paths.add(event.path);home();}));
+      if(event.path && event.selectable !== false)bar.append(button("选用此文件夹",()=>{paths.add(event.path);home();}));
       area.replaceChildren(bar);
       for (const child of event.children) {
-        if (child.directory) area.append(row(child.name,()=>{stack.push(event.path);browse(child.path);}));
+        if (child.ideProject) area.append(button("授权 IDE 工程 · " + child.name,()=>{paths.add(child.path);home();},"project-folder-row"));
+        else if (child.directory) area.append(row(child.name,()=>{stack.push(event.path);browse(child.path);}));
         else area.append(button(child.name,()=>{paths.add(child.path);home();},"project-folder-row"));
       }
       area.scrollTop=0;

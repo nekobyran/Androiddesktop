@@ -83,6 +83,16 @@
         </service>
 
         <service
+            android:name=".HegimiBackgroundService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Continue user-initiated Hegimi agent turns with interactive tool execution and streamed replies until completion or notification cancellation" />
+        </service>
+
+        <service
             android:name=".SoftwareUpdateJob"
             android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />

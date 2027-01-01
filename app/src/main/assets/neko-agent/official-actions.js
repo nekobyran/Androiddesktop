@@ -13,6 +13,16 @@ const modes = [
 const enabled = (state, id) => state.plugins.some(p => p.official && p.id === id && p.enabled);
 const messages = state => state.sessions.find(s => String(s.id) === String(state.sessionId))?.messages || [];
 const names = {
+  desktop_settings_get:"读取桌面配置", desktop_settings_set:"修改桌面配置", settings_catalog:"查找设置项",
+  settings_open:"打开设置", settings_controls:"查看设置控件", settings_apply:"调整设置",
+  ide_open_project:"打开工程", ide_open_file:"打开源码", ide_read_file:"读取源码", ide_write_file:"写入源码",
+  ide_build:"构建工程", ide_build_result:"查看构建结果",
+  read_file:"读取文件", list_dir:"查看目录", grep_files:"搜索代码", apply_patch:"修改文件",
+  exec_command:"执行命令", write_stdin:"跟进终端任务", terminal_run:"运行终端命令",
+  spawn_agent:"分配子任务", send_input:"补充子任务", wait_agent:"等待子代理", close_agent:"关闭子代理",
+  resume_agent:"恢复子代理", request_user_input:"等待你的回答", manage_sidebar:"调整侧边栏",
+  tool_search:"查找工具", wait:"等待任务", delay:"等待", clock:"查询时间", web_search:"联网搜索",
+  view_image:"查看图片", view_images:"查看图片", files_list:"查看文件", files_search:"搜索文件",
   window_background_browser: "后台浏览器", window_background_create: "创建后台窗口",
   window_background_list: "查询后台窗口", window_background_close: "关闭后台窗口",
   window_background_observe: "查看后台窗口", window_background_tap: "点击后台窗口",
@@ -22,33 +32,58 @@ const names = {
   reference_read: "读取资料", reference_list: "列出资料", reference_search: "检索资料",
 };
 
-function activity(state) {
+function activity(state, source = messages(state)) {
   const rows = [];
-  let pending;
+  const pending = [];
   let turn = 0;
-  for (const m of messages(state)) {
+  for (const m of source) {
     if (m.role === "user") {
-      pending = null;
+      pending.length = 0;
       turn++;
     } else if (m.role === "tool") {
-      if (!m.toolArgs && pending && pending.name === m.toolName) continue;
-      pending = { name: m.toolName, input: m.toolArgs, turn, status: "未返回" };
-      rows.push(pending);
+      if (!m.toolArgs && !/^调用\s/.test(m.text || "") &&
+          pending.some(row=>m.callId ? row.callId===m.callId : row.name===m.toolName)) continue;
+      const row = { name: m.toolName, callId:m.callId, input: m.toolArgs, turn, status: "未返回" };
+      pending.push(row);
+      rows.push(row);
     } else if (m.role === "tool_result") {
-      if (!pending || pending.name !== m.toolName) {
-        pending = { name: m.toolName, turn };
-        rows.push(pending);
-      }
-      pending.output = m.text || "";
-      pending.status = resultStatus(pending.output);
-      pending = null;
+      const index = pending.findIndex(row=>m.callId ? row.callId===m.callId : row.name===m.toolName);
+      const row = index < 0 ? {name:m.toolName,turn} : pending.splice(index,1)[0];
+      if (index < 0) rows.push(row);
+      row.output = m.text || "";
+      row.status = resultStatus(row.output);
     } else if (m.role === "error") {
       rows.push({ name: "对话请求", turn, output: m.text, status: "异常" });
-      pending = null;
+      pending.length = 0;
     }
   }
-  if (pending && state.busy) pending.status = "运行中";
+  if (state.busy) for (const row of pending) row.status = "运行中";
   return rows;
+}
+
+export function runningSummary(state, session) {
+  if (!session?.busy) return "";
+  const log = session.messages || [];
+  let start = log.length;
+  while (start && log[start - 1].role !== "user") start--;
+  const rows = activity({busy:true}, log.slice(start));
+  if (!rows.length) return "";
+  const running = rows.filter(row=>row.status === "运行中");
+  const finished = rows.filter(row=>row.status !== "运行中");
+  const issues = finished.filter(issue);
+  const parts = [];
+  if (finished.length) {
+    const recent = [...new Set(finished.map(row=>names[row.name] || row.name))].slice(-2);
+    const label = recent.join("、") + (finished.length > recent.length ? "等" : "");
+    parts.push(label + " " + finished.length + " 项已返回");
+  }
+  if (issues.length) parts.push(issues.length + " 项需检查");
+  if (state.question) parts.push("等待你的回答");
+  else if (running.length) {
+    const tasks = [...new Set(running.map(row=>names[row.name] || row.name))];
+    parts.push("正在" + tasks.slice(0,2).join("、") + (running.length > 1 ? "（并行 " + running.length + " 项）" : ""));
+  } else parts.push("正在整理结果");
+  return parts.join(" · ");
 }
 
 function resultStatus(text) {
@@ -56,7 +91,7 @@ function resultStatus(text) {
     try {
       const value = JSON.parse(text);
       if (value.timed_out) return "超时";
-      if (value.ok === false || value.error) return "异常";
+      if (value.ok === false || value.error || (typeof value.exit_code === "number" && value.exit_code !== 0)) return "异常";
       if (value.matched === false) return "未匹配";
       if (value.matched === true) return "已匹配";
     } catch (error) {

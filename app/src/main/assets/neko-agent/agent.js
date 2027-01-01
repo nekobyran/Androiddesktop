@@ -14,6 +14,7 @@ import { chatLayout } from "./official-chat-layout.js";
 import commands, { commandChoices, commandMenu } from "./official-commands.js";
 import sessionTools from "./official-session-tools.js";
 import { renderReply, streamReply } from "./official-replies.js";
+import { runningSummary } from "./official-actions.js";
 
 const $ = (id) => document.getElementById(id);
 const narrow = window.matchMedia("(max-width: 720px)");
@@ -256,6 +257,35 @@ window.addEventListener("message", (event) => {
         }
         break;
       }
+      case "sidebar-action": {
+        let result;
+        try {
+          if (!layoutPlugin || event.sessionId !== state.sessionId) throw new Error("当前工作台或会话已切换");
+          const { action, side = "right" } = event.args;
+          const basic = ["open", "collapse", "list"];
+          if (!["left", "right"].includes(side) || !(side === "left" ? basic :
+              [...basic, "create", "select", "close"]).includes(action)) throw new Error("不支持此侧栏操作");
+          const reveal = () => {
+            detailsOpen = true;
+            if (drawerMode()) sidebarOpen = false;
+            selectPanel("");
+          };
+          if (side === "left" && action !== "list") {
+            sidebarOpen = action === "open";
+            applyLayout();
+          } else if (side === "right" && action === "collapse" && detailsOpen) toggleDetails();
+          else if (side === "right" && action === "open") {
+            reveal();
+            layoutPlugin.reopen();
+          }
+          const tabs = layoutPlugin.manage(event.args, reveal);
+          result = {left_open:sidebarOpen, right_open:detailsOpen, tabs};
+        } catch (error) {
+          result = {error:error.message};
+        }
+        send("sidebar-result", {sessionId:event.sessionId, requestId:event.requestId, result});
+        break;
+      }
       case "inspector-preview":
         layoutPlugin?.preview(event);
         break;
@@ -391,28 +421,30 @@ function toolActivityNode(item, sessionId) {
 
 function toolActivityItems(messages) {
   const items = [];
-  let activity = null;
+  const pending = [];
   messages.forEach((message, start) => {
     if (message.role === "tool") {
       const beginsCall = !!message.toolArgs || /^调用\s/.test(message.text || "");
-      if (beginsCall || !activity || activity.toolName !== message.toolName) {
-        activity = { kind: "tool", start, messages: [message], toolName: message.toolName };
+      const last = pending.find(item=>message.callId ? item.callId === message.callId : item.toolName === message.toolName);
+      if (beginsCall || !last) {
+        const activity = { kind: "tool", start, messages: [message], toolName: message.toolName, callId: message.callId };
         items.push(activity);
+        pending.push(activity);
       } else {
-        activity.messages.push(message);
+        last.messages.push(message);
       }
       return;
     }
     if (message.role === "tool_result") {
-      if (activity && activity.toolName === message.toolName) {
-        activity.messages.push(message);
-        activity = null;
+      const index = pending.findIndex(item=>message.callId ? item.callId === message.callId : item.toolName === message.toolName);
+      if (index >= 0) {
+        pending.splice(index,1)[0].messages.push(message);
       } else {
         items.push({ kind: "tool", start, messages: [message], toolName: message.toolName });
       }
       return;
     }
-    activity = null;
+    if (message.role === "user" || message.role === "error") pending.length = 0;
     items.push({ kind: "message", start, messages: [message] });
   });
   return items;
@@ -668,6 +700,10 @@ function update(next) {
   renderSessions();
   agentWorkspace.update(next);
   renderMessages(session);
+  const summary = $("running-summary");
+  const report = runningSummary(next, session);
+  summary.hidden = !report;
+  if (summary.textContent !== report) summary.textContent = report;
   renderTurn(session);
   updateComposer();
   agentProfiles.render();

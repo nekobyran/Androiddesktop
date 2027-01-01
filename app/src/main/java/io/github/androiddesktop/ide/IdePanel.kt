@@ -47,6 +47,7 @@ import io.github.androiddesktop.DesktopDisplayMode
 import io.github.androiddesktop.GlobalUiScale
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.R
+import io.github.androiddesktop.HegimiIdeTools
 import io.github.androiddesktop.ShellCommandBus
 import io.github.androiddesktop.ShellCommandResult
 import io.github.androiddesktop.TerminalPanel
@@ -190,6 +191,7 @@ class IdePanel(
     private var dirty = false
     private var changing = false
     private var disposed = false
+    private var agentOpen: HegimiIdeTools.OpenRequest? = null
     private var tabSignature = ""
     private val functionPattern = Regex("""\b(?:fun|function|def|void)\s+([\w$]+)""")
 
@@ -253,6 +255,8 @@ class IdePanel(
 
     /** The host removes the panel from its parent, which closes TerminalPanel's PTY. */
     fun dispose() {
+        agentOpen?.finish(false, "IDE 窗口已关闭")
+        agentOpen = null
         if (dirty) save()
         disposed = true
         (parent as? ViewGroup)?.removeView(this)
@@ -593,18 +597,79 @@ class IdePanel(
             .show()
     }
 
-    private fun openProject(dir: File) {
-        if (dirty && current != null) {
-            MaterialAlertDialogBuilder(context).setMessage("保存当前文件的修改？")
-                .setPositiveButton("保存") { _, _ -> if (save()) proceedOpenProject(dir) }
-                .setNegativeButton("放弃修改") { _, _ -> proceedOpenProject(dir) }
-                .setNeutralButton("取消", null).show()
+    private fun confirmSwitch(
+        cancelled: (String) -> Unit = {},
+        valid: () -> Boolean = { true },
+        proceed: () -> Unit,
+    ) {
+        if (!dirty || current == null) {
+            proceed()
             return
         }
-        proceedOpenProject(dir)
+        val edited = current
+        fun choose(saveFirst: Boolean) {
+            try {
+                when {
+                    disposed || current != edited || !valid() -> cancelled("工程或当前文件已改变")
+                    saveFirst && !save() -> cancelled(status.text.toString())
+                    else -> proceed()
+                }
+            } catch (e: Exception) {
+                val reason = e.message ?: "无法切换文件"
+                status.text = reason
+                cancelled(reason)
+            }
+        }
+        MaterialAlertDialogBuilder(context).setMessage("保存当前文件的修改？")
+            .setPositiveButton("保存") { _, _ -> choose(true) }
+            .setNegativeButton("放弃修改") { _, _ -> choose(false) }
+            .setNeutralButton("取消") { _, _ -> cancelled("用户已取消打开") }
+            .setOnCancelListener { cancelled("用户已取消打开") }
+            .show()
     }
 
-    private fun proceedOpenProject(dir: File) {
+    private fun openProject(dir: File) {
+        confirmSwitch { proceedOpenProject(dir) }
+    }
+
+    /** Called on the main thread after the host has brought this window to the foreground. */
+    internal fun openFromAgent(request: HegimiIdeTools.OpenRequest) {
+        if (disposed || agentOpen?.result?.isDone == false) {
+            request.finish(false, if (disposed) "IDE 窗口已关闭" else "请先处理现有的打开请求")
+            return
+        }
+        agentOpen = request
+        val dir = request.project
+        val file = request.file
+        fun finish(success: Boolean, text: String) {
+            if (agentOpen === request) agentOpen = null
+            request.finish(success, text)
+        }
+        fun valid() = !disposed && agentOpen === request && request.active() && dir.parentFile == workspace.root &&
+            (file == null || file.startsWith(dir) && file.isFile && file.canonicalFile == file)
+        fun openTarget() {
+            try {
+                check(valid()) { "IDE 工程或文件授权已失效" }
+                closeChooser()
+                if (projectRoot != dir) {
+                    check(proceedOpenProject(dir, file)) { status.text.toString() }
+                } else if (file != null && file != current) proceedOpen(file, true)
+                else {
+                    showEditor()
+                    revealEditor()
+                }
+                check(projectRoot == dir && (file == null || current == file)) { status.text.toString() }
+                finish(true, "已打开 ${file?.name ?: dir.name}")
+            } catch (e: Exception) {
+                finish(false, e.message ?: "打开 IDE 工程失败")
+            }
+        }
+        if (projectRoot == dir && (file == null || current == file)) openTarget()
+        else confirmSwitch({ finish(false, it) }, ::valid, ::openTarget)
+    }
+
+    private fun proceedOpenProject(dir: File, requestedFile: File? = null): Boolean {
+        var opened = false
         attempt {
             require(dir.isDirectory) { "工程目录不存在" }
             projectRoot = dir
@@ -631,9 +696,13 @@ class IdePanel(
             refreshTree()
             refreshRecent()
             showEditor()
-            primaryFile(dir)?.let { file -> openFile(file, announce = false) }
             status.text = "已打开工程 ${dir.name} · ${kindLabel(projectKind(dir))}"
+            (requestedFile ?: primaryFile(dir))?.let { file ->
+                if (file.canonicalFile.startsWith(dir)) openFile(file, announce = false)
+            }
+            opened = true
         }
+        return opened
     }
 
     private fun primaryFile(dir: File): File? {
@@ -730,16 +799,7 @@ class IdePanel(
                 revealEditor()
                 return@attempt
             }
-            if (dirty && current != null && current != target) {
-                MaterialAlertDialogBuilder(context)
-                    .setMessage("保存当前文件的修改？")
-                    .setPositiveButton("保存") { _, _ -> if (save()) proceedOpen(target, announce) }
-                    .setNegativeButton("放弃修改") { _, _ -> proceedOpen(target, announce) }
-                    .setNeutralButton("取消", null)
-                    .show()
-                return@attempt
-            }
-            proceedOpen(target, announce)
+            confirmSwitch { proceedOpen(target, announce) }
         }
     }
 
