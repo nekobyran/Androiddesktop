@@ -892,7 +892,7 @@ class DesktopSettingsPanel(
         })
         if (state.displayMode == DesktopDisplayMode.Desktop) {
             addView(actionRow(ui("概览壁纸"), ui("单独设置概览图片、缩放与转场类型"), R.drawable.ic_wallpaper_24) {
-                openPage(Category.Window.name, "概览壁纸")
+                openPage(Category.Appearance.name, "概览壁纸")
             })
         }
         addView(choiceRow(ui("壁纸缩放方式"), WallpaperScaleMode.ordered, state.wallpaperScaleMode, ::wallpaperScaleModeLabel, default = DesktopCustomization.Default.wallpaperScaleMode) {
@@ -1108,6 +1108,10 @@ class DesktopSettingsPanel(
             changed = { onCustomizationChanged(state) },
         )
         addBlurControls(parent, state)
+        addSurfaceMaterials(parent, state) { anchor ->
+            renderCategory(Category.Appearance, animate = false, anchor = anchor)
+        }
+        addOverviewPaper(parent)
         addView(sectionHeader(ui("终端背景")))
         addView(sliderRow(ui("终端背景不透明度"), state.terminalBackgroundOpacity, 0, 100, "%", default = DesktopCustomization.Default.terminalBackgroundOpacity) {
             update { copy(terminalBackgroundOpacity = it) }
@@ -1807,7 +1811,7 @@ class DesktopSettingsPanel(
         val defaults = OverviewPaper()
         fun change(rebuild: Boolean = false, action: OverviewPaper.() -> OverviewPaper) {
             update { copy(overviewPaper = overviewPaper.action()) }
-            if (rebuild) renderCategory(Category.Window, animate = false)
+            if (rebuild) renderCategory(Category.Appearance, animate = false)
         }
         addView(toggleRow(ui("概览壁纸"), ui("在工作区概览中显示独立的壁纸层"), paper.enabled, defaults.enabled) {
             change(true) { copy(enabled = it) }
@@ -1824,10 +1828,10 @@ class DesktopSettingsPanel(
         if (paper.perDisplay) {
             val picker = choiceRow(ui("配置显示器"), overviewDisplays.choices(paper), key, overviewDisplays::label) {
                 overviewDisplays.editing = it
-                renderCategory(Category.Window, false)
+                renderCategory(Category.Appearance, false)
             }
             overviewDisplays.observe(picker) {
-                if (selectedCategory == Category.Window) renderCategory(Category.Window, false)
+                if (selectedCategory == Category.Appearance) renderCategory(Category.Appearance, false)
             }
             addView(picker)
             if (key in paper.screens) addView(actionRow(ui("恢复全局壁纸和缩放"), overviewDisplays.label(key)) {
@@ -1891,7 +1895,7 @@ class DesktopSettingsPanel(
                 state.workspaceAutoReturn, false) { enabled ->
                 update { copy(workspaceAutoReturn = enabled) }
             })
-            addOverviewPaper(this)
+            addView(actionRow(ui("概览壁纸"), ui("在外观中设置概览背景")) { openPage("Appearance", "概览壁纸") })
             addView(sectionHeader(ui("热角")))
             addCornerActions(this)
             addView(actionRow(ui("窗口与工作区快捷键"), ui("查看或更改移列、合并、标签和工作区操作")) {
@@ -1971,11 +1975,8 @@ class DesktopSettingsPanel(
     }
 
     private fun buildLauncherSettings(parent: LinearLayout) = with(parent) {
-                addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.launcherSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.launcherSurfaceStyle) { style ->
-            update { copy(launcherSurfaceStyle = style) }
-            renderCategory(Category.Launcher, animate = false)
-        })
-        if (state.launcherSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "Dock")
+        addView(actionRow(ui("启动台材质"), ui("在外观中设置区域背景")) { openPage("Appearance", "启动台材质") })
+
         addView(choiceRow(ui("显示方式"), DesktopLauncherPresentation.entries, state.launcherPresentation, ::launcherPresentationLabel, default = DesktopCustomization.Default.launcherPresentation) {
             update { copy(launcherPresentation = it) }
         })
@@ -2150,17 +2151,11 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDockSettings(parent: LinearLayout) = with(parent) {
-                addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.dockSurfaceStyle) { style ->
-            update { copy(dockSurfaceStyle = style) }
-            renderCategory(Category.Dock, animate = false)
-        })
-        if (state.dockSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "Dock")
+        addView(actionRow(ui("Dock材质"), ui("在外观中设置区域背景")) { openPage("Appearance", "Dock材质") })
+
         addView(choiceRow(ui("桌面模式方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
         addView(sliderRow(ui("大小"), state.dockSizePercent, 70, 150, "%", default = DesktopCustomization.Default.dockSizePercent) { update { copy(dockSizePercent = it) } })
-        val opacityRow = sliderRow(ui("透明度"), state.dockOpacityPercent, 12, 100, "%", default = DesktopCustomization.Default.dockOpacityPercent) { update { copy(dockOpacityPercent = it) } }.apply {
-            visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
-        }
-        addView(opacityRow)
+
         addView(sliderRow(ui("偏移距离"), state.dockOffsetDp, 0, 48, " dp", default = DesktopCustomization.Default.dockOffsetDp) { update { copy(dockOffsetDp = it) } })
         addView(choiceRow(ui("鼠标聚焦预设"), DesktopDockHoverStyle.entries, state.dockHoverStyle, ::dockHoverStyleLabel, default = DesktopCustomization.Default.dockHoverStyle) { update { copy(dockHoverStyle = it) } })
         addView(sliderRow(ui("聚焦最大缩放"), state.dockHoverScalePercent, 100, 240, "%", default = DesktopCustomization.Default.dockHoverScalePercent) { update { copy(dockHoverScalePercent = it) } })
@@ -2216,22 +2211,15 @@ class DesktopSettingsPanel(
     }
 
     private fun buildFinderSettings(parent: LinearLayout) = with(parent) {
-                addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.finderSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.finderSurfaceStyle) { style ->
-            update { copy(finderSurfaceStyle = style) }
-            renderCategory(Category.TopBar, animate = false)
-        })
-        if (state.finderSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "TopBar")
+        addView(actionRow(ui("顶栏材质"), ui("在外观中设置区域背景")) { openPage("Appearance", "顶栏材质") })
+
         addView(choiceRow(ui("布局模式"), DesktopTopBarLayoutStyle.entries, state.finderLayoutStyle, ::topBarLayoutLabel, default = DesktopCustomization.Default.finderLayoutStyle) { style ->
             update { copy(finderLayoutStyle = style) }
             renderCategory(Category.TopBar, animate = false)
         })
         addView(toggleRow(ui("显示顶栏"), null, state.finderEnabled, default = DesktopCustomization.Default.finderEnabled) { update { copy(finderEnabled = it) } })
         addView(sliderRow(ui("高度"), state.finderHeightDp, 56, 72, " dp", default = DesktopCustomization.Default.finderHeightDp) { update { copy(finderHeightDp = it) } })
-        // 需求 14：顶栏透明度入口，同时影响顶栏本体与展开卡片（卡片由 cardSurfaceColor 取同源透明度）。
-        addView(sliderRow(ui("透明度"), state.finderOpacityPercent, 20, 100, "%", default = DesktopCustomization.Default.finderOpacityPercent) {
-            update { copy(finderOpacityPercent = it) }
-            renderCategory(Category.TopBar, animate = false)
-        })
+
         addView(sliderRow(ui("顶栏圆角"), state.finderCornerRadiusDp, 8, 32, " dp", default = DesktopCustomization.Default.finderCornerRadiusDp) { update { copy(finderCornerRadiusDp = it) } })
         addView(sliderRow(ui("连接与卡片圆角"), state.finderConnectedRadiusDp, 0, 40, " dp", default = DesktopCustomization.Default.finderConnectedRadiusDp) { update { copy(finderConnectedRadiusDp = it) } })
         if (state.finderLayoutStyle == DesktopTopBarLayoutStyle.TripleSection) {
@@ -2393,7 +2381,7 @@ class DesktopSettingsPanel(
 
     /** 需求 18：终端外观设置（由 F 的 TerminalAppearance 消费）。 */
     private fun buildTerminalAppearancePage(parent: LinearLayout) = with(parent) {
-        addView(actionRow(ui("终端背景"), ui("在外观中设置透明度和背景"), R.drawable.ic_wallpaper_24) { openPage("Appearance") })
+        addView(actionRow(ui("终端背景"), ui("在外观中设置透明度和背景"), R.drawable.ic_wallpaper_24) { openPage("Appearance", "终端背景") })
         addView(sliderRow(ui("终端字号"), state.terminalFontSizeSp, 8, 28, " sp", default = DesktopCustomization.Default.terminalFontSizeSp) {
             update { copy(terminalFontSizeSp = it) }
         })
@@ -2531,11 +2519,8 @@ class DesktopSettingsPanel(
             renderCategory(Category.BottomBar, animate = false)
         })
 
-        addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.bottomBarSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.bottomBarSurfaceStyle) { style ->
-            update { copy(bottomBarSurfaceStyle = style) }
-            renderCategory(Category.BottomBar, animate = false)
-        })
-        if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "BottomBar")
+        addView(actionRow(ui("底栏材质"), ui("在外观中设置区域背景")) { openPage("Appearance", "底栏材质") })
+
         addView(toggleRow(ui("启用底栏"), ui("类 Windows 11 的居中任务栏"), state.bottomBarEnabled, default = DesktopCustomization.Default.bottomBarEnabled) { update { copy(bottomBarEnabled = it) } })
         addView(toggleRow(context.getString(R.string.bottom_bar_show_clock), context.getString(R.string.bottom_bar_show_clock_description), state.bottomBarShowClock, default = DesktopCustomization.Default.bottomBarShowClock) { update { copy(bottomBarShowClock = it) } })
         addView(toggleRow(context.getString(R.string.bottom_bar_show_system), context.getString(R.string.bottom_bar_show_system_description), state.bottomBarShowSystemInfo, default = DesktopCustomization.Default.bottomBarShowSystemInfo) { update { copy(bottomBarShowSystemInfo = it) } })
@@ -2547,9 +2532,7 @@ class DesktopSettingsPanel(
         addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.bottomBarDirection, ::directionLabel, default = DesktopCustomization.Default.bottomBarDirection) { update { copy(bottomBarDirection = it) } })
         addView(sliderRow(ui("大小"), state.bottomBarSizePercent, 75, 140, "%", default = DesktopCustomization.Default.bottomBarSizePercent) { update { copy(bottomBarSizePercent = it) } })
         addView(sliderRow(ui("离屏幕底部间距"), state.bottomBarBottomGapDp, 0, 64, " dp", default = DesktopCustomization.Default.bottomBarBottomGapDp) { update { copy(bottomBarBottomGapDp = it) } })
-        addView(sliderRow(ui("透明度"), state.bottomBarOpacityPercent, 20, 100, "%", default = DesktopCustomization.Default.bottomBarOpacityPercent) { update { copy(bottomBarOpacityPercent = it) } }.apply {
-            visibility = if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
-        })
+
     }
 
     private fun List<String>.withMembership(value: String, enabled: Boolean): List<String> =
@@ -2827,8 +2810,6 @@ class DesktopSettingsPanel(
         name: String, supportingText: String?, checked: Boolean, default: Boolean? = null, bind: (MaterialSwitch) -> Unit,
     ): View = preferenceRow().toggle(::resetControl, name, supportingText, checked, default, bind)
 
-
-
     /**
      * 名称与取值上下排列。早期版本用横向布局配固定 140dp 名称宽度，在窄面板里会把
      * 取值挤成逐字换行的竖排，行高暴涨到数千像素并顶飞后续所有设置分组。
@@ -2970,13 +2951,6 @@ class DesktopSettingsPanel(
         DesktopBarDirection.Right -> ui("右侧")
     }
 
-        private fun surfaceLabel(value: DesktopSurfaceStyle): String = when (value) {
-        DesktopSurfaceStyle.Gaussian -> ui("高斯模糊")
-        DesktopSurfaceStyle.Acrylic -> ui("亚克力")
-        DesktopSurfaceStyle.Liquid -> ui("液态玻璃")
-        DesktopSurfaceStyle.Transparent -> ui("透明")
-        DesktopSurfaceStyle.Solid -> ui("不透明")
-    }
     private fun startMenuLabel(value: DesktopStartMenuStyle): String = when (value) {
         DesktopStartMenuStyle.Windows11 -> "Win11"
         DesktopStartMenuStyle.Tiles -> ui("磁贴")
