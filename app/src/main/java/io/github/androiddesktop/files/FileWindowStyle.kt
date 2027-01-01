@@ -68,7 +68,7 @@ internal class FilePageMotion(private val list: RecyclerView) {
         row.startAnimation(AnimationSet(true).apply {
             if (fade) addAnimation(AlphaAnimation(0f, 1f))
             addAnimation(TranslateAnimation(0f, 0f, 10f * row.resources.displayMetrics.density, 0f))
-            interpolator = MotionTokens.EaseOut
+            interpolator = android.view.animation.Interpolator { MotionTokens.EaseOut.getInterpolation(it) }
             duration = AppMotion.duration(row.context, 185L)
             startOffset = AppMotion.duration(row.context, index.coerceIn(0, 7) * 10L)
         })
