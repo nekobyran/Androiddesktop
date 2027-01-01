@@ -98,10 +98,25 @@ class AndroidDesktopBrowserPanel(
     private var phone = GlobalUiScale.mode(context) == DesktopDisplayMode.Android
 
     override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        refreshShellProfile(mode)
         val next = mode == DesktopDisplayMode.Android
         if (next == phone) return
         phone = next
         publishBrowserState()
+    }
+
+    private fun refreshShellProfile(mode: DesktopDisplayMode) {
+        val profile = GlobalUiScale.profile(context.applicationContext, mode)
+        updateDisplayProfile(profile)
+    }
+
+    internal fun updateDisplayProfile(profile: GlobalUiScale.Profile) {
+        shell.applyDisplayProfile(profile, GlobalUiScale.viewportWidthCss(profile, shell.view.width))
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshShellProfile(if (phone) DesktopDisplayMode.Android else DesktopDisplayMode.Desktop)
     }
 
     override fun handleMobileBack(): Boolean {
@@ -314,6 +329,7 @@ class AndroidDesktopBrowserPanel(
         addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeShell(requestedShellHeight) }
         NekoSharedPlugins.addChangeListener(pluginChangeListener)
         shell.bindSelection { activeTab?.let(::selectionFor) }
+        refreshShellProfile(if (phone) DesktopDisplayMode.Android else DesktopDisplayMode.Desktop)
         shell.start()
 
         addressInput.setOnEditorActionListener { _, actionId, event ->

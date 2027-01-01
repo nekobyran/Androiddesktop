@@ -237,6 +237,16 @@
 .phone .phone-tab .tab-close, .phone #close-drawer { width:48px; height:48px; }
 .phone #address-results button { min-height:50px; }
 .phone #address-results small { font-size:12px; }
+/* Keep desktop spacing in the same logical units as the hegimi workspace. */
+@media (min-width: 551px) {
+  .browser:not(.phone) .tab-strip { padding-inline: 12px; gap: 8px; }
+  .browser:not(.phone) .tabs { gap: 4px; }
+  .browser:not(.phone) .browser-toolbar { padding-inline: 14px; gap: 6px; }
+  .browser:not(.phone) .browser-toolbar .browser-actions { gap: 5px; padding-inline-start: 8px; }
+  .browser:not(.phone) .address-form { margin-inline: 6px; }
+  .browser:not(.phone) .browser-menu button { min-height: 38px; font-size: 14px; }
+  .browser:not(.phone) #bookmarks-bar { padding-inline: 14px; gap: 8px; }
+}
 @media (max-width:550px) {
   #download-button { display:none; }
   #bookmarks-bar .narrow-downloads { display:flex; }

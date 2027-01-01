@@ -694,6 +694,12 @@ internal class DesktopLiveIsland(
     private fun isNoticeActive() = SystemClock.uptimeMillis() < holdUntilMs &&
         pages.any { it.key == currentNotificationKey }
 
+    internal fun hasBarMedia() = pageExists(PageRef.Media)
+
+    internal fun showBarMedia() {
+        if (hasBarMedia()) focusMedia()
+    }
+
     private fun focusMedia() {
         forceIdle = false
         manualPage = PageRef.Media

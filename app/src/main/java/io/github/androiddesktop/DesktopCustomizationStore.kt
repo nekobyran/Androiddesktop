@@ -54,6 +54,8 @@ enum class DesktopBottomBarLayoutStyle {
 enum class DesktopTopBarLayoutStyle {
     FullWidth,
     TripleSection,
+    Floating,
+    Framed,
 }
 
 enum class DesktopDockHoverStyle {
@@ -329,12 +331,13 @@ data class DesktopCustomization(
     val finderOpacityPercent: Int = 100,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Solid,
     /** 新配置使用 Nyxuri 三段悬浮栏，已保存的全宽布局照常读取。 */
+    val barWidgets: TopBarWidgets = TopBarWidgets(),
     val finderLayoutStyle: DesktopTopBarLayoutStyle = DesktopTopBarLayoutStyle.TripleSection,
     val notificationIslandBlockedPackages: List<String> = emptyList(),
     val finderShowDate: Boolean = false,
     val finderShowLunar: Boolean = true,
     val finderShowSeconds: Boolean = false,
-    val finderShowBattery: Boolean = true,
+    val finderShowBattery: Boolean = false,
     val finderShowCoreStatus: Boolean = false,
     val finderIslandAllowlistEnabled: Boolean = false,
     val finderIslandAllowedPackages: Set<String> = emptySet(),
@@ -478,6 +481,7 @@ class DesktopCustomizationStore(context: Context) {
         launcherSurfaceStyle = surfaceStyleValue(PREF_LAUNCHER_SURFACE_STYLE, DesktopCustomization.Default.launcherSurfaceStyle),
         dockSurfaceStyle = surfaceStyleValue(PREF_DOCK_SURFACE_STYLE, DesktopCustomization.Default.dockSurfaceStyle),
         finderSurfaceStyle = if (oldFinderDefaults) DesktopCustomization.Default.finderSurfaceStyle else finderSurface,
+        barWidgets = TopBarWidgets.load(prefs),
         finderLayoutStyle = topBarLayoutStyleValue(),
         bottomBarSurfaceStyle = surfaceStyleValue(PREF_BOTTOM_SURFACE_STYLE, DesktopCustomization.Default.bottomBarSurfaceStyle),
 
@@ -706,6 +710,7 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_LAUNCHER_SURFACE_STYLE, value.launcherSurfaceStyle.name)
             .putString(PREF_DOCK_SURFACE_STYLE, value.dockSurfaceStyle.name)
             .putString(PREF_FINDER_SURFACE_STYLE, value.finderSurfaceStyle.name)
+            .also { value.barWidgets.save(it) }
             .putString(PREF_FINDER_LAYOUT_STYLE, value.finderLayoutStyle.name)
             .putString(PREF_BOTTOM_SURFACE_STYLE, value.bottomBarSurfaceStyle.name)
             .remove(LEGACY_PREF_SURFACE_STYLE)
