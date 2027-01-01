@@ -24,6 +24,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.IconWallpaper
 import eightbitlab.com.blurview.CroppedBlurView as BlurView
 import io.github.androiddesktop.files.AndroidFileManagerController
 import io.github.androiddesktop.files.DesktopFileDrag
@@ -97,6 +98,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 clipChildren = false
                 clipToPadding = false
             }
+            rootLayer.setTag(R.id.icon_wallpaper, IconWallpaper(wallpaperBlurTarget))
             desktopBlurTarget.addView(
                 wallpaperBlurTarget,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -123,7 +125,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
             desktopBlurTarget.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             customization = customizationStore.load()
             // 纯色模式必须在解析任何图标之前生效，否则首帧还是彩色图标。
-            MonochromeIconTint.setEnabled(customization.monochromeIcons)
+            MonochromeIconTint.setEnabled(customization.monochromeIcons, customization.contentOnlyIcons)
             Material3Tokens.surfaces = customization.surfaces
             DesktopTypography.configure(customization.fonts)
 
@@ -1107,8 +1109,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             val desktopGridChanged = previous.desktopColumns != updated.desktopColumns ||
                 previous.desktopRows != updated.desktopRows
             // 全图标纯色模式：所有图标解析器读同一个全局开关，切换后由下方 post 重刷一遍图标。
-            val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
-                previous.monochromeIcons != updated.monochromeIcons
+            val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons, updated.contentOnlyIcons) ||
+                previous.monochromeIcons != updated.monochromeIcons ||
+                previous.contentOnlyIcons != updated.contentOnlyIcons
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
             if (previous.resizeTrigger != updated.resizeTrigger) {

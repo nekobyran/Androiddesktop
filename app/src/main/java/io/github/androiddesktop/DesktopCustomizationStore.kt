@@ -351,6 +351,7 @@ data class DesktopCustomization(
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val monochromeIcons: Boolean = false,
+    val contentOnlyIcons: Boolean = false,
     val iconTheme: String = "",
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
@@ -564,6 +565,7 @@ class DesktopCustomizationStore(context: Context) {
         mobileDockEnabled = prefs.getBoolean(PREF_MOBILE_DOCK_ENABLED, DesktopCustomization.Default.mobileDockEnabled),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
+        contentOnlyIcons = prefs.getBoolean(PREF_CONTENT_ONLY_ICONS, false),
         iconTheme = prefs.getString(PREF_ICON_THEME, "").orEmpty(),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
@@ -796,6 +798,7 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_MOBILE_DOCK_ENABLED, value.mobileDockEnabled)
             .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
+            .putBoolean(PREF_CONTENT_ONLY_ICONS, value.contentOnlyIcons)
             .putString(PREF_ICON_THEME, value.iconTheme)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
@@ -1146,6 +1149,7 @@ class DesktopCustomizationStore(context: Context) {
         const val PREF_MOBILE_DOCK_ENABLED = "mobile_dock_enabled"
         const val PREF_DESKTOP_CARDS_ENABLED = "desktop_cards_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
+        const val PREF_CONTENT_ONLY_ICONS = "content_only_icons"
         const val PREF_ICON_THEME = "icon_theme"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"

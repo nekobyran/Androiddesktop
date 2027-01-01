@@ -169,6 +169,7 @@ internal class HegimiDesktopSettings(private val context: Context) {
         "colorSource" to choice(DesktopColorSource.entries, { it.colorSource }) { copy(colorSource = it) },
         "colorScheme" to choice(DesktopColorScheme.entries, { it.colorScheme }) { copy(colorScheme = it) },
         "customColorSeedArgb" to color({ it.customColorSeedArgb }) { copy(customColorSeedArgb = it, colorSource = DesktopColorSource.Custom) },
+        "contentOnlyIcons" to flag({ it.contentOnlyIcons }) { copy(contentOnlyIcons = it) },
         "monochromeIcons" to flag({ it.monochromeIcons }) { copy(monochromeIcons = it) },
         "iconTheme" to Field(JSONObject().put("type", "string").put("description", "已安装的图标包名，空字符串恢复系统图标"), { it.iconTheme }) { state, value ->
             require(value is String && (value.isEmpty() || IconThemeCatalog.installed(context).any { it.packageName == value })) { "未找到已安装的图标包" }
@@ -558,7 +559,7 @@ internal class HegimiDesktopSettings(private val context: Context) {
         "desktopColumns", "desktopRows", "launcherColumns", "launcherRows",
         "launcherShowLabels", "dockEnabled", "autoHideDock", "finderEnabled",
         "finderShowSeconds", "finderShowBattery", "keepScreenOn", "hideSystemStatusBar",
-        "lockLandscape", "highRefreshRate", "monochromeIcons", "doubleClickOpen",
+        "lockLandscape", "highRefreshRate", "monochromeIcons", "contentOnlyIcons", "doubleClickOpen",
         "workspaceGestures",
     )
 

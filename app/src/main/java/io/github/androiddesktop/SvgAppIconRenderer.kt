@@ -188,6 +188,7 @@ object SvgAppIconRenderer {
     }
 
     private class SvgIconDrawable(private val glyph: Glyph) : Drawable() {
+        private val glass by lazy { IconGlassPlate() }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -209,9 +210,11 @@ object SvgAppIconRenderer {
             val w = b.width().toFloat()
             val h = b.height().toFloat()
             val size = min(w, h).coerceAtLeast(1f)
-            val rect = drawBackplate(canvas, b, Material3Tokens.PrimaryContainer, fill)
+            val contentOnly = MonochromeIconTint.contentOnlyEnabled
+            val rect = if (contentOnly) glass.draw(canvas, this)
+                else drawBackplate(canvas, b, Material3Tokens.PrimaryContainer, fill)
 
-            glyphPaint.color = Material3Tokens.OnPrimaryContainer
+            glyphPaint.color = if (contentOnly) Material3Tokens.OnSurface else Material3Tokens.OnPrimaryContainer
             val inset = size * GlyphInsetFraction
             val glyphSide = size - inset * 2
             val scale = glyphSide / 24f

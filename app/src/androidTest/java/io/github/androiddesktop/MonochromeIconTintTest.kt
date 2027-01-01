@@ -24,16 +24,18 @@ class MonochromeIconTintTest {
     }
 
     private var previousEnabled = false
+    private var previousContentOnly = false
 
     @Before
     fun enableMonochromeRendering() {
         previousEnabled = MonochromeIconTint.isEnabled()
+        previousContentOnly = MonochromeIconTint.contentOnlyEnabled
         MonochromeIconTint.setEnabled(true)
     }
 
     @After
     fun restoreMonochromeRendering() {
-        MonochromeIconTint.setEnabled(previousEnabled)
+        MonochromeIconTint.setEnabled(previousEnabled, previousContentOnly)
     }
 
     @Test
@@ -68,6 +70,27 @@ class MonochromeIconTintTest {
         assertEquals(255, Color.alpha(output.getPixel(64, 64)))
         assertEquals(0, Color.alpha(output.getPixel(4, 4)))
         assertTrue(alphaCoverage(output) < 0.20f)
+    }
+
+    @Test
+    fun contentOnlySharesGradientAndTranslucentPlate() {
+        MonochromeIconTint.setEnabled(true, true)
+        val source = BitmapDrawable(null, singleColorGlyph(Color.WHITE))
+        val external = requireNotNull(MonochromeIconTint.appIcon("glass", source))
+        val builtin = requireNotNull(SvgAppIconRenderer.drawableFor("io.github.androiddesktop.internal.settings"))
+        for (icon in listOf(external, builtin)) {
+            val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+            icon.setBounds(0, 0, 128, 128)
+            icon.draw(Canvas(bitmap))
+            assertEquals(0, Color.alpha(bitmap.getPixel(2, 2)))
+            assertTrue(Color.alpha(bitmap.getPixel(64, 16)) in 1..254)
+            assertTrue(bitmap.getPixel(64, 8) != bitmap.getPixel(64, 119))
+            if (icon === external) {
+                assertEquals(Material3Tokens.OnSurface, bitmap.getPixel(64, 64))
+                assertEquals(bitmap.getPixel(64, 64), bitmap.getPixel(45, 52))
+            }
+            bitmap.recycle()
+        }
     }
 
     @Test

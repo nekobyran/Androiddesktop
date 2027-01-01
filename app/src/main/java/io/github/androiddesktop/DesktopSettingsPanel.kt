@@ -941,12 +941,21 @@ class DesktopSettingsPanel(
         })
         addView(toggleRow(
             ui("全图标纯色模式"),
-            ui("应用图标使用与自有图标相同的主题底色，保留原图形状和单色层次"),
+            if (state.contentOnlyIcons) ui("自有和其他应用仅图形使用纯色，背景使用统一模糊和彩色渐变描边")
+            else ui("应用图标使用与自有图标相同的主题底色，保留原图形状和单色层次"),
             state.monochromeIcons,
         ) { enabled ->
             update { copy(monochromeIcons = enabled) }
             renderCategory(Category.Appearance, animate = false)
         })
+        if (state.monochromeIcons) {
+            addView(choiceRow(ui("纯色图标样式"), listOf(false, true), state.contentOnlyIcons,
+                { if (it) ui("仅内容纯色") else ui("主题色底板") }, default = false,
+                description = ui("仅内容纯色使用壁纸模糊背景和彩色渐变描边")) { contentOnly ->
+                update { copy(contentOnlyIcons = contentOnly) }
+                renderCategory(Category.Appearance, animate = false)
+            })
+        }
         addView(sectionHeader(ui("字体")))
         val fonts = state.fonts
         for (role in DesktopFontRole.entries) {
