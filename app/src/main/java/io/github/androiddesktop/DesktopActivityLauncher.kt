@@ -274,9 +274,6 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                     override fun onPageScrollStateChanged(state: Int) {
                         val moving = state != ViewPager2.SCROLL_STATE_IDLE
                         launcherPagedAdapter.setScrolling(moving)
-                        val pages = launcherPager.getChildAt(0) as RecyclerView
-                        val layer = if (moving) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
-                        for (i in 0 until pages.childCount) pages.getChildAt(i).setLayerType(layer, null)
                     }
 
                     override fun onPageSelected(position: Int) {
@@ -1352,6 +1349,13 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
         with(hostActivity) {
             if (!isDesktopBlurTargetInitialized) return
 
+            // Allocate the visible page and its neighbours before the first drag,
+            // not on each transition between dragging and settling.
+            if (isLauncherPagerInitialized) {
+                launcherPagedAdapter.cachePages(launcherPager.getChildAt(0) as RecyclerView,
+                    enabled && launcherPager.visibility == View.VISIBLE)
+            }
+
             launcherBlurAnimator?.cancel()
             launcherBlurAnimator = null
             launcherChromeBlurAnimator?.cancel()
@@ -1552,7 +1556,7 @@ internal fun MainActivity.DesktopHost.resolveLauncherIconFast(app: DesktopApp, t
             launcherExecutor.execute {
                 runCatching { pinnedShortcutStore.icon(app) }.onSuccess { drawable ->
                     if (drawable != null) {
-                        iconCache[key] = drawable
+                        iconPreloader.publishShortcut(key, drawable)
                         scheduleLauncherIconRefresh()
                     }
                 }.onFailure { android.util.Log.w("DesktopShortcut", "Shortcut icon unavailable", it) }

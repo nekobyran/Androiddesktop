@@ -59,6 +59,19 @@ class LauncherPagedGridAdapter(
     private var apps: List<DesktopApp> = emptyList()
     private val dirtyIcons = mutableSetOf<String>()
     private var scrolling = false
+    private var pageLayers = false
+
+    fun cachePages(pages: RecyclerView, enabled: Boolean) {
+        pageLayers = enabled
+        for (i in 0 until pages.childCount) preparePage(pages.getChildAt(i))
+    }
+
+    private fun preparePage(page: View) {
+        page.setLayerType(if (pageLayers) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE, null)
+        if (pageLayers && !scrolling && page.isHardwareAccelerated && page.isLaidOut && page.isAttachedToWindow) {
+            page.buildLayer()
+        }
+    }
 
     fun setScrolling(value: Boolean) {
         scrolling = value
@@ -94,7 +107,7 @@ class LauncherPagedGridAdapter(
     override fun getItemCount(): Int = DesktopCoreNative.pageCount(apps.size, pageRows(), pageColumns())
 
     override fun onViewAttachedToWindow(holder: PageHolder) {
-        holder.itemView.setLayerType(if (scrolling) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE, null)
+        preparePage(holder.itemView)
     }
 
     override fun onViewDetachedFromWindow(holder: PageHolder) {

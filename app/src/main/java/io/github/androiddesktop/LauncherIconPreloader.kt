@@ -57,6 +57,11 @@ class LauncherIconPreloader(
         changed.toSet().also { changed.clear() }
     }
 
+    internal fun publishShortcut(key: String, drawable: Drawable): Unit = synchronized(lock) {
+        cache[key] = drawable
+        changed += key
+    }
+
     fun invalidatePackages(packages: Collection<String>, userId: Int = android.os.Process.myUid() / 100_000) =
         invalidate(packages.map { DesktopCoreNative.desktopAppIdentity(it, userId) })
 
