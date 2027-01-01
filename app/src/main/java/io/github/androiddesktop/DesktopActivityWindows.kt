@@ -446,7 +446,6 @@ private fun MainActivity.DesktopHost.updateTiledFocus(state: NiriWorkspaceState,
         val frame = columnViews[id] as BorderlessDesktopWindow
         val selected = id == focus.windowId
         if (!thawing) embeddedSessions[id]?.updateTiledFocus(selected)
-        frame.setWindowControlsFocused(selected)
         NiriWindowMotion.focusColumn(frame, selected, false)
     }
     refreshDockFocus(previous, focus.windowId)
@@ -586,7 +585,6 @@ internal fun MainActivity.DesktopHost.applyWorkspaceState(
                 browserPanels[window.windowId]?.setForeground(visible && unfrozen && window.focused)
                 officePanels[window.windowId]?.setForeground(visible && unfrozen && window.focused)
                 mediaPanels[window.windowId]?.setForeground(visible && unfrozen && window.focused)
-                (columnViews[window.windowId] as? BorderlessDesktopWindow)?.setWindowControlsFocused(visible && unfrozen && window.focused)
                 if (window.windowId in closingWindowIds) return@forEach
                 val view = columnViews[window.windowId] ?: return@forEach
                 if (view.visibility == View.VISIBLE) {

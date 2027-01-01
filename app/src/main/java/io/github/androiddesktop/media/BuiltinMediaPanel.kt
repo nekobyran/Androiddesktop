@@ -17,6 +17,7 @@ import io.github.androiddesktop.Material3Tokens
  * Lifecycle and close decisions belong to the desktop host, not to another Activity.
  */
 abstract class BuiltinMediaPanel(activity: Activity) : FrameLayout(activity) {
+    internal open val workbench: MediaWorkbench? get() = null
     open val hasUnsavedChanges: Boolean get() = false
     abstract fun setForeground(value: Boolean)
     open fun pause() = setForeground(false)

@@ -345,7 +345,7 @@ class FileManagerPanel(
     }
 
     /** 桌面跨窗口拖放落点：按屏幕坐标定位目标文件夹，询问后复制或移动。 */
-    fun receiveDroppedFile(path: String, screenX: Float, screenY: Float) {
+    fun receiveDroppedFile(path: String, screenX: Float, screenY: Float, onMoved: ((String) -> Unit)? = null) {
         if (disposed) return
         val destination = dropDestinationAt(screenX, screenY)
         val source = File(path)
@@ -364,7 +364,7 @@ class FileManagerPanel(
                 message = "文件：$name\n目标文件夹：$folderLabel",
                 negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
                 neutralAction = DesktopMaterialDialogAction("move", "移动到此处") {
-                    transferDroppedFile(path, destination, move = true)
+                    transferDroppedFile(path, destination, move = true, onMoved)
                 },
                 positiveAction = DesktopMaterialDialogAction("copy", "复制到此处") {
                     transferDroppedFile(path, destination, move = false)
@@ -390,12 +390,13 @@ class FileManagerPanel(
         return if (entry.isDirectory) entry.path else currentPath
     }
 
-    private fun transferDroppedFile(path: String, destination: String, move: Boolean) {
+    private fun transferDroppedFile(path: String, destination: String, move: Boolean, onMoved: ((String) -> Unit)? = null) {
         if (disposed) return
         val action = if (move) "移动" else "复制"
         val name = File(path).name.ifEmpty { path }
         statusView.text = "正在$action $name…"
         val finish: (Result<String>) -> Unit = { result ->
+            if (move && onMoved != null) result.onSuccess(onMoved)
             if (!disposed) {
                 refresh()
                 result.onSuccess {
