@@ -174,7 +174,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
     archiveInitial: io.github.androiddesktop.files.ArchiveLaunch?,
 ): BorderlessDesktopWindow {
     with(hostActivity) {
-        val surface = FrameLayout(this).apply {
+        val surface = HostedAppSurface(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply { setColor(Material3Tokens.Surface) }
             clipToOutline = true
         }
