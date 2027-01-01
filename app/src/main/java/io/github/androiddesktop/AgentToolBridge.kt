@@ -49,7 +49,7 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "exec_command",
-            description = "在 ASL 内启动独立命令，返回合并输出和退出码。若返回 session_id，用 write_stdin 继续读取或输入。不会获得额外权限。",
+            description = "仅在 ASL 已部署时启动独立命令，返回合并输出和退出码。未部署时请用 android_shell 或 terminal_run 的 command 参数。若返回 session_id，用 write_stdin 继续读取或输入。不会获得额外权限。",
             parameters = param(JSONObject()
                 .put("cmd", str("要执行的命令"))
                 .put("workdir", str("ASL 工作目录，默认 /root"))
@@ -283,14 +283,14 @@ object AgentToolBridge {
         ),
         ToolSpec(
             name = "terminal_run",
-            description = "在常驻 shell 会话里执行 bash 风格命令，cd/export 等状态会保留；" +
+            description = "在 Android 常驻 /system/bin/sh 执行 POSIX 命令，无需 ASL，保留 cd 和 export 状态。" +
                 "适合多步操作（先建目录再写文件再读取）。返回命令输出与结果。",
             parameters = param(JSONObject().put("command", str("要执行的 shell 命令")), listOf("command")),
             buildCommand = { it.optString("command") },
         ),
         ToolSpec(
             name = "shell",
-            description = "单次执行一条 Bash 风格命令（每次都是新进程，不保留 cd/export 状态）。",
+            description = "执行内置命令或 Android 原生命令，无需 ASL。可用 android shell pwd 等兼容写法。",
             parameters = param(JSONObject().put("command", str("要执行的 shell 命令")), listOf("command")),
             buildCommand = { it.optString("command") },
         ),
