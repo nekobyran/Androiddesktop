@@ -274,7 +274,10 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
             host.desktopItemHost.moveToRecycleBin(listOf(record))
             return true
         }
-        if (drop && !over) {
+        // 在移动桌面上拖文件夹时保留原触点，进入 Dock 后才接管拖影。
+        val mobileFolder = host.customization.displayMode == DesktopDisplayMode.Android &&
+            record.kind == DesktopItemKind.Folder
+        if (!over && (drop || mobileFolder)) {
             endExternal()
             return false
         }
