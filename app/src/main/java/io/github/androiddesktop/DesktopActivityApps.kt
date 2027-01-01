@@ -115,6 +115,30 @@ internal fun MainActivity.DesktopHost.openAppInDesktopWindow(app: DesktopApp, la
     }
 }
 
+internal fun MainActivity.DesktopHost.createLaunchOverlay(app: DesktopApp): FrameLayout = with(hostActivity) {
+    FrameLayout(this).apply {
+        alpha = 0f
+        // 不拦截触摸：快速连点 A/B/C 时后一次点击必须能落到下一个图标上。
+        isClickable = false
+        isFocusable = false
+        if (customization.launchBackgroundBlur) {
+            val blur = eightbitlab.com.blurview.CroppedBlurView(context)
+            blur.setupWith(desktopBlurTarget, 1f, false)
+                .setOverlayColor(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Background, 85))
+                .setBlurRadius(22f)
+            addView(blur, FrameLayout.LayoutParams(-1, -1))
+        } else setBackgroundColor(Material3Tokens.Background)
+        contentDescription = "${app.label} 开屏动画"
+        addView(
+            roundedLauncherIconView(112).apply {
+                setImageDrawable(resolveLauncherIconFast(app))
+                contentDescription = app.label
+            },
+            FrameLayout.LayoutParams(dp(112), dp(112), Gravity.CENTER),
+        )
+    }
+}
+
 internal fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAnchor: View?, pseudoDirect: Boolean) {
     with(hostActivity) {
         val intent = if (app.packageName == STAGE_PACKAGE) {
@@ -147,27 +171,7 @@ internal fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAn
             return
         }
 
-        val overlay = FrameLayout(this).apply {
-            alpha = 0f
-            // 不拦截触摸：快速连点 A/B/C 时后一次点击必须能落到下一个图标上。
-            isClickable = false
-            isFocusable = false
-            if (customization.launchBackgroundBlur) {
-                val blur = eightbitlab.com.blurview.CroppedBlurView(context)
-                blur.setupWith(desktopBlurTarget, 1f, false)
-                    .setOverlayColor(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Background, 85))
-                    .setBlurRadius(22f)
-                addView(blur, FrameLayout.LayoutParams(-1, -1))
-            } else setBackgroundColor(Material3Tokens.Background)
-            contentDescription = "${app.label} 开屏动画"
-            addView(
-                roundedLauncherIconView(112).apply {
-                    setImageDrawable(resolveLauncherIconFast(app))
-                    contentDescription = app.label
-                },
-                FrameLayout.LayoutParams(dp(112), dp(112), Gravity.CENTER),
-            )
-        }
+        val overlay = createLaunchOverlay(app)
         androidLaunchTransitionOverlays += overlay
         rootLayer.addView(
             overlay,

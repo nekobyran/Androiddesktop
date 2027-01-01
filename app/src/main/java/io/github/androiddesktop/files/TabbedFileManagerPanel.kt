@@ -1,5 +1,6 @@
 package io.github.androiddesktop.files
 
+import io.github.androiddesktop.focusColumn
 import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.RectF
@@ -328,7 +329,8 @@ class TabbedFileManagerPanel(
         if (last) onCloseWindow()
     }
 
-    private fun detach(slot: Slot, origin: RectF?, bounds: android.graphics.Rect? = null) {
+    private fun detach(slot: Slot, origin: RectF?, bounds: android.graphics.Rect? = null,
+        receiver: TabbedFileManagerPanel? = null) {
         val last = slots.size == 1
         val page = slot.page
         AppMotion.cancel(host)
@@ -346,7 +348,7 @@ class TabbedFileManagerPanel(
         }
         remove(slot, dispose = false)
         transfer.dragBounds = bounds
-        onDetachTab(transfer)
+        if (receiver == null) onDetachTab(transfer) else receiver.addTab(transfer)
         if (last) onCloseWindow()
     }
 
@@ -420,7 +422,7 @@ class TabbedFileManagerPanel(
                     if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
                     dragging = true
                     target.isPressed = false
-                    if (selectionMode == null && tabDrag.move(rawX, rawY, dy, slot.page.title, slot.page.view)) {
+                    if (selectionMode == null && tabDrag.move(rawX, rawY, dx, dy, slot.page.title, slot.page.view)) {
                         if (target.alpha != 0f) {
                             settleNeighbors()
                             targetIndex = slots.indexOf(slot)
@@ -462,7 +464,20 @@ class TabbedFileManagerPanel(
                         target.performClick()
                         return@setOnTouchListener true
                     }
-                    if (tabDrag.floating && abs(dy) <= dp(30)) tabDrag.cancel()
+                    if (selectionMode == null) {
+                        val owner = (activity as? io.github.androiddesktop.MainActivity)?.widgetOwner
+                        val id = tabDrag.target(event.rawX, event.rawY)
+                        val peer = id?.let { owner?.fileManagerPanels?.get(it) }
+                        if (peer != null && peer !== this@TabbedFileManagerPanel &&
+                            tabDrag.overStrip(peer.strip, event.rawX, event.rawY)) {
+                            tabDrag.finish()
+                            settleNeighbors()
+                            detach(slot, null, receiver = peer)
+                            if (id != null) owner?.focusColumn(id)
+                            return@setOnTouchListener true
+                        }
+                        tabDrag.move(event.rawX, event.rawY, dx, dy, slot.page.title, slot.page.view)
+                    }
                     val bounds = tabDrag.finish()
                     if (bounds != null) {
                         settleNeighbors()

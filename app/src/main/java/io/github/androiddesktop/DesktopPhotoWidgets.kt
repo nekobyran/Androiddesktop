@@ -235,6 +235,9 @@ internal class DesktopPhotoWidgets(private val owner: MainActivity.DesktopHost) 
                         result.getOrNull()?.recycle()
                         return@runOnUiThread
                     }
+                    result.exceptionOrNull()?.let { error ->
+                        android.util.Log.w("DesktopPhotos", "图片读取失败 · ${error.javaClass.simpleName}")
+                    }
                     hint.visibility = if (result.isFailure) VISIBLE else GONE
                     image.setImageBitmap(result.getOrNull())
                     if (result.isSuccess && !AppMotion.reducedMotion(context)) {

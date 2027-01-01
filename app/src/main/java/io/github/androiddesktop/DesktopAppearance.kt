@@ -41,9 +41,10 @@ internal object DesktopAppearance {
     private class ShapedIcon(val source: Drawable, val style: AppIconShape) : Drawable() {
         private val path = Path()
         private val plate = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Material3Tokens.SurfaceContainerHigh }
-        private val fullBleed = source is android.graphics.drawable.BitmapDrawable &&
-            !source.bitmap.isRecycled && (Build.VERSION.SDK_INT < 26 || source.bitmap.config != android.graphics.Bitmap.Config.HARDWARE) &&
-            (source.bitmap.getPixel(0, 0) ushr 24) == 255
+        private val fullBleed = (source as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { bitmap ->
+            !bitmap.isRecycled && (Build.VERSION.SDK_INT < 26 || bitmap.config != android.graphics.Bitmap.Config.HARDWARE) &&
+                (bitmap.getPixel(0, 0) ushr 24) == 255
+        } == true
         private val adaptive get() = Build.VERSION.SDK_INT >= 26 && source is AdaptiveIconDrawable
 
         override fun onBoundsChange(bounds: Rect) {

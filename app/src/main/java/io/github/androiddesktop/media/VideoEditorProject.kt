@@ -21,6 +21,7 @@ data class VideoClip(
     val mirror: Boolean = false,
     val grayscale: Boolean = false,
     val fillFrame: Boolean = false,
+    val chromaKey: VideoChromaKey = VideoChromaKey.Off,
 ) {
     init {
         require(sourceDurationUs > 0 && width > 0 && height > 0)

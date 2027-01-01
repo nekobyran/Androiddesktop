@@ -36,6 +36,56 @@ class DesktopFileDragIntegrationTest {
     private val context get() = instrumentation.targetContext
     private val evidence get() = File(context.filesDir, "desktop-file-verification").apply { mkdirs() }
 
+    @Test fun windowCornersLaunchBlurAndWidgetPreviewGrid() = preservingDesktop {
+        val store = DesktopCustomizationStore(context)
+        val settings = store.load()
+        assertTrue(DesktopCustomization.Default.launchBackgroundBlur)
+        assertTrue(DesktopCustomization.Default.windowRadiusDp > 0)
+        store.save(settings.copy(windowRadiusDp = 16, launchBackgroundBlur = true))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var host: MainActivity.DesktopHost
+            lateinit var frame: BorderlessDesktopWindow
+            lateinit var overlay: FrameLayout
+            scenario.onActivity { activity ->
+                host = activity.widgetOwner
+                host.addWindow(host.archiveApp(), DisplayMode.PlaceholderSurface, "窗口外观验收", allowDuplicate = true)
+                frame = host.columnViews.getValue(host.archivePanels.keys.last()) as BorderlessDesktopWindow
+            }
+            await("archive frame visible") { onMain { frame.isShown && frame.width > 0 && frame.alpha == 1f } }
+            instrumentation.waitForIdleSync()
+            onMainAction {
+                assertEquals((16 * frame.resources.displayMetrics.density).toInt().toFloat(), frame.visibleCornerRadius(), 1f)
+                frame.setWindowCorners(0)
+                assertEquals(0f, frame.visibleCornerRadius(), 0f)
+                frame.setWindowCorners(16)
+                overlay = host.createLaunchOverlay(host.fileManagerApp())
+                host.rootLayer.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+                overlay.alpha = 1f
+            }
+            await("blur with clear icon") { onMain {
+                overlay.width > 0 && overlay.getChildAt(0) is eightbitlab.com.blurview.CroppedBlurView &&
+                    overlay.getChildAt(1) is android.widget.ImageView
+            } }
+            instrumentation.waitForIdleSync()
+            screenshot("launch-blur.png")
+            onMainAction {
+                host.rootLayer.removeView(overlay)
+                host.customization = host.customization.copy(launchBackgroundBlur = false)
+                assertEquals(1, host.createLaunchOverlay(host.fileManagerApp()).childCount)
+                host.showMobileWidgetPicker()
+            }
+            await("widget preview tiles") { onMain {
+                descendants(host.rootLayer).filterIsInstance<DesktopAppWidgetPicker>().any { picker ->
+                    val tiles = descendants(picker).filterIsInstance<com.google.android.material.card.MaterialCardView>()
+                        .filter { it.width > 0 }.toList()
+                    tiles.size >= 3 && tiles[0].parent === tiles[1].parent
+                }
+            } }
+            instrumentation.waitForIdleSync()
+            screenshot("widget-grid.png")
+        }
+    }
+
     @Test fun fileTabWindowFollowsAndReturnsWithoutReopening() = preservingDesktop {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var owner: MainActivity.DesktopHost
@@ -55,10 +105,12 @@ class DesktopFileDragIntegrationTest {
             val original = onMainValue { descendants(source).filterIsInstance<FileManagerPanel>().first() }
             val layer = owner.windowLayer
             val density = chip.resources.displayMetrics.density
+            val screen = onMainValue { IntArray(2).also(chip::getLocationOnScreen) }
             val down = SystemClock.uptimeMillis()
             fun send(action: Int, x: Int, y: Int) = onMainAction {
                 val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-                    20f + x * density, 20f + y * density, 0)
+                    screen[0] + 20f + x * density, screen[1] + 20f + y * density, 0)
+                event.offsetLocation(-screen[0].toFloat(), -screen[1].toFloat())
                 event.source = InputDevice.SOURCE_MOUSE
                 chip.dispatchTouchEvent(event)
                 event.recycle()

@@ -208,7 +208,8 @@ function moveTabDrag(event) {
   event.preventDefault();
   drag.item.classList.add("dragging");
   const horizontal = Math.abs(dx) > Math.abs(dy);
-  drag.outside = Math.abs(dy) > (drag.outside ? 30 : 52);
+  const overSource = event.clientX >= 0 && event.clientX < window.innerWidth;
+  drag.outside = drag.outside ? !overSource || Math.abs(dy) > 30 : Math.abs(dy) > Math.max(52, Math.abs(dx) * .65);
   const followX = horizontal && !drag.outside ? dx : 0;
   const center = drag.rect.left + drag.rect.width / 2 + followX;
   const from = drag.slots.findIndex(slot => slot.node === drag.item);

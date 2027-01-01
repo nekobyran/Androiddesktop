@@ -1062,6 +1062,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
         desktopHost.windowRecovery.prepare(savedInstanceState)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Material3Tokens.Background))
         setContentView(buildDesktopShell())
         rootLayer.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {

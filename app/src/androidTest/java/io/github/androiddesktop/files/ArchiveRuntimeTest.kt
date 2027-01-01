@@ -134,6 +134,22 @@ class ArchiveRuntimeTest {
         assertEquals(expected, decrypted.associate { it.name to it.readText() })
     }
 
+    @Test fun openSslEncCompatibility() {
+        val progress = object : DesktopCoreNative.ArchiveProgress {
+            override fun onProgress(done: Long, total: Long) = true
+        }
+        val dir = File(context.filesDir, "enc-test").apply { mkdirs() }
+        val original = File(dir, "openssl.enc")
+        // openssl enc -aes-256-cbc -pbkdf2 -iter 10000 -md sha256 -saltlen 8
+        original.writeBytes(android.util.Base64.decode("U2FsdGVkX19vc8qSLTE8gAf0nH9IMzubSqAgV6h1RLAy3Mylwyz8g7qRaxa1Xzfc", android.util.Base64.DEFAULT))
+        val plain = File(dir, UUID.randomUUID().toString())
+        OpenSslEnc.convert(original, plain, "interoperability-fixture", false, progress)
+        assertEquals("androiddesktop-openssl", plain.readText())
+        val output = File(dir, plain.name + ".enc")
+        OpenSslEnc.convert(plain, output, "interoperability-fixture", true, progress)
+        File(dir, "latest").writeText(output.name)
+    }
+
     @Test
     fun sharedStorageNativeZipRoundTripRejectsOverwriteAndCancels() {
         @Suppress("DEPRECATION")

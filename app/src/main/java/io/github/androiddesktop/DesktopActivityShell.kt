@@ -99,7 +99,9 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
             // 只让壁纸控制器绘制背景，避免自选壁纸下透出默认波浪。
-            wallpaperHost = FrameLayout(this)
+            wallpaperHost = FrameLayout(this).apply {
+                setBackgroundColor(Material3Tokens.Background)
+            }
             wallpaperBlurTarget.addView(
                 wallpaperHost,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -1113,7 +1115,10 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             if (previous.desktopCardsEnabled != updated.desktopCardsEnabled && isDesktopWidgetLayerInitialized) {
                 desktopWidgetLayer.visibility = if (updated.desktopCardsEnabled) View.VISIBLE else View.GONE
             }
-            if (colorSchemeChanged) ShellSession.record(ShellEvent.Theme)
+            if (colorSchemeChanged) {
+                wallpaperHost.setBackgroundColor(Material3Tokens.Background)
+                ShellSession.record(ShellEvent.Theme)
+            }
             if (windowModeChanged || previous.columnLayout != updated.columnLayout) ShellSession.record(ShellEvent.Layout)
             if (wallpaperChanged) ShellSession.record(ShellEvent.Wallpaper)
             if (iconThemeChanged) applyIconTheme()

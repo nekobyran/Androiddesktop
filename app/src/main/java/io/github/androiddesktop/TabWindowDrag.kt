@@ -24,11 +24,32 @@ internal class TabWindowDrag(private val panel: View) {
     private fun dp(value: Int) = (value * panel.resources.displayMetrics.density).roundToInt()
     val floating get() = frame != null
 
-    fun move(x: Float, y: Float, dy: Float, title: String, content: View): Boolean {
+    fun target(x: Float, y: Float): Int? {
+        val host = owner ?: return null
+        val layer = host.windowLayer
+        return (0 until layer.childCount).mapNotNull { layer.getChildAt(it) as? BorderlessDesktopWindow }
+            .filter { it.isShown && it.alpha > 0f }
+            .sortedBy { it.z }
+            .lastOrNull { window ->
+                window.getLocationOnScreen(location)
+                x >= location[0] && x < location[0] + window.width &&
+                    y >= location[1] && y < location[1] + window.height
+            }?.windowId
+    }
+
+    fun overStrip(strip: View, x: Float, y: Float, height: Int = strip.height): Boolean {
+        strip.getLocationOnScreen(location)
+        return strip.isShown && x >= location[0] && x < location[0] + strip.width &&
+            y >= location[1] - dp(6) && y < location[1] + height + dp(6)
+    }
+
+    fun move(x: Float, y: Float, dx: Float, dy: Float, title: String, content: View): Boolean {
         val host = owner ?: return false
         if (!host.isWindowLayerInitialized || host.customization.displayMode != DesktopDisplayMode.Desktop) return false
         val layer = host.windowLayer
-        if (abs(dy) <= dp(if (floating) 30 else 52)) {
+        panel.getLocationOnScreen(location)
+        val overSource = x >= location[0] && x < location[0] + panel.width
+        if ((!floating && (abs(dy) <= dp(52) || abs(dy) <= abs(dx) * .65f)) || (floating && overSource && abs(dy) <= dp(30))) {
             if (floating) cancel()
             return false
         }

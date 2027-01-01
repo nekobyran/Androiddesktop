@@ -36,6 +36,24 @@ class NativeVideoEditorTest {
     private val context = instrumentation.targetContext
     private val folder = File(context.filesDir, "video-editor-verification").apply { mkdirs() }
 
+    @Test fun blueScreenReplacementPreservesWhiteForeground() {
+        val source = File(folder, "blue-key.mp4")
+        VideoEditorFixture.create(source, blue = true, whiteRightHalf = true)
+        val clip = VideoCompositionFactory.readClip(context, Uri.fromFile(source), source.name)
+        val output = File(folder, "keyed.mp4")
+        export(VideoEditorProject().add(clip.copy(endUs = 800000,
+            chromaKey = io.github.androiddesktop.media.VideoChromaKey.BlueBlack)), output)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(output.path)
+            val frame = requireNotNull(retriever.getFrameAtTime(300000, MediaMetadataRetriever.OPTION_CLOSEST))
+            try {
+                assertTrue(closeColor(Color.BLACK, frame.getPixel(frame.width / 4, frame.height / 2)))
+                assertTrue(closeColor(Color.WHITE, frame.getPixel(3 * frame.width / 4, frame.height / 2)))
+            } finally { frame.recycle() }
+        } finally { retriever.release() }
+    }
+
     @Test
     fun trimSplitReorderMergeExportsRealFramesAndAudioTracks() {
         val source = File(folder, "red-green.mp4"); VideoEditorFixture.create(source)

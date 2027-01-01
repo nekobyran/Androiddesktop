@@ -1,5 +1,6 @@
 package io.github.androiddesktop.browser
 
+import io.github.androiddesktop.focusColumn
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.animation.AnimatorSet
@@ -794,7 +795,7 @@ class AndroidDesktopBrowserPanel(
                     }
                     if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
                     dragging = true
-                    if (followTab(tab, downX + dx, downY + dy, dy)) {
+                    if (followTab(tab, downX + dx, downY + dy, dx, dy)) {
                         if (target.alpha != 0f) {
                             targetIndex = tabs.indexOf(tab)
                             tabChips.values.forEach { chip ->
@@ -864,7 +865,7 @@ class AndroidDesktopBrowserPanel(
                     // 竖向拖出保留原有「新窗口」行为，两套手势因此不会互相抢判。
                     val chipRect = chipScreenRect(target)
                     val panelOrigin = IntArray(2).also { this@AndroidDesktopBrowserPanel.getLocationOnScreen(it) }
-                    val draggedOut = abs(target.translationX) > dp(150) ||
+                    val draggedOut =
                         BrowserTabDragCoordinator.isCrossBrowserDrop(
                             chipCenterX = chipRect.centerX(),
                             panelLeft = panelOrigin[0].toFloat(),
@@ -873,7 +874,9 @@ class AndroidDesktopBrowserPanel(
                     val dropHit = BrowserDropHitTest.hitTest(this, event.rawX, event.rawY, sourceWindowId())
                     val crossBrowser = dropHit != null || (draggedOut && abs(target.translationX) >= abs(target.translationY))
                     val vertical = event.rawY - downY
-                    if (dropHit != null || abs(vertical) <= dp(30)) tabDrag.cancel()
+                    if (mergeAtStrip(tab, event.rawX, event.rawY)) return@setOnTouchListener true
+                    if (dropHit != null) tabDrag.cancel()
+                    else followTab(tab, event.rawX, event.rawY, event.rawX - downX, vertical)
                     val bounds = tabDrag.finish()
                     if (bounds != null) {
                         settleTabs()
@@ -919,10 +922,24 @@ class AndroidDesktopBrowserPanel(
         }
     }
 
-    private fun followTab(tab: BrowserTab, x: Float, y: Float, dy: Float): Boolean {
+    private fun mergeAtStrip(tab: BrowserTab, x: Float, y: Float): Boolean {
+        if (tab.document != null) return false
+        val host = (context as? io.github.androiddesktop.MainActivity)?.widgetOwner ?: return false
+        val id = tabDrag.target(x, y) ?: return false
+        val peer = host.browserPanels[id] ?: return false
+        if (peer === this || !tabDrag.overStrip(peer, x, y, dp(40))) return false
+        tabDrag.finish()
+        hoverDropHit = null
+        dropHighlight.cancel()
+        detachTab(tab, receiver = peer) { null }
+        host.focusColumn(id)
+        return true
+    }
+
+    private fun followTab(tab: BrowserTab, x: Float, y: Float, dx: Float, dy: Float): Boolean {
         if (tab.document != null) return false
         val content = if (tab.isHome) tab.homeView.root else tab.webView
-        return tabDrag.move(x, y, dy, tab.title, content)
+        return tabDrag.move(x, y, dx, dy, tab.title, content)
     }
 
     private fun settleTabs() {
@@ -1105,7 +1122,8 @@ class AndroidDesktopBrowserPanel(
             (location[0] + chip.width).toFloat(), (location[1] + chip.height).toFloat())
     }
 
-    private fun detachTab(tab: BrowserTab, bounds: android.graphics.Rect? = null, origin: () -> RectF?) {
+    private fun detachTab(tab: BrowserTab, bounds: android.graphics.Rect? = null,
+        receiver: AndroidDesktopBrowserPanel? = null, origin: () -> RectF?) {
         if (tab.document != null) return onStatus("请在当前窗口查看文件")
         val last = tabs.size == 1
         val launchOrigin = origin()
@@ -1124,8 +1142,15 @@ class AndroidDesktopBrowserPanel(
         (tab.homeView.root.parent as? ViewGroup)?.removeView(tab.homeView.root)
         removeTab(tab, destroyWebView = false)
         transfer.dragBounds = bounds
-        onDetachTab(transfer)
-        onStatus("标签已拖出为新窗口 · ${browserHost(tab.url)}")
+        if (receiver == null) {
+            onDetachTab(transfer)
+            onStatus("标签已拖出为新窗口 · ${browserHost(tab.url)}")
+        } else {
+            val next = receiver.createTab(transfer.isHome, true, transfer)
+            if (!next.isHome) next.origin = receiver.originOf(next.url)
+            receiver.renderTabs()
+            receiver.showTab(next)
+        }
         if (last) {
             onCloseWindow()
             return
@@ -1745,7 +1770,7 @@ class AndroidDesktopBrowserPanel(
         val (x, y) = htmlScreenPosition(params)
         val tab = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return
         val scale = shell.view.width / params.optDouble("viewportWidth", 1.0).coerceAtLeast(1.0)
-        followTab(tab, x, y, (params.optDouble("dy", 0.0) * scale).toFloat())
+        followTab(tab, x, y, (params.optDouble("dx", 0.0) * scale).toFloat(), (params.optDouble("dy", 0.0) * scale).toFloat())
         val hit = BrowserDropHitTest.hitTest(this, x, y, sourceWindowId())
         if (hit?.target?.windowId == hoverDropHit?.target?.windowId) return
         hoverDropHit = hit
@@ -1761,7 +1786,8 @@ class AndroidDesktopBrowserPanel(
         val dy = (params.optDouble("dy", 0.0) * scale).toFloat()
         val hit = BrowserDropHitTest.hitTest(this, x, y, sourceWindowId())
         val panelPosition = IntArray(2).also { getLocationOnScreen(it) }
-        if (hit != null || abs(dy) <= dp(30)) tabDrag.cancel()
+        if (mergeAtStrip(tab, x, y)) return
+        if (hit != null) tabDrag.cancel() else followTab(tab, x, y, dx, dy)
         val bounds = tabDrag.finish()
         if (bounds != null) {
             hoverDropHit = null
