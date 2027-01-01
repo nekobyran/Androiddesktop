@@ -126,7 +126,8 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                             it.packageName.isNotBlank() && !it.packageName.startsWith("io.github.androiddesktop.internal.")
                         }
                         KeymapEditorPanel.show(hostActivity, apps) {
-                            DesktopFeedback.show(rootLayer, hostActivity.desktopText("键位映射已保存，重新打开该应用窗口后生效"))
+                            reloadKeymaps()
+                            DesktopFeedback.show(rootLayer, hostActivity.desktopText("虚拟按键已保存"))
                         }
                     }
                     override fun openPerformance() = showPerformanceSnapshot()

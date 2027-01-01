@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Direct sockets verify kernel peer credentials; ADB relays verify the core peer before ready. */
 public final class CoreLocalTransport {
-    public static final String CONTROL_SOCKET = "adesktop_core_control";
+    public static final String CONTROL_SOCKET = BuildConfig.CORE_SOCKET;
     public interface SocketBroker {
         ParcelFileDescriptor connect(String name, int readTimeoutMs) throws IOException;
     }

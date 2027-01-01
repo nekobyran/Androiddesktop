@@ -3,6 +3,7 @@ package io.github.androiddesktop
 import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
+import io.github.androiddesktop.WindowGestureMap.Action
 import kotlin.math.abs
 
 internal class DesktopSwipe {
@@ -11,9 +12,15 @@ internal class DesktopSwipe {
     private lateinit var start: Sample
     private var fingers = 0
     private var splitAcrossApps = false
-    val inProgress get() = fingers > 0
+    private var captured = false
+    val inProgress get() = captured && fingers > 0
+    private var binding = Action.Disabled
+    private var horizontal = false
+    private var scale = 1f
     private var density = 1f
-    private var axis = 0
+    private enum class Preview { Pending, Disabled, Columns, Workspace, Shortcut, Overview }
+
+    private var preview = Preview.Pending
     private var before = false
     private var after = false
     private var span = 300f
@@ -33,6 +40,7 @@ internal class DesktopSwipe {
         if (action == MotionEvent.ACTION_DOWN) {
             fingers = 0
             splitAcrossApps = false
+            captured = false
         }
         if (splitAcrossApps) return false
         if (action == MotionEvent.ACTION_POINTER_DOWN && fingers >= 0 && event.pointerCount in 3..4 &&
@@ -46,27 +54,27 @@ internal class DesktopSwipe {
                     splitAcrossApps = true
                     return false
                 }
-                val cancel = MotionEvent.obtain(event)
-                cancel.action = MotionEvent.ACTION_CANCEL
-                cancelChild(cancel)
-                cancel.recycle()
+            } else if (preview == Preview.Overview) {
+                finish(host, cancelled = true)
             } else {
                 resetViews(host)
             }
             fingers = event.pointerCount
+            destination = 0
             density = host.hostActivity.resources.displayMetrics.density
             start = sample(event)
             history.clear()
             history.add(start)
-            axis = 0
+            preview = Preview.Pending
             drag = 0f
             overviewOpen = host.windowManagementState.spaces.overview?.openTarget == true
         }
         if (fingers == 0) return false
+        if (fingers == event.pointerCount &&
+            (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP)
+        ) update(host, event, cancelChild)
         when (action) {
-            MotionEvent.ACTION_MOVE -> if (fingers == event.pointerCount) update(host, event)
             MotionEvent.ACTION_POINTER_UP -> if (fingers == event.pointerCount) {
-                update(host, event)
                 finish(host, cancelled = false)
                 fingers = -1
             }
@@ -79,7 +87,7 @@ internal class DesktopSwipe {
                 fingers = 0
             }
         }
-        return true
+        return captured
     }
 
     private fun independentAppTouches(host: MainActivity.DesktopHost, event: MotionEvent): Boolean {
@@ -112,69 +120,86 @@ internal class DesktopSwipe {
         return Sample(event.eventTime, x / event.pointerCount / density, y / event.pointerCount / density)
     }
 
-    private fun begin(host: MainActivity.DesktopHost, horizontal: Boolean) = with(host) {
+    private fun begin(host: MainActivity.DesktopHost) = with(host) {
         val state = windowManagementState.spaces
         val snapshot = niriManager.snapshot()
         span = 300f
-        when {
-            fingers == 4 -> {
-                axis = 4
-                before = false
-                after = true
+        before = false
+        after = true
+        when (binding) {
+            Action.Overview -> {
+                if (overviewOpen) scale = -scale
+                preview = Preview.Overview
                 val overview = state.overview ?: createSpaceOverview()
                 interactiveOverview = overview
                 overviewStart = overview.beginGesture()
             }
-            overviewOpen -> axis = -1
-            horizontal -> {
-                axis = 1
+            Action.FocusLeft, Action.FocusRight -> {
+                preview = Preview.Columns
                 val visible = snapshot.tiledWindows.filter { columnViews[it.windowId]?.visibility == View.VISIBLE }
                 val ordered = visible.map { it.columnSeq }.distinct().sorted()
                 val focused = snapshot.focusedWindow
                 val i = focused?.let { ordered.indexOf(it.columnSeq) } ?: -1
                 if (i < 0 || focused == null || focused.floating) {
-                    axis = -1
+                    preview = Preview.Shortcut
                     return@with
                 }
-                before = i > 0
-                after = i < ordered.lastIndex
+                if (binding == Action.FocusLeft) scale = -scale
+                before = binding == Action.FocusLeft && i > 0
+                after = binding == Action.FocusRight && i < ordered.lastIndex
                 columns.addAll(visible.mapNotNull { columnViews[it.windowId] })
                 distance = focused.bounds.width().toFloat() + snapshot.gap
                 span = 1200f * distance / windowLayer.width.coerceAtLeast(1)
             }
-            else -> {
-                axis = 2
+            Action.WorkspaceUp, Action.WorkspaceDown -> {
+                if (binding == Action.WorkspaceUp) scale = -scale
+                preview = Preview.Workspace
                 spaces.clear()
                 spaces.addAll(state.plan().drop(2))
                 index = spaces.indexOf(state.current)
-                before = index > 0
-                after = index < spaces.lastIndex
+                before = binding == Action.WorkspaceUp && index > 0
+                after = binding == Action.WorkspaceDown && index < spaces.lastIndex
                 windowLayer.animate().cancel()
                 state.slide.clear()
             }
+            else -> preview = Preview.Shortcut
         }
     }
 
-    private fun update(host: MainActivity.DesktopHost, event: MotionEvent) {
+    private fun update(host: MainActivity.DesktopHost, event: MotionEvent, cancelChild: (MotionEvent) -> Unit) {
         val now = sample(event)
         val dx = start.x - now.x
         val dy = start.y - now.y
         history.add(now)
         while (now.time - history.first().time > 150L) history.removeFirst()
-        if (axis == 0) {
+        if (preview == Preview.Pending) {
             if (dx * dx + dy * dy < 16f * 16f) return
-            begin(host, abs(dx) > abs(dy))
+            horizontal = abs(dx) > abs(dy)
+            val displacement = if (horizontal) dx else dy
+            val direction = (if (horizontal) 0 else 2) + (if (displacement > 0f) 0 else 1)
+            binding = WindowGestureMap.get(host.hostActivity, fingers, direction)
+            if (binding == Action.Disabled || (overviewOpen && binding != Action.Overview)) {
+                preview = Preview.Disabled
+                return
+            }
+            if (!captured) {
+                val cancel = MotionEvent.obtain(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                cancelChild(cancel)
+                cancel.recycle()
+                captured = true
+            }
+            // Project any configured input direction onto the native animation axis.
+            scale = if (displacement > 0f) 1f else -1f
+            begin(host)
         }
-        if (axis < 0) return
+        if (preview == Preview.Disabled) return
         val oldest = history.first()
         val elapsed = now.time - oldest.time
-        val delta = if (axis == 1) oldest.x - now.x else oldest.y - now.y
+        val delta = (if (horizontal) oldest.x - now.x else oldest.y - now.y) * scale
+        val travel = (if (horizontal) dx else dy) * scale
         val result = DesktopCoreNative.niriSwipe(
-            when (axis) {
-                1 -> dx
-                4 -> overviewStart * span + dy
-                else -> dy
-            },
+            if (preview == Preview.Overview) overviewStart * span + travel else travel,
             if (elapsed == 0L) 0f else delta * 1000f / elapsed,
             span, if (before) -1f else 0f, if (after) 1f else 0f,
         )
@@ -183,45 +208,58 @@ internal class DesktopSwipe {
         speed = result[2]
         if (AppMotion.reducedMotion(host.hostActivity)) return
         val state = host.windowManagementState.spaces
-        when (axis) {
-            1 -> columns.forEach { it.translationX = -drag * distance }
-            2 -> {
+        when (preview) {
+            Preview.Columns -> columns.forEach { it.translationX = -drag * distance }
+            Preview.Workspace -> {
                 val neighbor = spaces.getOrNull(index + drag.compareTo(0f))
                 state.slide.drag(host, neighbor, drag)
             }
-            4 -> interactiveOverview?.applyProgress(drag)
+            Preview.Overview -> interactiveOverview?.applyProgress(drag)
+            else -> Unit
         }
     }
 
     private fun resetViews(host: MainActivity.DesktopHost) {
         columns.forEach { it.translationX = 0f }
         columns.clear()
-        if (axis == 2) host.windowManagementState.spaces.slide.clear()
+        if (preview == Preview.Workspace) host.windowManagementState.spaces.slide.clear()
     }
 
     private fun finish(host: MainActivity.DesktopHost, cancelled: Boolean) = with(host) {
         val step = if (cancelled) 0 else destination
-        if (axis == 4) {
+        if (preview == Preview.Overview) {
             val overview = interactiveOverview
             interactiveOverview = null
             if (overview != null && overview === windowManagementState.spaces.overview) {
                 overview.settle(if (cancelled) overviewOpen else step == 1, if (cancelled) 0f else speed)
             }
-        } else if (axis == 2) {
+        } else if (preview == Preview.Workspace) {
             if (step == 0) windowManagementState.spaces.slide.rebound(this, drag)
             else switchSpace(spaces[index + step], progress = drag, velocity = speed)
         } else {
-            if (axis == 1 && step == 0 && !AppMotion.reducedMotion(hostActivity)) {
+            if (preview == Preview.Columns && step == 0 && !AppMotion.reducedMotion(hostActivity)) {
                 val spring = NiriDesktopSpring(800.0)
                 columns.forEach { it.animate().translationX(0f).setDuration(spring.durationMs).setInterpolator(spring).start() }
                 columns.clear()
             }
             resetViews(this)
-            if (step != 0) when (axis) {
-                1 -> executeDesktopAction(if (step > 0) DesktopShortcutAction.FocusNext else DesktopShortcutAction.FocusPrevious)
-                else -> Unit
+            if (step != 0) {
+                val shortcut = when (binding) {
+                    Action.FocusLeft -> DesktopShortcutAction.FocusPrevious
+                    Action.FocusRight -> DesktopShortcutAction.FocusNext
+                    Action.FocusUp -> DesktopShortcutAction.FocusUp
+                    Action.FocusDown -> DesktopShortcutAction.FocusDown
+                    Action.MoveLeft -> DesktopShortcutAction.MovePrevious
+                    Action.MoveRight -> DesktopShortcutAction.MoveNext
+                    Action.MoveUp -> DesktopShortcutAction.MoveUp
+                    Action.MoveDown -> DesktopShortcutAction.MoveDown
+                    Action.ToggleFloating -> DesktopShortcutAction.ToggleFloating
+                    Action.ToggleFullscreen -> DesktopShortcutAction.ToggleFullscreen
+                    Action.Disabled, Action.Overview, Action.WorkspaceUp, Action.WorkspaceDown -> null
+                }
+                if (shortcut != null) executeDesktopAction(shortcut)
             }
         }
-        axis = 0
+        preview = Preview.Pending
     }
 }

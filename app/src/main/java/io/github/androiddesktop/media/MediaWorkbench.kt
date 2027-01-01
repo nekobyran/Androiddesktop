@@ -56,6 +56,30 @@ internal class MediaWorkbench(
     }
 
     var onToolsVisibilityChanged: ((Boolean) -> Unit)? = null
+    var onAspectChanged: ((Float) -> Unit)? = null
+    var railInset = 0
+    var aspect = 0f
+        private set
+    fun contentAspect(value: Float) {
+        if (value <= 0f || !value.isFinite() || aspect == value) return
+        aspect = value
+        onAspectChanged?.invoke(value)
+    }
+    val outsideTools = ScrollView(activity).apply {
+        isVerticalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        clipToPadding = false
+        setPadding(mediaDp(5), mediaDp(5), mediaDp(5), mediaDp(5))
+    }
+    var windowTools = false
+        private set
+    var onWindowToolsAttached: (() -> Unit)? = null
+
+    fun attachWindowTools() {
+        windowTools = true
+        onWindowToolsAttached?.invoke()
+        requestLayout()
+    }
     var toolsVisible = initiallyVisible
         private set
 
@@ -91,6 +115,31 @@ internal class MediaWorkbench(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (windowTools && !mobile) {
+            orientation = VERTICAL
+            desktopRail?.let { rail ->
+                if (rail.parent !== outsideTools) {
+                    removeView(rail)
+                    outsideTools.addView(rail, FrameLayout.LayoutParams(-1, -2))
+                    rail.visibility = VISIBLE
+                    placeTools?.invoke(true)
+                }
+            }
+            val contentWidth = MeasureSpec.makeMeasureSpec((w - railInset).coerceAtLeast(1), MeasureSpec.EXACTLY)
+            preview.measure(contentWidth, heightMeasureSpec)
+            inspector.heightLimit = minOf(h * 2 / 3, mediaDp(248))
+            if (inspector.visibility != GONE) inspector.measure(contentWidth, heightMeasureSpec)
+            setMeasuredDimension(w, h)
+            return
+        }
+        desktopRail?.let { rail ->
+            if (rail.parent === outsideTools) {
+                outsideTools.removeView(rail)
+                rail.visibility = GONE
+                placeTools?.invoke(false)
+                addView(rail, 0, LayoutParams(mediaDp(56), -1))
+            }
+        }
         val side = !mobile && allowSidePane && w >= mediaDp(680) && w >= h
         orientation = if (side) HORIZONTAL else VERTICAL
         desktopRail?.let { rail ->
@@ -128,6 +177,15 @@ internal class MediaWorkbench(
             else -> minOf(h * 3 / 5, maxOf(h / 2, mediaDp(156)))
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        if (!windowTools || mobile) {
+            super.onLayout(changed, left, top, right, bottom)
+            return
+        }
+        preview.layout(0, 0, preview.measuredWidth, height)
+        if (inspector.visibility != GONE) inspector.layout(0, height - inspector.measuredHeight, inspector.measuredWidth, height)
     }
 
     fun showTools(show: Boolean) {
@@ -268,6 +326,19 @@ internal fun mediaOption(activity: Activity, label: String, icon: Int = 0, click
         DesktopCapsuleControls.installPressFeedback(this)
         setOnClickListener { click() }
     }
+
+internal fun MaterialButton.asFloatingMediaButton() = apply {
+    val states = arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf())
+    backgroundTintList = ColorStateList(states, intArrayOf(M3.PrimaryContainer, M3.SurfaceContainerHigh))
+    iconTint = ColorStateList(states, intArrayOf(M3.OnPrimaryContainer, M3.OnSurface))
+    cornerRadius = mediaDp(24)
+    insetTop = 0
+    insetBottom = 0
+    minimumWidth = 0
+    minimumHeight = 0
+    elevation = mediaDp(3).toFloat()
+    layoutParams = LinearLayout.LayoutParams(mediaDp(48), mediaDp(48)).apply { bottomMargin = mediaDp(6) }
+}
 
 internal fun MaterialButton.asMediaPrimary() = apply {
     if (text.isNullOrEmpty()) {

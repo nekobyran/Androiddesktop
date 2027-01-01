@@ -448,6 +448,7 @@ public final class ShellCoreMain {
                 final boolean authenticated = constantTimeEquals(expectedToken, suppliedToken);
                 if (!inputPriorityApplied && authenticated
                         && (command.startsWith("tap|") || command.startsWith("touch|")
+                        || command.startsWith("keymap-touch|")
                         || command.startsWith("key|") || command.startsWith("key-event|")
                         || command.startsWith("pointer|") || command.startsWith("scroll|")
                         || command.startsWith("keyboard|") || command.startsWith("release-input|"))) {
@@ -1023,6 +1024,8 @@ public final class ShellCoreMain {
                 try { return session.tap(point.x, point.y); }
                 catch (Exception error) { return "ERR tap " + errorChain(error); }
             }
+            case "keymap-touch":
+                return keymapTouch(parts);
             case "touch": {
                 final boolean keepFocus = parts.length == 8 && "keep-focus".equals(parts[7]);
                 if (parts.length != 7 && !keepFocus) return "ERR usage touch|displayId|action|x|y|downTime|eventTime[|keep-focus]";
@@ -2024,6 +2027,55 @@ public final class ShellCoreMain {
         private static String nodeName(ComponentName activity, ComponentName intentComponent) {
             final ComponentName node = activity != null ? activity : intentComponent;
             return node != null ? node.flattenToShortString() : "null";
+        }
+    }
+
+    private static String keymapTouch(String[] parts) {
+        final int count = (parts.length - 5) / 3;
+        if (count < 1 || count > 16 || parts.length != 5 + count * 3) return "ERR invalid pointer count";
+        final Integer display = parseInt(parts[1]);
+        final Integer action = parseInt(parts[2]);
+        final Long down = parseLong(parts[3]);
+        final Long time = parseLong(parts[4]);
+        if (display == null || action == null || down == null || time == null || down < 0 || time < down)
+            return "ERR invalid keymap event";
+        final int masked = action & MotionEvent.ACTION_MASK;
+        final int index = action >>> MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        final boolean pointer = masked == MotionEvent.ACTION_POINTER_DOWN || masked == MotionEvent.ACTION_POINTER_UP;
+        if (pointer ? count < 2 || index >= count
+                : index != 0 || masked > MotionEvent.ACTION_CANCEL ||
+                (count > 1 && (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP)))
+            return "ERR invalid keymap action";
+        final TrustedDisplaySession session = displaySession(display);
+        if (session == null || session.mirror) return "ERR keymap requires an owned virtual display";
+        if (masked == MotionEvent.ACTION_DOWN && !session.hasTouchOwner()) return "ERR task-ended";
+        final MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[count];
+        final MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
+        int used = 0;
+        for (int i = 0; i < count; i++) {
+            final int base = 5 + 3 * i;
+            final Integer id = parseInt(parts[base]);
+            final Integer x = parseInt(parts[base + 1]);
+            final Integer y = parseInt(parts[base + 2]);
+            if (id == null || id < 0 || id >= 16 || (used & (1 << id)) != 0 || x == null || y == null)
+                return "ERR invalid keymap pointer";
+            used |= 1 << id;
+            properties[i] = new MotionEvent.PointerProperties();
+            properties[i].id = id;
+            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new MotionEvent.PointerCoords();
+            coords[i].x = x;
+            coords[i].y = y;
+            coords[i].size = 1f;
+            coords[i].pressure = masked == MotionEvent.ACTION_CANCEL || masked == MotionEvent.ACTION_UP ||
+                    (masked == MotionEvent.ACTION_POINTER_UP && i == index) ? 0f : 1f;
+        }
+        synchronized (session) {
+            if (session.closed) return "ERR display session closed";
+            final MotionEvent event = MotionEvent.obtain(down, time, action, count, properties, coords,
+                    0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+            return InputInjector.inject(event, session.inputSourceDisplayId)
+                    ? "OK keymap-touch" : "ERR keymap injection rejected";
         }
     }
 

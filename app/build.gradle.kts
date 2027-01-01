@@ -12,14 +12,16 @@ android {
 
     buildFeatures {
         aidl = true
+        buildConfig = true
     }
 
     defaultConfig {
+        buildConfigField("String", "CORE_SOCKET", "\"adesktop_core_control\"")
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
         versionCode = rootProject.extra["desktopVersionCode"] as Int
-        versionName = "1.3.7"
+        versionName = "1.4.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -28,8 +30,12 @@ android {
 
     buildTypes {
         debug {
+            val suffix = providers.gradleProperty("nekoAppIdSuffix").getOrElse(".dev")
+            if (suffix == ".fitkeys") {
+                buildConfigField("String", "CORE_SOCKET", "\"adesktop_core_control_fitkeys\"")
+            }
             // 默认 .dev；-PnekoAppIdSuffix=.qa2 可让验证包换一个全新包名，避开设备上残留的坏包记录。
-            applicationIdSuffix = providers.gradleProperty("nekoAppIdSuffix").getOrElse(".dev")
+            applicationIdSuffix = suffix
             versionNameSuffix = "-dev"
         }
         release {

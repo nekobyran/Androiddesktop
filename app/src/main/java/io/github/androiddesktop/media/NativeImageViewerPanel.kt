@@ -136,6 +136,7 @@ class NativeImageViewerPanel(
         toolItems.forEachIndexed { index, (label, drawable) ->
             toolRow.addView(mediaOption(activity, label, drawable) {
                 val next = Tool.entries[index]
+                if (workbench.windowTools && !workbench.mobile) workbench.showTools(true)
                 selectTool(if (next == Tool.Crop && next == tool) Tool.Viewport else next)
             })
         }
@@ -207,9 +208,11 @@ class NativeImageViewerPanel(
         (toolRow.parent as android.view.ViewGroup).removeView(toolRow)
         desktopTabs.visibility = if (vertical || workbench.mobile) View.GONE else View.VISIBLE
         toolRow.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        val inset = mediaDp(if (vertical) 4 else 8)
+        val floating = vertical && workbench.windowTools
+        rail.setBackgroundColor(if (floating) android.graphics.Color.TRANSPARENT else Material3Tokens.SurfaceContainerLow)
+        val inset = mediaDp(if (floating) 0 else if (vertical) 4 else 8)
         toolRow.setPadding(inset, 0, inset, 0)
-        toolRow.dividerDrawable = if (vertical) desktopStyle.border() else null
+        toolRow.dividerDrawable = if (vertical && !floating) desktopStyle.border() else null
         toolRow.showDividers = if (vertical) LinearLayout.SHOW_DIVIDER_BEGINNING or LinearLayout.SHOW_DIVIDER_END
             else LinearLayout.SHOW_DIVIDER_NONE
         toolItems.forEachIndexed { index, (label, _) ->
@@ -226,6 +229,7 @@ class NativeImageViewerPanel(
             button.layoutParams = LinearLayout.LayoutParams(if (vertical) -1 else -2, mediaDp(48)).apply {
                 if (!vertical) marginEnd = mediaDp(4)
             }
+            if (floating) button.asFloatingMediaButton()
         }
         val container = if (vertical) rail else desktopTabs
         container.addView(toolRow, FrameLayout.LayoutParams(if (vertical) -1 else -2, -2))
@@ -392,8 +396,15 @@ class NativeImageViewerPanel(
         refreshStatus()
     }
 
+    private fun reportAspect() {
+        val info = canvasView.sourceInfo ?: return
+        workbench.contentAspect(info.editedWidth(liveState) * liveState.crop.width /
+            (info.editedHeight(liveState) * liveState.crop.height))
+    }
+
     private fun showState() {
         canvasView.setEditState(liveState)
+        reportAspect()
         syncColor()
         ratios.sync(liveState.cropAspect)
         scaling.selectMediaItem(liveState.upscale - 1)
@@ -448,6 +459,7 @@ class NativeImageViewerPanel(
                 if (disposed || epoch != generation) { result.getOrNull()?.first?.recycle(); return@post }
                 result.onSuccess { (bitmap, info) ->
                     canvasView.setImage(bitmap, info)
+                    reportAspect()
                     retry.visibility = View.GONE; systemOpen.visibility = View.GONE
                     ratios.sync(liveState.cropAspect)
                     updateControls(); refreshStatus()
