@@ -16,11 +16,52 @@ import com.example.liquidglass.LiquidGlassView
 
 /** 公用外轮廓。内层按实际内缩量减小半径。 */
 internal object DesktopShape {
-    const val RADIUS_DP = cn.paperfly.workbench.WindowSurface.PANEL_DP
+    const val RADIUS_DP = 24
     const val ATTACHED_RADIUS_DP = 12
 
     fun px(context: Context, valueDp: Int = RADIUS_DP): Int =
         (valueDp * context.resources.displayMetrics.density).toInt()
+}
+
+internal class DesktopWindowSurface(
+    private val unit: Float,
+    private val scale: Float,
+) : android.graphics.drawable.GradientDrawable() {
+    init {
+        cornerRadius = DesktopShape.RADIUS_DP * unit * scale
+    }
+
+    override fun onBoundsChange(bounds: android.graphics.Rect) {
+        super.onBoundsChange(bounds)
+        val half = minOf(bounds.width(), bounds.height()) / 2f
+        if (half <= 0 || scale == 0f) return
+        val normal = minOf(half, DesktopShape.RADIUS_DP * unit) * scale
+        cornerRadius = nestedRadius(bounds, half) ?: normal
+    }
+
+    private fun nestedRadius(bounds: android.graphics.Rect, half: Float): Float? {
+        var owner = callback
+        while (owner is Drawable) owner = owner.callback
+        var child = owner as? View ?: return null
+        var left = bounds.left
+        var top = bounds.top
+        while (true) {
+            val parent = child.parent as? View ?: return null
+            left += child.left
+            top += child.top
+            val frame = parent.background as? DesktopWindowSurface
+            if (frame != null) {
+                val dx = minOf(left, parent.width - left - bounds.width())
+                val dy = minOf(top, parent.height - top - bounds.height())
+                val radius = frame.cornerRadius
+                if (minOf(dx, dy) < 0 || maxOf(dx, dy) >= radius) return null
+                val minimum = 2f * unit * scale
+                val inner = if (kotlin.math.abs(dx - dy) <= 1) radius - dx else minimum
+                return minOf(half, maxOf(minimum, inner))
+            }
+            child = parent
+        }
+    }
 }
 
 /** 侧栏选中项的位置与高度共享同一回弹进度。 */

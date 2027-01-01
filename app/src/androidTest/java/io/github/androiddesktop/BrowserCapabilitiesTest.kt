@@ -37,8 +37,8 @@ class BrowserCapabilitiesTest {
                     shell = shellView(panel)
                     val outer = android.widget.FrameLayout(activity)
                     val inner = View(activity)
-                    val frame = cn.paperfly.workbench.WindowSurface(1f, 1f)
-                    val child = cn.paperfly.workbench.WindowSurface(1f, 1f)
+                    val frame = DesktopWindowSurface(1f, 1f)
+                    val child = DesktopWindowSurface(1f, 1f)
                     outer.background = frame
                     inner.background = child
                     outer.addView(inner)
