@@ -415,7 +415,8 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                             updateDockAutoVisibility()
                         }
                         if (event.result) {
-                            hideLauncher()
+                            launcherPanel.visibility = View.GONE
+                            applyLauncherBlur(false, animate = false)
                         } else {
                             launcherPanel.alpha = 1f
                             if (launcherPanel.isShown) {

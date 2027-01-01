@@ -786,6 +786,7 @@ private fun MainActivity.DesktopHost.startMobileDrawerDrag(
         // 拖拽源必须在整个拖拽期间保持 attached；只把抽屉淡到近乎透明，
         // 真正的关闭交给落点接收后的 ACTION_DRAG_ENDED。
         launcherPanel.animate().cancel()
+        AppMotion.cancel(launcherPanel)
         launcherPanel.animate().alpha(0f)
             .setDuration(AppMotion.duration(hostActivity, MotionTokens.PressMs)).start()
     }
