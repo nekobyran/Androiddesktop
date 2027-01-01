@@ -85,7 +85,10 @@ object Material3Tokens {
         private set
 
 
-        fun bind(context: Context) {
+    private var density = android.content.res.Resources.getSystem().displayMetrics.density
+
+    fun bind(context: Context) {
+        density = context.resources.displayMetrics.density
         Background = MaterialColors.getColor(context, android.R.attr.colorBackground, Background)
         Surface = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurface, Surface)
         SurfaceContainerLowest = MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceContainerLowest, SurfaceContainerLowest)
@@ -146,10 +149,10 @@ object Material3Tokens {
     }
 
     fun surface(color: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
+        cn.paperfly.workbench.WindowSurface(
+            density, if (radiusDp == 0) 0f else surfaces.roundness.coerceIn(0, 100) / 100f
+        ).apply {
             setColor(color)
-            cornerRadius = radiusDp * surfaces.roundness / 100f
             if (color == SurfaceContainer) stylePanel(this)
             if (strokeColor != null) setStroke(strokeDp, strokeColor)
         }

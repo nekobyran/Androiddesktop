@@ -1,7 +1,7 @@
 package cn.paperfly.workbench.activation;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import cn.paperfly.workbench.WindowPrompt;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
@@ -299,7 +299,7 @@ public final class WirelessActivationActivity extends Activity implements Wirele
     private void confirmDisconnect(){
         IBinder current=ActivationHost.connectedHelper();
         if(current==null)return;
-        new AlertDialog.Builder(this)
+        WindowPrompt.create(this)
                 .setTitle(R.string.activation_disconnect_title)
                 .setMessage(R.string.activation_disconnect_detail)
                 .setNegativeButton(android.R.string.cancel,null)
@@ -359,7 +359,7 @@ public final class WirelessActivationActivity extends Activity implements Wirele
     private void showShizukuManagerChooser(java.util.List<Intent> intents,java.util.List<CharSequence> labels,boolean liveBinder) {
         java.util.List<CharSequence> items=new java.util.ArrayList<>(labels);
         if(liveBinder)items.add(getString(R.string.activation_shizuku_other_manager));
-        new AlertDialog.Builder(this)
+        WindowPrompt.create(this)
                 .setTitle(R.string.activation_shizuku_choose_manager)
                 .setItems(items.toArray(new CharSequence[0]),(dialog,which)->{
                     if(which>=intents.size()) {
@@ -467,7 +467,7 @@ public final class WirelessActivationActivity extends Activity implements Wirele
         return channel==null||channel.getImportance()!=NotificationManager.IMPORTANCE_NONE;
     }
     private void showNotificationGuide(){
-        new AlertDialog.Builder(this)
+        WindowPrompt.create(this)
                 .setTitle("未开启配对通知")
                 .setMessage("系统当前限制了本应用的通知，可能无法弹出配对码输入框。建议开启“无线激活”通知并允许横幅/弹出，或使用分屏在“高级选项”中手动输入配对码。")
                 .setPositiveButton("去开启通知",(dialog,which)->openNotificationSettings())
@@ -621,7 +621,7 @@ public final class WirelessActivationActivity extends Activity implements Wirele
         try {
             String licenses=readNotice("third_party_notices.txt")+"\n\n"+readNotice("licenses/Shizuku-MIT.txt");
             TextView notice=text(licenses,12,INK,false);notice.setPadding(dp(16),dp(12),dp(16),dp(12));ScrollView view=new ScrollView(this);view.addView(notice);
-            new AlertDialog.Builder(this).setTitle("开源组件许可").setView(view).setPositiveButton("完成",null).show();
+            WindowPrompt.create(this).setTitle("开源组件许可").setView(view).setPositiveButton("完成",null).show();
         }catch(Exception error){Toast.makeText(this,"无法读取组件许可",Toast.LENGTH_SHORT).show();}
     }
     private String readNotice(String path) throws java.io.IOException {
@@ -662,8 +662,8 @@ public final class WirelessActivationActivity extends Activity implements Wirele
         b.setTextColor(primary?Color.WHITE:STEEL);b.setBackground(touch(primary?STEEL:secondaryFill,15));
     }
     private LinearLayout.LayoutParams connectParams(int top){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(top);return lp;}
-    private GradientDrawable round(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(18));return d;}
-    private RippleDrawable touch(int color,int radius){GradientDrawable shape=round(color);shape.setCornerRadius(dp(radius));GradientDrawable mask=round(Color.WHITE);mask.setCornerRadius(dp(radius));return new RippleDrawable(ColorStateList.valueOf(0x18425c7c),shape,mask);}
+    private GradientDrawable round(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(2));return d;}
+    private RippleDrawable touch(int color,int radius){GradientDrawable shape=round(color);shape.setCornerRadius(radius > 0 ? Float.MAX_VALUE : 0);GradientDrawable mask=round(Color.WHITE);mask.setCornerRadius(radius > 0 ? Float.MAX_VALUE : 0);return new RippleDrawable(ColorStateList.valueOf(0x18425c7c),shape,mask);}
     private EditText field(LinearLayout parent,String hint,boolean password){EditText v=new EditText(this);v.setHint(hint);v.setHintTextColor(MUTED);v.setSingleLine();v.setTextColor(INK);v.setTextSize(15);v.setPadding(dp(16),dp(12),dp(16),dp(12));v.setBackground(round(0xffeef1f5));v.setInputType(InputType.TYPE_CLASS_NUMBER|(password?InputType.TYPE_NUMBER_VARIATION_PASSWORD:0));add(parent,v,10);return v;}
     private void add(LinearLayout parent,View child,int top){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(top);parent.addView(child,lp);}
     private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}

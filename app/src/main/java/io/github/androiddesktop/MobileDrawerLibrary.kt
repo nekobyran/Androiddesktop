@@ -15,9 +15,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import androidx.appcompat.app.AlertDialog
 import androidx.core.graphics.ColorUtils
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.text.Normalizer
 import java.util.Locale
 
@@ -451,7 +449,7 @@ internal class MobileDrawerLibrary(private val host: MainActivity.DesktopHost) {
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(8), host.dp(4), host.dp(8), host.dp(4))
         }
-        var activeDialog: AlertDialog? = null
+        var activeDialog: AppWindowDialog? = null
         hiddenApps.forEach { app ->
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -520,7 +518,7 @@ internal class MobileDrawerLibrary(private val host: MainActivity.DesktopHost) {
                 ),
             )
         }
-        activeDialog = MaterialAlertDialogBuilder(context)
+        activeDialog = AppWindowDialog(context)
             .setTitle("隐藏的应用（${hiddenApps.size}）")
             .setView(scroll)
             .setNegativeButton("关闭", null)

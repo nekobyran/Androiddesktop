@@ -155,7 +155,7 @@ $releaseMutex = [System.Threading.Mutex]::new($false, 'Global\Androiddesktop.Rel
 $releaseLockAcquired = $false
 try {
     try {
-        $releaseLockAcquired = $releaseMutex.WaitOne([TimeSpan]::FromMinutes(5))
+        $releaseLockAcquired = $releaseMutex.WaitOne([TimeSpan]::FromMinutes(45))
     } catch [System.Threading.AbandonedMutexException] {
         $releaseLockAcquired = $true
     }

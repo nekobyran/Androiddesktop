@@ -35,6 +35,7 @@ $releaseRoot = $env:CODEXMAX_RELEASE_DIR
 if ($releaseRoot -and $releaseRoot.StartsWith('\\?\')) {
     # WScript.Shell shortcut properties require a normal drive path.
     $releaseRoot = $releaseRoot.Substring(4)
+    $env:CODEXMAX_RELEASE_DIR = $releaseRoot
 }
 
 if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) {
@@ -88,12 +89,18 @@ function Initialize-PortableVisualStudio {
     $env:VCToolsInstallDir = "$($msvc.FullName)\"
     $env:VCToolsVersion = $msvc.Name
     $env:WindowsSdkDir = "$windowsSdkRoot\"
+    # MSBuild and ucrt.props otherwise rediscover the SDK through the registry.
+    $env:WindowsSdkDir_10 = $env:WindowsSdkDir
+    $env:UniversalCRTSdkDir_10 = $env:WindowsSdkDir
+    $env:UCRTContentRoot = $env:WindowsSdkDir
     $env:WindowsSDKVersion = "$($windowsSdk.Name)\"
     $env:WindowsTargetPlatformVersion = $windowsSdk.Name
     $env:UniversalCRTSdkDir = "$windowsSdkRoot\"
     $env:UCRTVersion = $windowsSdk.Name
     $env:NEKOSTAR_VS_BUILD_VERSION = $msbuildVersion
-    $script:portableVsInstance = "$($vsRoot.Replace('\', '/')),version=$msbuildVersion"
+    # Flutter writes generated_config.cmake before invoking CMake.
+    $env:CMAKE_GENERATOR = 'Visual Studio 17 2022'
+    $env:CMAKE_GENERATOR_INSTANCE = "$($vsRoot.Replace('\', '/')),version=$msbuildVersion"
     [Environment]::SetEnvironmentVariable('PROGRAMFILES(X86)', $portableProgramFilesX86, 'Process')
 
     $tempRoot = Join-Path $Root 'temp'
@@ -132,13 +139,6 @@ try {
     # Flutter refreshes plugin metadata and links before CMake reads them.
     & flutter --no-version-check pub get
     if ($LASTEXITCODE -ne 0) { throw 'Flutter package setup failed.' }
-    if (Test-Path -LiteralPath (Join-Path $SdkRoot 'program-files-x86') -PathType Container) {
-        # Portable VS needs both location and version; start a fresh configure so
-        # an earlier path-only instance is never changed inside an initialized cache.
-        & cmake --fresh -S windows -B build/windows/x64 -G 'Visual Studio 17 2022' -A x64 `
-            "-DCMAKE_GENERATOR_INSTANCE=$portableVsInstance" '-DFLUTTER_TARGET_PLATFORM=windows-x64'
-        if ($LASTEXITCODE -ne 0) { throw 'Portable Visual Studio CMake configuration failed.' }
-    }
     if ($Clean) {
         & cmake --build build/windows/x64 --target clean --config $Configuration
         if ($LASTEXITCODE -ne 0) { throw "Windows $Configuration clean failed." }

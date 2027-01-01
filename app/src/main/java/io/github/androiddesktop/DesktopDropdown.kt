@@ -222,7 +222,7 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
     }
 
     private inner class Segment {
-        var radius = 4f
+        var radius = 2f
         var color = Material3Tokens.Primary
         private var targetRadius = radius
         private var targetColor = color
@@ -309,9 +309,8 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
             val pressed = pressedPart == segment
             val hovered = hot == segment
             val radius = when {
-                menuVisible && segment == trailing -> 18f
-                menuVisible || pressed || hovered -> 12f
-                else -> 4f
+                menuVisible || pressed || hovered -> 18f
+                else -> 2f
             }
             val layer = ColorUtils.blendARGB(Material3Tokens.SurfaceContainerLow,
                 Material3Tokens.OnSurfaceVariant, if (pressed) 0.15f else 0.08f)
@@ -353,7 +352,7 @@ internal object DesktopDropdown {
     private const val PopupPaddingDp = 8
     private const val ItemHeightDp = 48
     private const val ItemPaddingDp = 12
-    private const val ItemRadiusDp = 4
+    private const val ItemRadiusDp = ItemHeightDp / 2
     private const val PopupGapDp = 6
     private const val FadeMs = 150L
 
@@ -578,7 +577,7 @@ internal object DesktopDropdown {
                 setPadding(dp(12), 0, dp(6), 0)
             }
             val shape = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
+                cornerRadius = dp(2).toFloat()
                 setColor(Material3Tokens.SurfaceContainerLow)
             }
             search.background = shape

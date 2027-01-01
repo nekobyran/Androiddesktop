@@ -9,7 +9,49 @@ import android.view.*;
 import android.widget.*;
 
 /** Bounded menu/form surface, preserving the host's Dialog focus and back handling contract. */
-final class WorkbenchDialog extends Dialog {
+public final class WorkbenchDialog extends Dialog {
+    public void addPromptContent(View content) {
+        body.addView(content, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    public void addPromptMessage(CharSequence message) {
+        TextView label = WorkbenchUi.text(getContext(), message.toString(), 15, WorkbenchUi.INK);
+        label.setPadding(dp(4), dp(8), dp(4), dp(12));
+        addPromptContent(label);
+    }
+
+    public void addPromptItem(String label, Runnable click) {
+        Button button = WorkbenchUi.button(getContext(), label, false);
+        button.setOnClickListener(v -> runAfterDismiss(click));
+        addPromptContent(button);
+    }
+
+    private void enableWindowDrag(Window window) {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+        setCanceledOnTouchOutside(false);
+        headingWords.setOnTouchListener(new View.OnTouchListener() {
+            float startX, startY;
+
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                if (inHost()) return false;
+                WindowManager.LayoutParams attrs = window.getAttributes();
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    startX = event.getRawX() - attrs.x;
+                    startY = event.getRawY() - attrs.y;
+                } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    Rect bounds = WindowCompat.currentWindowBounds(activity);
+                    int dx = Math.max(0, (bounds.width() - panel.getWidth()) / 2);
+                    int dy = Math.max(0, (bounds.height() - panel.getHeight()) / 2);
+                    attrs.x = Math.max(-dx, Math.min(dx, Math.round(event.getRawX() - startX)));
+                    attrs.y = Math.max(-dy, Math.min(dy, Math.round(event.getRawY() - startY)));
+                    window.setAttributes(attrs);
+                }
+                return true;
+            }
+        });
+    }
+
     final LinearLayout body;
     private final Activity activity;
     private final Panel panel;
@@ -73,7 +115,7 @@ final class WorkbenchDialog extends Dialog {
         setContentView(panel);setCanceledOnTouchOutside(true);
         Window window=getWindow();
         window.setBackgroundDrawableResource(android.R.color.transparent);window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(.20f);window.setElevation(dp(24));window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        // Contrast comes from the panel and dim layer, not another whole-window blur.
+        if (((WindowPrompt.Host) activity.getApplication()).desktopMode()) enableWindowDrag(window);
         panel.setOnApplyWindowInsetsListener((v,insets)->{panel.post(this::fit);return insets;});
     }
     WorkbenchDialog anchoredTo(View view){anchor=view;centerAnchor=false;centerBelowAnchor=false;return this;}
@@ -134,7 +176,7 @@ final class WorkbenchDialog extends Dialog {
         int target=canScrollDown?View.VISIBLE:View.GONE;
         if(bottomScrollFade.getVisibility()!=target)bottomScrollFade.setVisibility(target);
     }
-    Button action(String label,boolean primary,Runnable action){Button button=WorkbenchUi.button(getContext(),label,primary);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);if(footer.getChildCount()>0)lp.leftMargin=dp(10);footer.addView(button,lp);footer.setVisibility(View.VISIBLE);button.setOnClickListener(v->action.run());return button;}
+    public Button action(String label,boolean primary,Runnable action){Button button=WorkbenchUi.button(getContext(),label,primary);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);if(footer.getChildCount()>0)lp.leftMargin=dp(10);footer.addView(button,lp);footer.setVisibility(View.VISIBLE);button.setOnClickListener(v->action.run());return button;}
     // Start both host animations in the same frame so the stage never appears between panels.
     void replaceWith(Runnable showNext){
         if(!inHost()){runAfterDismiss(showNext);return;}

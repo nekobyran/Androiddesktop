@@ -3,10 +3,12 @@ import 'package:flutter/services.dart';
 
 import '../../shared/platform/android_app_launcher.dart';
 import '../../shared/platform/remote_core_bridge.dart';
+import 'desktop_window.dart';
 
 class DeviceToolsDialog extends StatefulWidget {
   const DeviceToolsDialog({
     super.key,
+    required this.close,
     required this.device,
     required this.api,
     this.usbSerial,
@@ -15,6 +17,7 @@ class DeviceToolsDialog extends StatefulWidget {
   final RemoteDeviceView device;
   final RemoteAppApi api;
   final String? usbSerial;
+  final VoidCallback close;
   final int initialTab;
 
   @override
@@ -113,7 +116,7 @@ class _DeviceToolsDialogState extends State<DeviceToolsDialog> {
         : scheme.onSecondaryContainer;
     return Material(
       color: background,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(2),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
         child: Row(
@@ -175,7 +178,9 @@ class _DeviceToolsDialogState extends State<DeviceToolsDialog> {
   Widget build(BuildContext context) => DefaultTabController(
     length: 2,
     initialIndex: widget.initialTab,
-    child: AlertDialog(
+    child: DesktopWindowContent(
+      width: 640,
+      bounded: true,
       title: Text(widget.device.name),
       content: SizedBox(
         width: 600,
@@ -332,7 +337,7 @@ class _DeviceToolsDialogState extends State<DeviceToolsDialog> {
           child: const Text('刷新'),
         ),
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: widget.close,
           child: const Text('关闭'),
         ),
       ],

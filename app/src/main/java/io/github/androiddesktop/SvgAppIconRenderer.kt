@@ -206,7 +206,7 @@ object SvgAppIconRenderer {
             bounds.left + width * 0.06f, bounds.top + height * 0.06f,
             bounds.right - width * 0.06f, bounds.bottom - height * 0.06f,
         )
-        val radius = min(width, height).coerceAtLeast(1f) * 0.26f
+        val radius = min(width, height).coerceAtLeast(1f) * 0.5f
         paint.color = color
         canvas.drawRoundRect(plate, radius, radius, paint)
         return plate

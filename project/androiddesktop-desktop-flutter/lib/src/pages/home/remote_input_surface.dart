@@ -475,7 +475,7 @@ class RemoteInputSurfaceState extends State<RemoteInputSurface>
                               color: scheme.inverseSurface.withValues(
                                 alpha: 0.82,
                               ),
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: BorderRadius.circular(2),
                             ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(

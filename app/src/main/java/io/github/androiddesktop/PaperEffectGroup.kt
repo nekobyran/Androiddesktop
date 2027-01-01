@@ -124,7 +124,7 @@ internal open class SettingsSegmentGroup<T>(
                 }
             }
         }
-        private val corners = SegmentMotion(curves.elementResize, 6.0, ::segmentNumber) { radius ->
+        private val corners = SegmentMotion(curves.elementResize, 2.0, ::segmentNumber) { radius ->
             val l = ((if (first) 20.0 else radius) * density).toFloat()
             val r = ((if (last) 20.0 else radius) * density).toFloat()
             box.cornerRadii = floatArrayOf(l, l, r, r, r, r, l, l)
@@ -198,7 +198,7 @@ internal open class SettingsSegmentGroup<T>(
             })
             backgroundMotion.move(nextFill, animateNow)
             textMotion.move(ink, animateNow)
-            corners.move(if (active || isPressed) 20.0 else 6.0, animateNow)
+            corners.move(if (active || isPressed) 20.0 else 2.0, animateNow)
             measureLabel(animateNow)
             bounce.move(if (isPressed) .97 else 1.0, animateNow)
         }

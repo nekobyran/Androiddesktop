@@ -878,7 +878,7 @@ internal class DmsConnectedPopout(
         override fun dispatchDraw(canvas: Canvas) {
             if (width <= 0 || height <= 0) return
             clipBounds.set(0f, 0f, width.toFloat(), height.toFloat())
-            val r = min(radius(), min(width, height) / 2f)
+            val r = minOf(radius(), DesktopShape.RADIUS_DP * resources.displayMetrics.density, min(width, height) / 2f)
             clipPath.reset()
             clipPath.addRoundRect(
                 clipBounds,
@@ -946,7 +946,7 @@ internal class DmsConnectedPopout(
             val h = bounds.height()
             val w = bounds.width()
             val arc = min(radius, min(h, w / 2f))
-            val bottomRadius = min(radius, min(h / 2f, w / 2f))
+            val bottomRadius = minOf(radius, DesktopShape.RADIUS_DP * resources.displayMetrics.density, min(h, w) / 2f)
             val neckTop = min(barEdge, bounds.top) - seamOverlap
             val leftOuter = if (omitStart) bounds.left else bounds.left - arc
             val rightOuter = if (omitEnd) bounds.right else bounds.right + arc

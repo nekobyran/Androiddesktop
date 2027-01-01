@@ -9,7 +9,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import java.util.Locale
@@ -115,7 +114,7 @@ private fun DesktopSettingsPanel.editRingColors(
     }
     val fields = listOf(field("活动颜色", initial.active), field("非活动颜色", initial.inactive),
         field("渐变终点颜色", initial.end))
-    val dialog = MaterialAlertDialogBuilder(context)
+    val dialog = AppWindowDialog(context)
         .setTitle(ui("自定义焦点颜色"))
         .setView(ScrollView(context).apply { addView(form) })
         .setNegativeButton(android.R.string.cancel, null)

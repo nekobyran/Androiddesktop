@@ -13,7 +13,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 enum class DesktopLockStyle(val key: String, val label: String) {
     Default("default", "默认"),
@@ -160,7 +159,7 @@ class DesktopLockActivity : AppCompatActivity() {
 
         fun confirmLock(context: Context) {
             if (!context.getSystemService(KeyguardManager::class.java).isDeviceSecure) {
-                MaterialAlertDialogBuilder(context)
+                AppWindowDialog(context)
                     .setTitle("尚未设置安全锁屏")
                     .setMessage("请先在 Android 设置中选择 PIN 码、图案或密码。也可以只预览桌面锁屏样式。")
                     .setPositiveButton("系统安全设置") { _, _ -> context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
@@ -169,7 +168,7 @@ class DesktopLockActivity : AppCompatActivity() {
                 return
             }
             val automatic = DesktopWindowAccessibilityService.lockAvailable()
-            MaterialAlertDialogBuilder(context)
+            AppWindowDialog(context)
                 .setTitle(if (automatic) "锁定设备" else "使用电源键锁定")
                 .setMessage(if (automatic)
                     "通过已启用的 Androiddesktop 无障碍服务请求系统锁定。唤醒后显示所选样式，身份验证仍由 Android 处理。"

@@ -198,12 +198,17 @@ internal open class PreferenceRow(
         val animate = shape != -1 && isLaidOut && isShown && !AppMotion.reducedMotion(context)
         shape = next
         (layoutParams as LayoutParams).topMargin = if (first) 0 else dp(2)
-        surface.style(appearance(), first, last, animate)
+        surface.style(appearance(), first, last, animate, minOf(width, height))
         if (background !== surface.drawable) background = surface.drawable
     }
 
     fun applyStyle(style: PanelAppearance) {
-        surface.style(style, first, shape and 2 != 0, false)
+        surface.style(style, first, shape and 2 != 0, false, minOf(width, height))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (shape != -1) applyStyle(appearance())
     }
 
     private fun attachSwitch(control: SettingsSwitch) {

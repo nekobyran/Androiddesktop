@@ -11,7 +11,7 @@
     flex: none;
     width: 36px;
     height: 36px;
-    border-radius: 10px;
+    border-radius: 2px;
     background: var(--primary-container);
   }
   .brand::before, .office-glyph::before {
@@ -24,7 +24,7 @@
     mask: url("glyph.svg") center/contain no-repeat;
   }
   .header { padding: 6px 12px; border: none; }
-  .header button { flex: none; white-space: nowrap; border-radius: 24px; }
+  .header button { flex: none; white-space: nowrap; border-radius: 999px; }
   .header button:not(.primary) { border-color: transparent; }
 
   .toolbar.jtoolbar {
@@ -32,7 +32,7 @@
     margin: 0 8px 5px;
     align-items: center;
     border: none;
-    border-radius: 14px;
+    border-radius: 2px;
     flex-wrap: nowrap;
     gap: 2px;
     overflow-x: auto;
@@ -45,7 +45,7 @@
     margin: 0;
     min-height: var(--tool-height);
     border-color: transparent;
-    border-radius: 10px;
+    border-radius: 2px;
     color: var(--ink);
   }
   .jtoolbar-item.icon { min-width: var(--tool-height); }
@@ -56,12 +56,12 @@
     background: var(--primary-container);
     color: var(--primary);
   }
-  .toolbar select { border: 1px solid var(--outline); border-radius: 8px; }
+  .toolbar select { border: 1px solid var(--outline); border-radius: 999px; }
   .formula-bar { padding-block: 4px; }
   .sheets.jtabs { padding-block: 2px; }
   .sheets .tabs.jtabs-headers { overflow-x: auto; }
   .tabs .tab {
-    border-radius: 8px 8px 0 0;
+    border-radius: 2px 2px 0 0;
     padding: 8px 20px;
     margin: 0 1px;
   }
@@ -103,7 +103,7 @@
     height: 64px;
     display: grid;
     place-items: center;
-    border-radius: 18px;
+    border-radius: 2px;
   }
   .app :is(.home, .empty) h1 {
     margin: 12px auto 20px;
@@ -124,7 +124,7 @@
   }
   .app :is(.home, .empty) .actions button {
     min-height: 48px;
-    border-radius: 24px;
+    border-radius: 999px;
     padding: 8px 12px;
     white-space: normal;
   }
@@ -144,7 +144,7 @@
   .sheets .tab { padding-inline: 12px; }
 }
 @media screen and (max-height: 350px) {
-  .office-glyph { width: 40px; height: 40px; border-radius: 12px; }
+  .office-glyph { width: 40px; height: 40px; border-radius: 2px; }
   .app :is(.home, .empty) h1 { font-size: 1.25rem; margin: 6px auto 12px; }
 }
 @media (prefers-reduced-motion: reduce) {

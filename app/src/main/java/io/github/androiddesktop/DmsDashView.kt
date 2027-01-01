@@ -80,7 +80,7 @@ internal class DmsDashView @JvmOverloads constructor(
     companion object {
         const val WideBreakpointDp = 620
         const val TabHeightDp = 48
-        const val CardRadiusDp = 12
+        const val CardRadiusDp = DesktopShape.RADIUS_DP
         const val PanelGapDp = 8
         const val HorizontalGapDp = 12
         const val WidePageHeightDp = 424
@@ -1059,7 +1059,7 @@ private class DmsDashMediaCard(
     private val artHost = FrameLayout(context).apply {
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dmsDashDp(context, 10).toFloat()
+            cornerRadius = Float.MAX_VALUE
             setColor(Material3Tokens.PrimaryContainer)
         }
         clipToOutline = true
@@ -1640,7 +1640,7 @@ private fun dmsDashActionButton(
 ): MaterialButton = MaterialButton(context).apply {
     this.text = text
     isAllCaps = false
-    cornerRadius = dmsDashDp(context, DmsDashView.CardRadiusDp)
+    shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
     minHeight = 0
     minimumHeight = 0
     insetTop = 0

@@ -374,9 +374,14 @@ class BorderlessDesktopWindow(
     fun setTitleBarEffects(blurEnabled: Boolean, blurRadiusDp: Int, reflectionEnabled: Boolean) {
         val effects = titleEffects ?: return
         effects.setEffects(blurEnabled, blurRadiusDp, reflectionEnabled)
+        refreshTitleSurface()
+    }
+
+    private fun refreshTitleSurface() {
+        val effects = titleEffects ?: return
         val enabled = effects.hasEffects()
         updateImmersiveControls()
-        titleBar?.background = Material3Tokens.surface(
+        titleBar?.background = if (effects.reflectsContent()) null else Material3Tokens.surface(
             if (enabled) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh,
             dp(DesktopShape.RADIUS_DP), Material3Tokens.OutlineVariant, 1,
         )
@@ -397,6 +402,7 @@ class BorderlessDesktopWindow(
         contentHost.removeAllViews()
         contentHost.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         titleEffects?.contentReplaced()
+        refreshTitleSurface()
     }
 
     /** 需求 17：在应用内容之上再叠一层（例如键位映射覆盖层），不影响 setContent 的清理。 */

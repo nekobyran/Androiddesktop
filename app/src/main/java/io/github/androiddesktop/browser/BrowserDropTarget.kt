@@ -368,7 +368,7 @@ internal class BrowserDropHighlight(private val context: Context) {
         if (host === frame && overlay != null) return
         clear()
         val group = frame as? ViewGroup ?: return
-        val radius = 18 * density
+        val radius = 2 * density
         val stroke = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius

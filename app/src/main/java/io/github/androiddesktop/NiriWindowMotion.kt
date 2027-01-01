@@ -1061,7 +1061,7 @@ object NiriWindowMotion {
 
     /** All frames stay within 640px; an embedded Surface is copied without Activity-window overlap. */
     private const val SNAPSHOT_MAX_EDGE_PX = 640
-    private const val SNAPSHOT_CORNER_RADIUS_DP = 18f
+    private const val SNAPSHOT_CORNER_RADIUS_DP = 2f
 
     private fun snapshotScale(view: View): Float {
         val longest = maxOf(view.width, view.height).coerceAtLeast(1)

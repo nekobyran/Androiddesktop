@@ -2,12 +2,15 @@ package io.github.androiddesktop
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlendMode
+import android.graphics.LinearGradient
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import android.os.SystemClock
@@ -68,6 +71,8 @@ internal class WindowTitleEffects(
 ) : View(context) {
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val tintPaint = Paint()
+    private val mirrorTransform = android.graphics.Matrix()
+    private var seamShader: RuntimeShader? = null
     private var blurEnabled = false
     private var reflectionEnabled = false
     private var blurRadiusDp = 18
@@ -135,13 +140,34 @@ internal class WindowTitleEffects(
      */
     private fun active() = (blurEnabled || reflectionEnabled) && embedded?.titleBarUsesViewLayer() != false
     fun hasEffects() = active()
+    fun reflectsContent() = active() && reflectionEnabled
 
     private fun applyRenderEffect() {
         if (Build.VERSION.SDK_INT < 31) return
-        val radius = blurRadiusDp * resources.displayMetrics.density
-        setRenderEffect(if (active() && blurEnabled) {
-            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
-        } else null)
+        if (!active() || width == 0 || height == 0) {
+            setRenderEffect(null)
+            return
+        }
+        val density = resources.displayMetrics.density
+        val seam = if (reflectionEnabled && Build.VERSION.SDK_INT >= 33) {
+            val shader = seamShader ?: RuntimeShader(ReflectionSeam).also { seamShader = it }
+            shader.setFloatUniform("size", width.toFloat(), height.toFloat())
+            shader.setFloatUniform("band", minOf(height * .45f, 10f * density))
+            RenderEffect.createRuntimeShaderEffect(shader, "source")
+        } else if (reflectionEnabled) {
+            // Android 12 supports effect composition but not runtime shaders.
+            val band = minOf(height * .45f, 10f * density)
+            val fade = LinearGradient(0f, height - band, 0f, height.toFloat(),
+                Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP)
+            val softened = RenderEffect.createBlurEffect(band * .24f, band * .24f, Shader.TileMode.CLAMP)
+            val masked = RenderEffect.createBlendModeEffect(
+                RenderEffect.createShaderEffect(fade), softened, BlendMode.SRC_IN
+            )
+            RenderEffect.createBlendModeEffect(RenderEffect.createOffsetEffect(0f, 0f), masked, BlendMode.SRC_OVER)
+        } else null
+        val radius = if (blurEnabled) blurRadiusDp * density else 0f
+        val blur = if (radius > 0f) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null
+        setRenderEffect(if (blur != null && seam != null) RenderEffect.createChainEffect(seam, blur) else seam ?: blur)
     }
 
     private fun contentDrawn() {
@@ -156,10 +182,7 @@ internal class WindowTitleEffects(
         if (!active() || width <= 0 || height <= 0) return
         val save = canvas.save()
         canvas.clipRect(0, 0, width, height)
-        if (reflectionEnabled) {
-            canvas.translate(0f, height.toFloat())
-            canvas.scale(1f, -1f)
-        }
+        if (reflectionEnabled) canvas.concat(mirrorTransform)
         if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated) {
             canvas.translate(0f, -contentTopOffset())
             content.drawHardwareStrip(canvas)
@@ -168,13 +191,15 @@ internal class WindowTitleEffects(
             softwareBitmap?.let { canvas.drawBitmap(it, null, Rect(0, 0, width, height), bitmapPaint) }
         }
         canvas.restoreToCount(save)
-        tintPaint.color = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 186)
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), tintPaint)
+        if (!reflectionEnabled) {
+            tintPaint.color = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 186)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), tintPaint)
+        }
     }
 
     private fun updateSoftwareStrip() {
         softwareDirty = false
-        val radiusPx = blurRadiusDp * resources.displayMetrics.density
+        val radiusPx = (if (blurEnabled) blurRadiusDp else 1) * resources.displayMetrics.density
         val scale = maxOf(SoftwareScale, radiusPx / 25f)
         val bitmapWidth = ceil(width / scale).toInt().coerceAtLeast(1)
         val bitmapHeight = ceil(height / scale).toInt().coerceAtLeast(1)
@@ -186,7 +211,7 @@ internal class WindowTitleEffects(
             sample.scale(bitmapWidth.toFloat() / width, bitmapHeight.toFloat() / height)
             sample.translate(0f, -contentTopOffset())
             content.drawSoftwareStrip(sample)
-            if (blurEnabled) {
+            if (blurEnabled || reflectionEnabled) {
                 val algorithm = softwareBlur ?: RenderScriptBlur(context).also { softwareBlur = it }
                 val radius = (radiusPx / scale).coerceIn(0.1f, 25f)
                 algorithm.blur(bitmap, radius)
@@ -201,6 +226,17 @@ internal class WindowTitleEffects(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            val widthPx = w.toFloat()
+            val heightPx = h.toFloat()
+            // Pull the two join points inward before mirroring. The far edge stays full width.
+            val inset = minOf(widthPx / 8f, heightPx / 4f, (DesktopShape.RADIUS_DP + 1) * resources.displayMetrics.density)
+            mirrorTransform.setPolyToPoly(
+                floatArrayOf(inset, 0f, widthPx - inset, 0f, widthPx, heightPx, 0f, heightPx), 0,
+                floatArrayOf(0f, heightPx, widthPx, heightPx, widthPx, 0f, 0f, 0f), 0, 4,
+            )
+        }
+        applyRenderEffect()
         generation++
         softwareDirty = true
     }
@@ -306,6 +342,25 @@ internal class WindowTitleEffects(
     }
 
     companion object {
+        private const val ReflectionSeam = """
+            uniform shader source;
+            uniform float2 size;
+            uniform float band;
+            half4 main(float2 p) {
+                float t = 1.0 - smoothstep(0.0, band, size.y - p.y);
+                if (t <= 0.0) return source.eval(p);
+                float r = band * t * 0.24;
+                float2 q = p - float2(0.0, r);
+                float2 hi = size - float2(0.5);
+                float2 lo = float2(0.5);
+                half4 c = source.eval(clamp(q, lo, hi)) * 0.4;
+                c += source.eval(clamp(q + float2(r, 0.0), lo, hi)) * 0.15;
+                c += source.eval(clamp(q - float2(r, 0.0), lo, hi)) * 0.15;
+                c += source.eval(clamp(q + float2(0.0, r), lo, hi)) * 0.15;
+                c += source.eval(clamp(q - float2(0.0, r), lo, hi)) * 0.15;
+                return c;
+            }
+        """
         private const val SoftwareScale = 4f
         private const val ContentUpdateMs = 125L
     }

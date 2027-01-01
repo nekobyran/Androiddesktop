@@ -186,7 +186,7 @@ final class TransferActionMenu {
         previewCard.setPadding(dp(12), dp(10), dp(12), dp(10));
         GradientDrawable previewBg = new GradientDrawable();
         previewBg.setColor(TILE);
-        previewBg.setCornerRadius(dp(14));
+        previewBg.setCornerRadius(dp(2));
         previewCard.setBackground(previewBg);
 
         LinearLayout previewMeta = new LinearLayout(ctx);
@@ -377,7 +377,7 @@ final class TransferActionMenu {
                 tile.setPadding(dp(8), dp(6), dp(8), dp(6));
                 GradientDrawable tileBg = new GradientDrawable();
                 tileBg.setColor(TILE);
-                tileBg.setCornerRadius(dp(12));
+                tileBg.setCornerRadius(dp(2));
                 tile.setBackground(tileBg);
 
                 Drawable icon = iconProvider == null ? null : iconProvider.apply(t);
@@ -676,7 +676,7 @@ final class TransferActionMenu {
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(PAPER);
-        bg.setCornerRadius(dp(26));
+        bg.setCornerRadius(dp(2));
         bg.setStroke(Math.max(1, dp(1)), 0x44FFFFFF);
         card.setBackground(bg);
         card.setElevation(dp(15));
@@ -695,7 +695,7 @@ final class TransferActionMenu {
 
         GradientDrawable rowBg = new GradientDrawable();
         rowBg.setColor(TILE);
-        rowBg.setCornerRadius(dp(12));
+        rowBg.setCornerRadius(Float.MAX_VALUE);
         row.setBackground(rowBg);
 
         if (icon != null) {
@@ -751,7 +751,7 @@ final class TransferActionMenu {
 
         GradientDrawable rowBg = new GradientDrawable();
         rowBg.setColor(TILE);
-        rowBg.setCornerRadius(dp(12));
+        rowBg.setCornerRadius(Float.MAX_VALUE);
         row.setBackground(rowBg);
 
         if (icon != null) {

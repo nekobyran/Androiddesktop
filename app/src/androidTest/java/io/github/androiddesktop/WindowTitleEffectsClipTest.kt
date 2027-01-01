@@ -44,10 +44,23 @@ class WindowTitleEffectsClipTest {
                     onResizeFinished = { _, _ -> },
                     chromeStyle = DesktopWindowChromeStyle.TitleBar,
                 )
-                frame.setContent(View(activity).apply { setBackgroundColor(Color.RED) })
+                frame.setContent(object : View(activity) {
+                    private val marker = android.graphics.Paint().apply { color = Color.BLUE }
+
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        canvas.drawRect(width * .46f, 0f, width * .54f, density * 2f, marker)
+                    }
+                }.apply {
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(Color.RED)
+                        cornerRadius = density * DesktopShape.RADIUS_DP
+                    }
+                    clipToOutline = true
+                })
                 root.addView(frame, FrameLayout.LayoutParams((240 * density).roundToInt(), (180 * density).roundToInt()))
                 activity.setContentView(root)
             }
+            val issues = mutableListOf<String>()
             for ((blur, reflection) in listOf(true to false, true to true, false to true)) {
                 scenario.onActivity { frame.setTitleBarEffects(blur, 18, reflection) }
                 awaitFrames(scenario)
@@ -62,6 +75,29 @@ class WindowTitleEffectsClipTest {
                     }
                     val sampleX = point[0] + frame.width / 4
                     assertTrue("Content sample must be inside the window", sampleX in 0 until bitmap.width && sampleY in 0 until bitmap.height)
+                    if (reflection) {
+                        val seam = point[1] + frame.contentTopInsetPx() - 1
+                        val samples = listOf(0, 1, 3, 6, frame.width / 4, frame.width / 2, frame.width - 2)
+                        val trace = listOf(-12, -3, 0, 1, 5).joinToString(" ") { y ->
+                            "$y=" + samples.joinToString(",") { x ->
+                                Integer.toHexString(bitmap.getPixel(point[0] + x, seam + y))
+                            }
+                        }
+                        android.util.Log.i("TitlePixelSample", "blur=$blur $trace")
+                        if (!blur) {
+                            val center = point[0] + frame.width / 2
+                            val blend = bitmap.getPixel(center, seam)
+                            assertTrue("Seam must mix the blue stripe with the red interior: $blend",
+                                Color.blue(blend) in 1..254 && Color.red(blend) in 1..254)
+                            assertTrue(Color.blue(bitmap.getPixel(center, seam + 1)) > 240)
+                        }
+                        for (x in listOf(point[0] + 1, sampleX, point[0] + frame.width - 2)) {
+                            val reflected = bitmap.getPixel(x, seam)
+                            if (Color.red(reflected) <= 240 || Color.green(reflected) >= 15 || Color.blue(reflected) >= 15) {
+                                issues += "Unexpected tint or mirrored corner at $x ($blur): $reflected"
+                            }
+                        }
+                    }
                     val pixel = bitmap.getPixel(sampleX, sampleY)
                     assertTrue("Title effect covered content (blur=$blur, reflection=$reflection): $pixel",
                         Color.red(pixel) > 240 && Color.green(pixel) < 15 && Color.blue(pixel) < 15)
@@ -69,6 +105,7 @@ class WindowTitleEffectsClipTest {
                     bitmap.recycle()
                 }
             }
+            assertTrue(issues.joinToString(), issues.isEmpty())
         } finally {
             scenario.close()
         }

@@ -25,6 +25,7 @@ final class HostModalSurface {
     private final List<Integer> accessibility=new ArrayList<>();
     private final Rect placedSafe=new Rect();
     private boolean showing,exiting,positioned,previewPeek;
+    private final int scrim;
 
     HostModalSurface(Activity activity,View panel,Runnable dismiss,Runnable fit){
         this(activity.findViewById(android.R.id.content),false,activity.getCurrentFocus(),panel,dismiss,fit);
@@ -34,7 +35,10 @@ final class HostModalSurface {
     }
     private HostModalSurface(FrameLayout targetHost,boolean customHost,View previousFocus,View panel,Runnable dismiss,Runnable fit){
         host=targetHost;this.customHost=customHost;this.panel=panel;this.previousFocus=previousFocus;
-        overlay=new FrameLayout(host.getContext());overlay.setBackgroundColor(0x5e080a0e);
+        boolean desktop = ((WindowPrompt.Host) host.getContext().getApplicationContext()).desktopMode();
+        scrim = desktop ? 0 : 0x5e080a0e;
+        overlay = new FrameLayout(host.getContext());
+        overlay.setBackgroundColor(scrim);
         overlay.setClickable(true);overlay.setOnClickListener(v->dismiss.run());
         if(customHost)overlay.setOnGenericMotionListener((v,event)->true);
         overlay.setTranslationZ(WorkbenchUi.dp(panel.getContext(),100));
@@ -66,7 +70,7 @@ final class HostModalSurface {
     void setPreviewPeek(boolean active){
         if(previewPeek==active)return;
         previewPeek=active;
-        overlay.setBackgroundColor(active?0x00000000:0x5e080a0e);
+        overlay.setBackgroundColor(active ? 0 : scrim);
         panel.setElevation(active?0f:WorkbenchUi.dp(panel.getContext(),24));
     }
     boolean isCustomHost(){return customHost;}

@@ -1,5 +1,6 @@
 package io.github.androiddesktop.ide
 
+import io.github.androiddesktop.AppWindowDialog
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
@@ -34,7 +35,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.chip.Chip
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationBarView
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.tabs.TabLayout
@@ -552,9 +552,9 @@ class IdePanel(
         val input = field("项目名称", uniqueName(template.defaultName))
         val packageInput = if (template.id == "android" || template.id == "kotlin")
             field("包名", "com.example.ideapp") else null
-        val dialog = MaterialAlertDialogBuilder(context).setTitle("配置 ${template.label} 项目")
+        val dialog = AppWindowDialog(context).setTitle("配置 ${template.label} 项目")
             .setMessage(template.detail).setView(ScrollView(context).apply { addView(host) })
-            .setPositiveButton("创建", null).setNegativeButton("取消", null).create()
+            .setPositiveButton("创建", null).setNegativeButton("取消", null)
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val name = input.text.toString().trim()
@@ -590,7 +590,7 @@ class IdePanel(
             return
         }
         val labels = projects.map { "${it.name} · ${kindLabel(projectKind(it))}" }.toTypedArray()
-        MaterialAlertDialogBuilder(context)
+        AppWindowDialog(context)
             .setTitle("打开工程")
             .setItems(labels) { _, index -> openProject(projects[index]) }
             .setNegativeButton("取消", null)
@@ -620,7 +620,7 @@ class IdePanel(
                 cancelled(reason)
             }
         }
-        MaterialAlertDialogBuilder(context).setMessage("保存当前文件的修改？")
+        AppWindowDialog(context).setMessage("保存当前文件的修改？")
             .setPositiveButton("保存") { _, _ -> choose(true) }
             .setNegativeButton("放弃修改") { _, _ -> choose(false) }
             .setNeutralButton("取消") { _, _ -> cancelled("用户已取消打开") }
@@ -948,7 +948,7 @@ class IdePanel(
 
     private fun closeFile(file: File) {
         if (current == file && dirty) {
-            MaterialAlertDialogBuilder(context)
+            AppWindowDialog(context)
                 .setMessage("保存 ${file.name} 的修改？")
                 .setPositiveButton("保存") { _, _ -> if (save()) removeFileTab(file) }
                 .setNegativeButton("放弃修改") { _, _ -> removeFileTab(file) }
@@ -1234,7 +1234,7 @@ class IdePanel(
             return
         }
         when (projectKind(project)) {
-            "flutter" -> MaterialAlertDialogBuilder(context)
+            "flutter" -> AppWindowDialog(context)
                 .setTitle("Flutter 构建目标")
                 .setItems(arrayOf("Flutter Web", "Flutter Android APK")) { _, index ->
                     runBuildTarget(if (index == 0) "flutter-web" else "flutter-apk")
@@ -1427,7 +1427,7 @@ class IdePanel(
 
     private fun projectMenu() {
         val actions = arrayOf("新建工程", "打开工程", "新建文件", "新建目录", "返回上级", "刷新", "工程面板", "在 hegimi 中打开")
-        MaterialAlertDialogBuilder(context).setTitle("工程").setItems(actions) { _, which ->
+        AppWindowDialog(context).setTitle("工程").setItems(actions) { _, which ->
             when (which) {
                 0 -> showTemplateChooser()
                 1 -> openProjectDialog()
@@ -1450,7 +1450,7 @@ class IdePanel(
     private fun actionMenu() {
         val actions = arrayOf("保存", "补全", "检查当前文件", "运行 Web", "安装 Web 应用", "安装选中的 APK", "SDK 与构建", "构建与输出", "在 hegimi 中打开", "权限与授权", "工程操作",
             "查找文件", "返回项目", "构建并运行", "输出", "终端")
-        MaterialAlertDialogBuilder(context).setTitle("IDE 操作").setItems(actions) { _, which ->
+        AppWindowDialog(context).setTitle("IDE 操作").setItems(actions) { _, which ->
             when (which) {
                 0 -> save()
                 1 -> complete()
@@ -1505,7 +1505,7 @@ class IdePanel(
         prompt("搜索文件名") { query ->
             val files = matches(query)
             if (files.isEmpty()) { status.text = "未找到文件"; return@prompt }
-            MaterialAlertDialogBuilder(context).setTitle("搜索结果")
+            AppWindowDialog(context).setTitle("搜索结果")
                 .setItems(files.map { it.relativeTo(project).path }.toTypedArray()) { _, index -> openFile(files[index]) }
                 .setNegativeButton("取消", null).show()
         }
@@ -1572,7 +1572,7 @@ class IdePanel(
             post {
                 if (!disposed && current == sourceFile && editor.text.toString() == text) {
                     if (words.isEmpty()) status.text = "无匹配的工程符号"
-                    else MaterialAlertDialogBuilder(context).setTitle("补全（工程声明与关键字）").setItems(words.toTypedArray()) { _, index ->
+                    else AppWindowDialog(context).setTitle("补全（工程声明与关键字）").setItems(words.toTypedArray()) { _, index ->
                         if (current == sourceFile && editor.text.toString() == text) editor.text.replace(insertionStart, end, words[index])
                     }.show()
                 }
@@ -1645,7 +1645,7 @@ class IdePanel(
             R.string.ide_apk_accessibility_services,
             accessibilityServices.joinToString("\n"),
         )
-        MaterialAlertDialogBuilder(context).setTitle("安装 ${info.packageName}")
+        AppWindowDialog(context).setTitle("安装 ${info.packageName}")
             .setMessage("APK 请求的权限：\n$permissions$accessibility\n\n安装由 Android 系统确认；每个应用须独立取得授权。")
             .setPositiveButton("继续安装") { _, _ ->
                 attempt {
@@ -1677,7 +1677,7 @@ class IdePanel(
             "Alpine 工程构建", "Ubuntu 工程构建", "Flutter / Android SDK 说明", "发现 Ubuntu 工具", "Ubuntu 安装 Android 命令行工具",
             "检查 Ubuntu 工具链", "接受 Android SDK 许可", "安装 Android 平台与构建工具", "构建 Android / Flutter",
         )
-        MaterialAlertDialogBuilder(context).setTitle("SDK 与构建").setItems(choices) { _, i ->
+        AppWindowDialog(context).setTitle("SDK 与构建").setItems(choices) { _, i ->
             when (i) {
                 0 -> background("正在发现工具…") { workspace.execute(listOf("sdk", "list")) }
                 in 1..7 -> background("正在下载并验证工具，请稍候…") { workspace.execute(listOf("sdk", "install", listOf("jdk", "node", "python", "build", "kotlin", "android", "flutter")[i - 1])) }
@@ -1691,14 +1691,14 @@ class IdePanel(
                 12 -> background("正在发现 Ubuntu 工具…") { workspace.execute(listOf("sdk", "ubuntu-list")) }
                 13 -> background("正在 Ubuntu 下载 Android 命令行工具…") { workspace.execute(listOf("sdk", "install", "ubuntu-android")) }
                 14 -> background("正在检查 Ubuntu 工具链…") { workspace.execute(listOf("sdk", "doctor")) }
-                15 -> MaterialAlertDialogBuilder(context).setTitle("Android SDK 许可")
+                15 -> AppWindowDialog(context).setTitle("Android SDK 许可")
                     .setMessage("此操作会接受 sdkmanager 展示的 Android SDK 组件许可。许可内容见 https://developer.android.com/studio/terms。确认后才继续。")
                     .setPositiveButton("同意并继续") { _, _ -> background("正在接受许可…") { workspace.execute(listOf("sdk", "accept-licenses")) } }
                     .setNegativeButton("取消", null).show()
                 16 -> background("正在安装 Android 平台与构建工具…") { workspace.execute(listOf("sdk", "install", "ubuntu-platform")) }
                 17 -> {
                     val project = projectRoot?.relativeTo(workspace.root)?.path ?: directory.relativeTo(workspace.root).path
-                    MaterialAlertDialogBuilder(context).setTitle("构建目标").setItems(arrayOf("Java", "Kotlin", "Android APK", "Flutter Web", "Flutter Android APK")) targetListener@ { _, target ->
+                    AppWindowDialog(context).setTitle("构建目标").setItems(arrayOf("Java", "Kotlin", "Android APK", "Flutter Web", "Flutter Android APK")) targetListener@ { _, target ->
                         if (dirty && !save()) return@targetListener
                         background("构建进行中…") { workspace.execute(listOf("build", project, listOf("java", "kotlin", "android", "flutter-web", "flutter-apk")[target])) }
                     }.show()
@@ -1710,10 +1710,10 @@ class IdePanel(
     private fun permissionMenu() {
         val names = arrayOf("安装未知应用", "悬浮窗", "无障碍", "无线调试 / ADB", "Shizuku", "Root")
         val keys = arrayOf("install", "overlay", "accessibility", "wireless", "shizuku", "root")
-        MaterialAlertDialogBuilder(context).setTitle("应用权限与授权")
+        AppWindowDialog(context).setTitle("应用权限与授权")
             .setMessage("安装的 APK 必须自行声明并向系统或相应服务申请权限。主应用已有授权不会自动转授；ADB、无线调试、Shizuku 和 Root 取决于设备与用户授权。Web 应用运行在主应用内，只能使用宿主明确开放的能力。选择入口查看或配置：")
             .setPositiveButton("选择授权入口") { _, _ ->
-                MaterialAlertDialogBuilder(context).setTitle("授权入口").setItems(names) { _, i -> onOpenPermissionSettings(keys[i]) }.setNegativeButton("关闭", null).show()
+                AppWindowDialog(context).setTitle("授权入口").setItems(names) { _, i -> onOpenPermissionSettings(keys[i]) }.setNegativeButton("关闭", null).show()
             }.setNegativeButton("关闭", null).show()
     }
 
@@ -1725,7 +1725,7 @@ class IdePanel(
     }
 
     private fun showOutput(title: String, output: String) {
-        MaterialAlertDialogBuilder(context).setTitle(title).setMessage(output).setPositiveButton("关闭", null).show()
+        AppWindowDialog(context).setTitle(title).setMessage(output).setPositiveButton("关闭", null).show()
     }
 
     private fun prompt(label: String, action: (String) -> Unit) {
@@ -1733,7 +1733,7 @@ class IdePanel(
             hint = label
             setSingleLine(true)
         }
-        MaterialAlertDialogBuilder(context).setTitle(label).setView(input).setPositiveButton("确定") { _, _ -> action(input.text.toString()) }
+        AppWindowDialog(context).setTitle(label).setView(input).setPositiveButton("确定") { _, _ -> action(input.text.toString()) }
             .setNegativeButton("取消", null).show()
     }
 
@@ -1798,7 +1798,7 @@ class IdePanel(
             addView(sheet, LayoutParams(-1, -1))
             sheet.requestFocus()
         } else if (dirty && edited != null) {
-            MaterialAlertDialogBuilder(context).setMessage("保存当前文件的修改？")
+            AppWindowDialog(context).setMessage("保存当前文件的修改？")
                 .setPositiveButton("保存") { _, _ -> if (save()) finish() }
                 .setNegativeButton("放弃修改") { _, _ -> finish() }.setNeutralButton("取消", null).show()
         } else finish()

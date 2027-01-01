@@ -1,20 +1,15 @@
 package io.github.androiddesktop
 
-import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.net.Uri
-import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.Window
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -32,7 +27,7 @@ import java.util.concurrent.Future
 import kotlin.math.roundToInt
 
 /** Android dashboard for the Nyxuri weather entry. A city is always chosen explicitly. */
-internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
+internal class DesktopWeatherDialog(context: Context) : AppWindowPanel(context, "天气", 560, 720) {
     private val preferences = WeatherPreferences(context)
     private val header = row()
     private val content = column()
@@ -79,13 +74,7 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
         setOnClickListener { action() }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        requestWindowFeature(Window.FEATURE_NO_TITLE)
-        window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        }
+    override fun buildPanel(desktopMode: Boolean): View {
         val frame = FrameLayout(context).apply {
             background = Material3Tokens.surface(Material3Tokens.SurfaceContainerLow, dp(30),
                 Material3Tokens.OutlineVariant, dp(1))
@@ -104,6 +93,9 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
         panel.addView(header, line())
         scroll.addView(content, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         panel.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
+        val city = preferences.city
+        if (city == null) showEditor() else load(city, false)
+        if (desktopMode) return frame
         val outer = object : FrameLayout(context) {
             override fun onMeasure(w: Int, h: Int) {
                 frame.layoutParams.width = (MeasureSpec.getSize(w) - dp(24)).coerceIn(1, dp(560))
@@ -113,24 +105,20 @@ internal class DesktopWeatherDialog(context: Context) : Dialog(context) {
         }
         outer.setOnClickListener { dismiss() }
         outer.addView(frame, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-        setContentView(outer)
-        window?.setLayout(MATCH_PARENT, MATCH_PARENT)
-        val city = preferences.city
-        if (city == null) showEditor() else load(city, false)
+        return outer
     }
 
-    override fun onStop() {
+    override fun stopPanel() {
         cancelRequest()
         worker.shutdownNow()
-        super.onStop()
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    override fun handleKey(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
             if (event.action == KeyEvent.ACTION_DOWN) dismiss()
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return false
     }
 
     private fun cancelRequest() {

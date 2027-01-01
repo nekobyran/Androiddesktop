@@ -353,7 +353,7 @@ final class DesktopShortcutLayer extends FrameLayout implements AppCatalog.Obser
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(0x54161b26);
                 bg.setStroke(Math.max(1, px(1.5f)), 0xc8ffffff, px(4), px(3));
-                bg.setCornerRadius(px(12));
+                bg.setCornerRadius(Float.MAX_VALUE);
                 icon.setBackground(bg);
                 setOnClickListener(v -> {
                     if (!current()) return;

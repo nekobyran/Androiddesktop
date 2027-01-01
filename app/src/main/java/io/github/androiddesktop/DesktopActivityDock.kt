@@ -331,7 +331,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 }
             }
 
-            val radius = 34f * unit
+            val radius = dockSurfaceThicknessPx() / 2f
             val borderColor = ColorUtils.setAlphaComponent(
                 Material3Tokens.OutlineVariant,
                 (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
@@ -748,7 +748,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
         val size = dockMinimizedPreviewSize()
         val thumbHeight = size.height
         val thumbWidth = size.width
-        val radius = dp(9)
+        val radius = dp(2)
         val holder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -777,7 +777,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
                 setImageBitmap(dockSharedIconBitmap(app, badgeSize))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(6).toFloat()
+                    cornerRadius = dp(2).toFloat()
                     setColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 235))
                     setStroke(dp(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 140))
                 }

@@ -151,7 +151,7 @@ final class OneStepCraftUi {
     }
 
     static Drawable panelSurface(Context c, Theme theme) {
-        float r = dp(c, 22);
+        float r = dp(c, 2);
         int stroke = Math.max(1, dp(c, 0.9f));
         if (theme == Theme.WALNUT) {
             // Warm toasted caramel-walnut wood surface: wood grain stays unmistakable while white copy pops cleanly.
@@ -182,7 +182,7 @@ final class OneStepCraftUi {
      * behind app icons (inspired by official OneStep 3.0 clean icon strip).
      */
     static Drawable appTrack(Context c, float radiusDp, Theme theme) {
-        float r = dp(c, radiusDp);
+        float r = radiusDp > 0 ? Float.MAX_VALUE : 0;
         int topFill, botFill, stroke, catchColor;
         if (theme == Theme.WALNUT) {
             topFill = 0x263E1E07;
@@ -218,7 +218,7 @@ final class OneStepCraftUi {
 
     /** Recessed groove used inside Settings segmented controls. */
     static Drawable recessedGroove(Context c, float radiusDp, Theme theme) {
-        float r = dp(c, radiusDp);
+        float r = radiusDp > 0 ? Float.MAX_VALUE : 0;
         int topFill, botFill, stroke, catchColor;
         if (theme == Theme.WALNUT) {
             topFill = 0x622B1506;
@@ -266,7 +266,7 @@ final class OneStepCraftUi {
             stroke = 0x24FFFFFF;
         }
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, fills);
-        fill.setCornerRadius(dp(c, radiusDp));
+        fill.setCornerRadius(dp(c, radiusDp > 0 ? 2 : 0));
         fill.setStroke(Math.max(1, dp(c, 0.75f)), stroke);
         return fill;
     }
@@ -325,7 +325,7 @@ final class OneStepCraftUi {
             stroke = 0x28FFFFFF;
         }
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, fills);
-        fill.setCornerRadius(dp(c, radiusDp));
+        fill.setCornerRadius(dp(c, radiusDp > 0 ? 2 : 0));
         fill.setStroke(Math.max(1, dp(c, 0.65f)), stroke);
         return fill;
     }
@@ -344,7 +344,7 @@ final class OneStepCraftUi {
             stroke = 0x32FFFFFF;
         }
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, fills);
-        fill.setCornerRadius(dp(c, 5f));
+        fill.setCornerRadius(Float.MAX_VALUE);
         fill.setStroke(Math.max(1, dp(c, 0.75f)), stroke);
         return fill;
     }
@@ -362,7 +362,7 @@ final class OneStepCraftUi {
     static Drawable indicatorPill(Context c, int color, float radiusDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
-        d.setCornerRadius(dp(c, radiusDp));
+        d.setCornerRadius(radiusDp > 0 ? Float.MAX_VALUE : 0);
         return d;
     }
 
@@ -431,7 +431,7 @@ final class OneStepCraftUi {
 
     private static Drawable beveledButton(Context c, int topColor, int bottomColor,
             int sheenColor, int borderColor, float radiusDp) {
-        float r = dp(c, radiusDp);
+        float r = radiusDp > 0 ? Float.MAX_VALUE : 0;
         GradientDrawable body = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[] {topColor, bottomColor});

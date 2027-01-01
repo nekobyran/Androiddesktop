@@ -6,6 +6,7 @@ import 'package:flutter_design/flutter_design.dart';
 
 import '../../shared/platform/remote_core_bridge.dart';
 import 'device_tools.dart';
+import 'desktop_window.dart';
 import 'remote_session_pane.dart';
 
 /// Quality applied when a device card opens a new session. Native keeps the
@@ -37,7 +38,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with DesktopWindows<HomePage> {
   late final RemoteDesktopApi _api;
   late final AppToastController _toastController;
   bool _ownsToastController = false;
@@ -125,22 +126,24 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: AppToastHost(
-        controller: _toastController,
-        child: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeader(theme, scheme),
-              _buildStatusStrip(theme, scheme),
-              Expanded(
-                child: _devices.isEmpty
-                    ? _buildEmptyState(theme, scheme)
-                    : _buildDeviceGrid(),
-              ),
-            ],
+    return windowStack(
+      Scaffold(
+        backgroundColor: Colors.transparent,
+        body: AppToastHost(
+          controller: _toastController,
+          child: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(theme, scheme),
+                _buildStatusStrip(theme, scheme),
+                Expanded(
+                  child: _devices.isEmpty
+                      ? _buildEmptyState(theme, scheme)
+                      : _buildDeviceGrid(),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -298,7 +301,7 @@ class _HomePageState extends State<HomePage> {
       color: scheme.surfaceContainerLow,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(2),
         side: BorderSide(
           color: connected ? scheme.primary : scheme.outlineVariant,
           width: connected ? 1.4 : 1,
@@ -469,14 +472,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _showConnectionSettings() async {
+    var mode = _displayMode;
+    var quality = _quality;
     final result =
-        await showAppMaterialDialog<(RemoteDisplayMode, _SessionQuality)>(
-          context,
-          builder: (dialogContext) => StatefulBuilder(
+        await showDesktopWindow<(RemoteDisplayMode, _SessionQuality)>(
+          builder: (close) => StatefulBuilder(
             builder: (context, setDialogState) {
-              var mode = _displayMode;
-              var quality = _quality;
-              return AlertDialog(
+              return DesktopWindowContent(
                 title: const Text('连接设置'),
                 content: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
@@ -528,13 +530,9 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
                 actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: const Text('取消'),
-                  ),
+                  TextButton(onPressed: () => close(), child: const Text('取消')),
                   FilledButton(
-                    onPressed: () =>
-                        Navigator.of(dialogContext).pop((mode, quality)),
+                    onPressed: () => close((mode, quality)),
                     child: const Text('保存'),
                   ),
                 ],
@@ -578,10 +576,9 @@ class _HomePageState extends State<HomePage> {
     setState(() => _usbConnecting = true);
     try {
       var devices = usbApi.listUsbDevices();
-      final serial = await showAppMaterialDialog<String>(
-        context,
-        builder: (dialogContext) => StatefulBuilder(
-          builder: (context, setDialogState) => AlertDialog(
+      final serial = await showDesktopWindow<String>(
+        builder: (close) => StatefulBuilder(
+          builder: (context, setDialogState) => DesktopWindowContent(
             title: const Text('ADB 连接'),
             content: SizedBox(
               width: 420,
@@ -625,9 +622,7 @@ class _HomePageState extends State<HomePage> {
                                       : '${device.serial} · ${device.state}',
                                 ),
                                 enabled: device.state == 'device',
-                                onTap: () => Navigator.of(
-                                  dialogContext,
-                                ).pop(device.serial),
+                                onTap: () => close(device.serial),
                               ),
                           ],
                         ),
@@ -638,10 +633,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('取消'),
-              ),
+              TextButton(onPressed: () => close(), child: const Text('取消')),
               TextButton(
                 onPressed: () =>
                     setDialogState(() => devices = usbApi.listUsbDevices()),
@@ -723,12 +715,11 @@ class _HomePageState extends State<HomePage> {
 
   Future<String?> _askForDirectEndpoint() async {
     var endpoint = '';
-    return showAppMaterialDialog<String>(
-      context,
-      builder: (dialogContext) => StatefulBuilder(
+    return showDesktopWindow<String>(
+      builder: (close) => StatefulBuilder(
         builder: (context, setDialogState) {
           final valid = endpoint.trim().isNotEmpty;
-          return AlertDialog(
+          return DesktopWindowContent(
             title: const Text('直连设备'),
             content: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 380),
@@ -746,20 +737,15 @@ class _HomePageState extends State<HomePage> {
                 },
                 onSubmitted: (value) {
                   if (value.trim().isNotEmpty) {
-                    Navigator.of(dialogContext).pop(value.trim());
+                    close(value.trim());
                   }
                 },
               ),
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('取消'),
-              ),
+              TextButton(onPressed: () => close(), child: const Text('取消')),
               FilledButton(
-                onPressed: valid
-                    ? () => Navigator.of(dialogContext).pop(endpoint.trim())
-                    : null,
+                onPressed: valid ? () => close(endpoint.trim()) : null,
                 child: const Text('连接'),
               ),
             ],
@@ -809,13 +795,11 @@ class _HomePageState extends State<HomePage> {
 
   Future<String?> _askForPairingCode(RemoteDeviceView device) async {
     var pairingCode = '';
-    return showAppMaterialDialog<String>(
-      context,
-      builder: (dialogContext) => StatefulBuilder(
+    return showDesktopWindow<String>(
+      builder: (close) => StatefulBuilder(
         builder: (context, setDialogState) {
           final valid = pairingCode.length == 6;
-          return AlertDialog(
-            scrollable: true,
+          return DesktopWindowContent(
             title: Text('配对 ${device.name}'),
             content: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 360),
@@ -847,7 +831,7 @@ class _HomePageState extends State<HomePage> {
                     },
                     onSubmitted: (value) {
                       if (value.length == 6) {
-                        Navigator.of(dialogContext).pop(value);
+                        close(value);
                       }
                     },
                   ),
@@ -855,14 +839,9 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('取消'),
-              ),
+              TextButton(onPressed: () => close(), child: const Text('取消')),
               FilledButton(
-                onPressed: valid
-                    ? () => Navigator.of(dialogContext).pop(pairingCode)
-                    : null,
+                onPressed: valid ? () => close(pairingCode) : null,
                 child: const Text('永久配对'),
               ),
             ],
@@ -956,9 +935,9 @@ class _HomePageState extends State<HomePage> {
   void _showDeviceTools(RemoteDeviceView device, int tab) {
     final api = _api;
     if (api is! RemoteAppApi) return;
-    showAppMaterialDialog<void>(
-      context,
-      builder: (_) => DeviceToolsDialog(
+    showDesktopWindow<void>(
+      builder: (close) => DeviceToolsDialog(
+        close: () => close(),
         device: device,
         api: api as RemoteAppApi,
         usbSerial: _usbSerials[device.id],

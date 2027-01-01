@@ -248,7 +248,7 @@ class DesktopSystemUiController(
         val style = config.finderSurfaceStyle
         val tripleSection = config.finderLayoutStyle == DesktopTopBarLayoutStyle.TripleSection
         val cornerDp = when (config.finderLayoutStyle) {
-            DesktopTopBarLayoutStyle.TripleSection, DesktopTopBarLayoutStyle.Floating -> 18
+            DesktopTopBarLayoutStyle.TripleSection, DesktopTopBarLayoutStyle.Floating -> 20
             DesktopTopBarLayoutStyle.Framed -> 0
             DesktopTopBarLayoutStyle.FullWidth -> config.finderCornerRadiusDp
         }
@@ -991,7 +991,7 @@ class DesktopSystemUiController(
                 minimumWidth = 0
                 minHeight = 0
                 minimumHeight = 0
-                cornerRadius = dp(18)
+                shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
                 backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(rightCapsuleOnColor, 16))
                 contentDescription = "${entry.appLabel} 有通知"
                 AppMotion.installPressFeedback(this)
@@ -1228,7 +1228,7 @@ class DesktopSystemUiController(
         minimumWidth = 0
         minHeight = 0
         minimumHeight = 0
-        cornerRadius = dp(10)
+        shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
         backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
         contentDescription = description
         AppMotion.installPressFeedback(this)
@@ -1611,7 +1611,7 @@ class DesktopSystemUiController(
                         setPadding(dp(12), dp(11), dp(14), dp(11))
                         background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(12))
                         addView(MaterialCardView(activity).apply {
-                            radius = dp(22).toFloat()
+                            radius = dp(2).toFloat()
                             cardElevation = 0f
                             setCardBackgroundColor(Material3Tokens.SurfaceContainerHighest)
                             addView(ImageView(activity).apply {

@@ -23,7 +23,17 @@
 - 所有图标颜色从 `Material3Tokens`（`OnSurface` / `OnSurfaceVariant` / `Primary` 等）取，禁止绕过主题直接写 `Color.WHITE` 等常量。
 - 图标在不同 surfaceStyle（Gaussian / Acrylic / Transparent / Solid）下都要保证对比度；透明底场景用 `OnSurface` 系列。
 
+## 全局弹窗
+
+- 应用内提示、确认、列表、单选和表单统一使用 `AppWindowDialog(context)`。天气、快捷键说明等自定义整页内容使用 `AppWindowPanel`。已有窗口可直接复用 `DesktopMaterialDialogHost.showDesktopMaterialDialog`。
+- 展示时读取当前显示模式。桌面模式必须通过窗口管理器打开独立浮动窗口，允许移动、最小化、恢复和关闭。禁止业务页面直接创建 Material、Android 或 AppCompat 弹窗，禁止添加全屏黑色遮罩。
+- 台前调度的独立页面通过 WindowPrompt.create(activity) 接入同一个 AppWindowDialog。桌面模式在当前页面打开可拖动的 WorkbenchDialog。
+- Flutter 桌面遥控端使用 `showDesktopWindow` 与 `DesktopWindowContent`，禁止创建带遮罩的模态路由。
+- 移动模式沿用原弹窗样式和交互。系统权限和身份验证由 Android 负责。新增入口需核对按钮校验、取消、关闭回调和焦点恢复。
+
 ## 2. 胶囊与圆角规范（Material 3）
+
+- 独立控件、图标底板和按钮的圆角取短边一半。窗口、连续分组和会裁切内容的多行面板使用 2dp 小圆角。背景、描边、裁剪和按压层使用相同轮廓。
 
 - 胶囊控件（按钮、滑块轨道）圆角 = 组件高度的一半，得到两侧全圆的胶囊形；横向胶囊长宽比约 3:1，避免正圆或过度药丸。
 - 复用 Material 组件（`Slider`、`MaterialButton`、`MaterialCardView`）的既有能力，只调绘制参数，不为视觉 novelty 重造控件。
@@ -42,7 +52,7 @@
 
 ## 5. 顶栏展开卡片
 
-- 顶栏展开使用 DMS v1.5.3 的 Connected 动效。卡片由 `DmsConnectedPopout` 绘制，紧贴主栏下沿，上沿以 23dp 内凹圆角接到主栏，下沿为 23dp 圆角。
+- 顶栏展开使用 DMS v1.5.3 的 Connected 动效。卡片由 `DmsConnectedPopout` 绘制，紧贴主栏下沿，上沿以 23dp 内凹圆角接到主栏，下沿和内容裁剪统一为 2dp 圆角。
 - 开合使用 DMS Material 变体的 150ms 时序，切换卡片时按位移和尺寸变化计算过渡时长。顶栏和卡片沿用当前 Material 3 配色。
 
 ## 6. hegimi 与 AinaVol

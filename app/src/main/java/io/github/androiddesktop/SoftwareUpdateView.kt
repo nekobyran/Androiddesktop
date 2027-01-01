@@ -39,7 +39,7 @@ internal class SoftwareUpdateView(context: Context) : LinearLayout(context) {
         updateChannelLabel()
         channelButton.setOnClickListener {
             val selected = if (SoftwareUpdateSchedule.isTestChannel(hostContext)) 1 else 0
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            AppWindowDialog(context)
                 .setTitle("更新通道")
                 .setSingleChoiceItems(arrayOf("稳定", "测试（含 alpha、beta）"), selected) { dialog, which ->
                     val prefs = SoftwareUpdateSchedule.preferences(hostContext)
@@ -78,7 +78,7 @@ internal class SoftwareUpdateView(context: Context) : LinearLayout(context) {
             val current = SoftwareUpdateSchedule.INTERVALS.indexOf(
                 prefs.getLong(SoftwareUpdateSchedule.KEY_INTERVAL, SoftwareUpdateSchedule.DEFAULT_INTERVAL),
             ).coerceAtLeast(0)
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            AppWindowDialog(context)
                 .setTitle("检查周期")
                 .setSingleChoiceItems(SoftwareUpdateSchedule.INTERVAL_LABELS, current) { dialog, which ->
                     runCatching {
@@ -206,7 +206,7 @@ internal class SoftwareUpdateView(context: Context) : LinearLayout(context) {
             minWidth = 0
             minimumWidth = 0
             minHeight = dp(42)
-            cornerRadius = dp(14)
+            shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
             insetTop = 0
             insetBottom = 0
             setPadding(dp(14), 0, dp(14), 0)

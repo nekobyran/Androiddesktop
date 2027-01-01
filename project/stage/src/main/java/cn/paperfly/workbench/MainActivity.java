@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
         syncAppearance();
         controller=new WorkbenchController(this,new WorkbenchController.Listener(){
             @Override public void onStatus(String message,boolean ready){updateEnter();}
-            @Override public void onResult(String title,String detail){new AlertDialog.Builder(MainActivity.this).setTitle(title).setMessage(detail).setPositiveButton("完成",null).show();}
+            @Override public void onResult(String title,String detail){WindowPrompt.create(MainActivity.this).setTitle(title).setMessage(detail).setPositiveButton("完成",null).show();}
         });
     }
     // The fallback can clear the URI token or gesture component before Home is drawn.
@@ -601,11 +601,11 @@ public final class MainActivity extends Activity {
         showQuickSettingsManualGuide();
     }
     private void showQuickSettingsManualGuide(){
-        new AlertDialog.Builder(this).setTitle(R.string.home_qs_tile_title)
+        WindowPrompt.create(this).setTitle(R.string.home_qs_tile_title)
                 .setMessage(QuickSettingsTilePolicy.manualGuide())
                 .setPositiveButton("知道了",null).show();
     }
-    private void report(){String details=getSharedPreferences("workspace",MODE_PRIVATE).getString("last_stage_report","尚无窗口记录。");new AlertDialog.Builder(this).setTitle("最近的窗口记录").setMessage(details)
+    private void report(){String details=getSharedPreferences("workspace",MODE_PRIVATE).getString("last_stage_report","尚无窗口记录。");WindowPrompt.create(this).setTitle("最近的窗口记录").setMessage(details)
         .setPositiveButton("完成",null).setNeutralButton("设备诊断",(d,w)->controller.diagnose()).show();}
     @Override protected void onDestroy(){cancelPendingUriToken();active=false;loadGeneration++;cancelAutoEntryFallback();recentEntry.close();if(activeDialog!=null)activeDialog.dismiss();if(controller!=null)controller.close();if(home!=null)home.close();super.onDestroy();}
 }

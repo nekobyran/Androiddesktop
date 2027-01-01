@@ -19,7 +19,6 @@ import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -223,7 +222,7 @@ class AppMarketPanel(
         val nameLayout = TextInputLayout(context).apply {
             hint = "应用名称"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val radius = dp(14).toFloat()
+            val radius = dp(2).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
             addView(nameInput)
         }
@@ -256,7 +255,7 @@ class AppMarketPanel(
             addView(nameLayout)
             addView(backendGroup)
         }
-        MaterialAlertDialogBuilder(context)
+        AppWindowDialog(context)
             .setTitle("新建 Web 应用")
             .setView(body)
             .setNegativeButton("取消", null)
@@ -378,7 +377,7 @@ class AppMarketPanel(
                 bottomMargin = dp(6)
             })
         }
-        MaterialAlertDialogBuilder(context)
+        AppWindowDialog(context)
             .setTitle("编辑代码（免构建）")
             .setView(ScrollView(context).apply { addView(body) })
             .setNeutralButton("新建 backend 文件") { _, _ -> promptNewBundleFile(root) }
@@ -394,11 +393,11 @@ class AppMarketPanel(
         val pathLayout = TextInputLayout(context).apply {
             hint = "相对路径（如 backend/server.py）"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val radius = dp(14).toFloat()
+            val radius = dp(2).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
             addView(pathInput)
         }
-        MaterialAlertDialogBuilder(context)
+        AppWindowDialog(context)
             .setTitle("新建应用包文件")
             .setView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -437,7 +436,7 @@ class AppMarketPanel(
             typeface = android.graphics.Typeface.MONOSPACE
             textSize = 12f
         }
-        MaterialAlertDialogBuilder(context)
+        AppWindowDialog(context)
             .setTitle(file.relativeTo(root).invariantSeparatorsPath)
             .setView(ScrollView(context).apply {
                 setPadding(dp(20), dp(8), dp(20), 0)

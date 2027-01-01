@@ -141,7 +141,7 @@ class BrowserLibraryPanel(
         searchLayout.apply {
             hint = context.getString(R.string.browser_library_search_hint)
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val radius = dp(8).toFloat()
+            val radius = dp(2).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
             setStartIconDrawable(
                 androidx.appcompat.content.res.AppCompatResources.getDrawable(context, R.drawable.ic_search_24),

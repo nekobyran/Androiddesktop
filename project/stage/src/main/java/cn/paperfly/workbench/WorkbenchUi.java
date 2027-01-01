@@ -20,7 +20,11 @@ final class WorkbenchUi {
     static final int SCOPE_BG=0x267bc9f0,SCOPE_INK=0xffbfe6fb,STATUS_ON_BG=0x265ce0a0,STATUS_OFF_BG=0x18ffffff;
     private WorkbenchUi(){}
     static int dp(Context c,float value){return Math.round(value*c.getResources().getDisplayMetrics().density);}
-    static GradientDrawable shape(Context c,int color,float radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(c,radius));return d;}
+    static GradientDrawable shape(Context c, int color, float radius) {
+        WindowSurface shape = new WindowSurface(c.getResources().getDisplayMetrics().density, radius > 0 ? 1 : 0);
+        shape.setColor(color);
+        return shape;
+    }
     static RippleDrawable touch(Context c,int color,float radius){return new RippleDrawable(ColorStateList.valueOf(0x28ffffff),shape(c,color,radius),shape(c,0xffffffff,radius));}
     static RippleDrawable touchBorder(Context c,int color,int strokeColor,float radius){
         GradientDrawable fill=shape(c,color,radius);
@@ -39,10 +43,10 @@ final class WorkbenchUi {
     }
     private static Drawable glass(Context c,float radius,int startTint,int endTint,int rim,int highlight){
         GradientDrawable base=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{startTint,endTint});
-        base.setCornerRadius(dp(c,radius));
+        base.setCornerRadius(dp(c, radius > 0 ? 2 : 0));
         if(rim!=0)base.setStroke(Math.max(1,dp(c,.75f)),rim);
         GradientDrawable sheen=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{highlight,0x06ffffff,0x00ffffff});
-        sheen.setCornerRadius(dp(c,radius));
+        sheen.setCornerRadius(dp(c, radius > 0 ? 2 : 0));
         return new LayerDrawable(new Drawable[]{base,sheen});
     }
     static Drawable panel(Context c,float radius){

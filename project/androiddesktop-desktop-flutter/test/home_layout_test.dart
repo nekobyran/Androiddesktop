@@ -1,9 +1,39 @@
 import 'package:androiddesktop_remote/src/app.dart';
+import 'package:androiddesktop_remote/src/pages/home/home_page.dart';
 import 'package:androiddesktop_remote/src/shared/platform/remote_core_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('desktop prompts drag and keep the workspace interactive', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1080, 820);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(home: HomePage(remoteApi: _EmptyRemoteApi())),
+    );
+    final barriers = find.byType(ModalBarrier).evaluate().length;
+    await tester.tap(find.byIcon(Icons.settings_rounded));
+    await tester.pump(const Duration(milliseconds: 250));
+    final title = find.text('连接设置');
+    final start = tester.getCenter(title);
+    await tester.drag(title, const Offset(-150, 60));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.getCenter(title).dx, lessThan(start.dx - 80));
+    await tester.tap(find.byIcon(Icons.add_link_rounded));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('直连设备'), findsOneWidget);
+    expect(find.byType(CloseButton), findsNWidgets(2));
+    expect(find.byType(ModalBarrier), findsNWidgets(barriers));
+    await tester.tap(find.byType(CloseButton).last);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(title, findsOneWidget);
+    expect(find.text('直连设备'), findsNothing);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(title, findsNothing);
+  });
+
   testWidgets(
     'minimum window keeps the empty workspace inside the detail pane',
     (tester) async {

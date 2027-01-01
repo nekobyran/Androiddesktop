@@ -33,7 +33,7 @@ internal class StartMenuAttachedBackdrop(
     private val observer = host.viewTreeObserver
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener { invalidate() }
     private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> invalidate() }
-    private val radius = 23f * resources.displayMetrics.density
+    private val radius = DesktopShape.RADIUS_DP * resources.displayMetrics.density
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO

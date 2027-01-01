@@ -66,7 +66,7 @@ internal object MobileWindowMotion {
             val dx = ((width - w / scale) * 0.5f).roundToInt().coerceAtLeast(0)
             val dy = ((height - h / scale) * 0.5f).roundToInt().coerceAtLeast(0)
             reveal.bounds.set(dx, dy, view.width - dx, view.height - dy)
-            reveal.radius = minOf(minOf(w, h) * 0.26f, 32f * density) * (1f - travel) / scale
+            reveal.radius = minOf(w, h) * 0.5f * (1f - travel) / scale
             view.invalidateOutline()
             view.scaleX = scale
             view.scaleY = scale

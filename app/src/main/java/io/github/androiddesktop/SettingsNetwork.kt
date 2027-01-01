@@ -19,7 +19,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.widget.doAfterTextChanged
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import io.github.androiddesktop.DesktopWifiConnections.Security
@@ -195,14 +194,14 @@ internal fun showNetworkEditor(
         form.addView(selector, LayoutParams(-1, context.px(48)))
     }
     val password = field(context.desktopText("密码"), true)
-    val dialog = MaterialAlertDialogBuilder(context)
+    val dialog = AppWindowDialog(context)
         .setTitle(if (ssid == null) context.desktopText("添加网络") else "连接 $ssid")
         .setView(ScrollView(context).apply { addView(form) })
         .setNegativeButton(context.desktopText("取消"), null)
         .setPositiveButton(if (ssid == null) context.desktopText("连接并添加") else context.desktopText("连接")) { _, _ ->
             connections.connect(ssid ?: name?.editText?.text.toString(), security,
                 if (security.needsPassword) password.editText?.text.toString() else "", hidden.isChecked)
-        }.create()
+        }
     fun validate() {
         val bytes = (ssid ?: name?.editText?.text.toString()).toByteArray(Charsets.UTF_8).size
         name?.error = if (bytes > 32) context.desktopText("网络名称最多 32 个 UTF-8 字节") else null
@@ -210,7 +209,7 @@ internal fun showNetworkEditor(
         val valid = !security.needsPassword || length in 8..63
         password.visibility = if (security.needsPassword) View.VISIBLE else View.GONE
         password.error = if (!valid && length > 0) context.desktopText("请输入 8 至 63 个字符的密码") else null
-        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.isEnabled = bytes in 1..32 && valid
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = bytes in 1..32 && valid
     }
     selector.onItemSelected = { index ->
         security = types[index]

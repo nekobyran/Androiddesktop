@@ -228,10 +228,9 @@ internal class DesktopNavList(
                 else -> 0f
             }
             val radius = when {
-                pressed -> 12f
-                active -> 32f
+                pressed || active -> 32f
                 first || last -> 28f
-                else -> 4f
+                else -> 2f
             }
             contentShape?.interact(next, dp(radius))
         }
@@ -253,16 +252,15 @@ internal class DesktopNavList(
 
         private fun targetRadii(): FloatArray {
             val uniformDp = when {
-                pressed -> 12f
-                active -> 32f
+                pressed || active -> 32f
                 else -> -1f
             }
             if (uniformDp > 0f) {
                 val radius = dp(uniformDp)
                 return floatArrayOf(radius, radius, radius, radius)
             }
-            val top = dp(if (first) 28f else 4f)
-            val bottom = dp(if (last) 28f else 4f)
+            val top = dp(if (first) 28f else 2f)
+            val bottom = dp(if (last) 28f else 2f)
             return floatArrayOf(top, top, bottom, bottom)
         }
 

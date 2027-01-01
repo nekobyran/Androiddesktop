@@ -21,7 +21,7 @@ internal class SettingsSourceField(context: Context) : FrameLayout(context) {
     private fun dp(n: Int) = (n * density).roundToInt()
     private val curves = SettingsCurves.load(context)
     private val box = GradientDrawable().apply {
-        cornerRadius = dp(8).toFloat()
+        cornerRadius = Float.MAX_VALUE
         setColor(M3.SurfaceContainerHigh)
     }
     private var stroke = density

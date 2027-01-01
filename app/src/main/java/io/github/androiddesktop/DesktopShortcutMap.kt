@@ -1,18 +1,13 @@
 package io.github.androiddesktop
 
-import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
-import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.Window
-import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
@@ -29,20 +24,14 @@ internal class DesktopShortcutMap(
     context: Context,
     private val bindings: Map<DesktopShortcutAction, DesktopShortcut>,
     private val superStyle: SuperKeyStyle,
-) : Dialog(context, android.R.style.Theme_Translucent_NoTitleBar) {
+) : AppWindowPanel(context, "快捷键映射", 1080, 680, android.R.style.Theme_Translucent_NoTitleBar) {
     private val density = context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).roundToInt()
     private lateinit var pages: RecyclerView
     private val surface = Material3Tokens.SurfaceContainerLow
     private val ink = Material3Tokens.OnSurface
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        requestWindowFeature(Window.FEATURE_NO_TITLE)
-        window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        }
+    override fun buildPanel(desktopMode: Boolean): View {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = Material3Tokens.surface(surface, dp(23), Material3Tokens.OutlineVariant, dp(1))
@@ -109,6 +98,11 @@ internal class DesktopShortcutMap(
             contentDescription = context.desktopText("快捷键分组")
         }
         card.addView(pages, LinearLayout.LayoutParams(-1, 0, 1f))
+        pages.post { if (isShowing) pages.requestFocusFromTouch() }
+        if (desktopMode) {
+            card.setPadding(dp(12), dp(4), dp(12), dp(4))
+            return card
+        }
         val backdrop = object : FrameLayout(context) {
             override fun onMeasure(widthSpec: Int, heightSpec: Int) {
                 val w = MeasureSpec.getSize(widthSpec)
@@ -126,17 +120,15 @@ internal class DesktopShortcutMap(
         }
         backdrop.setOnClickListener { dismiss() }
         backdrop.addView(card, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        setContentView(backdrop)
-        window?.setLayout(-1, -1)
-        pages.post { if (isShowing) pages.requestFocusFromTouch() }
+        return backdrop
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    override fun handleKey(event: KeyEvent): Boolean {
         val direction = when (event.keyCode) {
             KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK -> 0
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP -> -1
             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN -> 1
-            else -> return super.dispatchKeyEvent(event)
+            else -> return false
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (direction == 0) dismiss()

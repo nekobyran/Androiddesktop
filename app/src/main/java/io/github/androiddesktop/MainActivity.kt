@@ -1052,6 +1052,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 if (desktopItemHost.endMobileSelection()) return
                 // 全屏前台时 Back 作为逃逸入口，先还原窗口而不是退出桌面。
                 val focusedId = niriManager.snapshot().focusedWindowId
+                if (usesDesktopWindows && windowApps[focusedId]?.packageName?.startsWith(internalDialogPackagePrefix) == true) {
+                    removeColumn(focusedId)
+                    return
+                }
                 if (webAppPanels[focusedId]?.handleBack() == true) return
                 if (browserPanels[focusedId]?.handleBack() == true) return
                 if (settingsPanels[focusedId]?.handleBack() == true) return
@@ -1776,6 +1780,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         webAppEntry: String? = null,
         initialDocument: DesktopDocumentRequest? = null,
     ) = desktopHost.addWindow(requestedApp, mode, note, allowDuplicate, browserInitialTab, launchOriginRect, fileInitialTab, officeInitial, officeCreate, mediaInitial, webAppEntry, initialDocument)
+
+    internal val usesDesktopWindows get() = customization.displayMode == DesktopDisplayMode.Desktop
 
     override fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle = desktopHost.showDesktopMaterialDialog(spec)
 

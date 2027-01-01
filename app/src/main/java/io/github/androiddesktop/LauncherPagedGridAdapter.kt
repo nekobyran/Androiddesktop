@@ -85,7 +85,7 @@ class LauncherPagedGridAdapter(
         }
         val card = MaterialCardView(parent.context).apply {
             layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            radius = dp(28).toFloat()
+            radius = dp(2).toFloat()
             cardElevation = 0f
             maxCardElevation = 0f
             strokeWidth = dp(1)
@@ -137,7 +137,7 @@ class LauncherPagedGridAdapter(
                     DesktopSurfaceStyle.Liquid, DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104)
                     else -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 62)
                 }
-                card.radius = (28 * card.resources.displayMetrics.density).roundToInt().toFloat()
+                card.radius = (2 * card.resources.displayMetrics.density).roundToInt().toFloat()
                 card.strokeWidth = (1 * card.resources.displayMetrics.density).roundToInt()
                 val pad = (8 * card.resources.displayMetrics.density).roundToInt()
                 card.setContentPadding(pad, pad, pad, pad)
