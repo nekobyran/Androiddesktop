@@ -301,7 +301,7 @@ internal class DesktopLiveIsland(
         pill.background = DesktopCapsuleControls.capsuleRipple(activity, Color.TRANSPARENT, height)
         pill.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         pageHost.addView(idleFace)
-        touchHost.setOnClickListener { if (displayedPage != null) openCurrentPage() }
+        touchHost.setOnClickListener { root.performClick() }
         touchHost.setOnContextClickListener {
             if (displayedPage !is PageRef.Notice) false else {
                 dismissCurrentActivity()
@@ -464,6 +464,9 @@ internal class DesktopLiveIsland(
         if (ref is PageRef.Notice) {
             val entry = pages.first { it.key == ref.key }
             icon.setImageDrawable(notificationIcon(entry))
+            icon.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            icon.contentDescription = entry.appLabel
+            icon.setOnClickListener { openCurrentPage() }
             val headline = entry.title.trim().ifEmpty { entry.appLabel }.replace('\n', ' ')
             title.text = headline
             val detail = entry.bigText.ifBlank { entry.text }.trim().replace('\n', ' ')

@@ -1040,6 +1040,8 @@ class NiriWorkspaceIntegrationTest {
                     }
                     wallpaper.addView(split(android.graphics.Color.BLUE))
                     scene.addView(wallpaper)
+                    val icons = eightbitlab.com.blurview.BlurTarget(activity)
+                    scene.addView(icons)
                     val workspace = FrameLayout(activity)
                     scene.addView(workspace)
                     fun frame(id: Int, content: View) = BorderlessDesktopWindow(activity, id,
@@ -1051,7 +1053,7 @@ class NiriWorkspaceIntegrationTest {
                     frame(10, split(android.graphics.Color.RED))
                     surface = FrameLayout(activity)
                     top = frame(11, surface)
-                    backdrop = SettingsBackdrop(surface, wallpaper, workspace, 11) {
+                    backdrop = SettingsBackdrop(surface, wallpaper, icons, workspace, 11) {
                         if (it == 10) visited.incrementAndGet()
                         it == 11
                     }

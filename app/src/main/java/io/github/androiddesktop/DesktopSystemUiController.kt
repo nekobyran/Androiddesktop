@@ -417,7 +417,6 @@ class DesktopSystemUiController(
 
         val clock = NyxuriBarClock(activity).apply {
             configure(compactRunningApps, config)
-            setOnClickListener { showDateTimePanel(this) }
         }
         clockView = clock
         liveIsland?.dispose()
@@ -430,6 +429,8 @@ class DesktopSystemUiController(
         liveIsland = island
         DesktopNotificationRepository.observe(notificationChanged)
         val centerPill = island.view
+        centerPill.setOnClickListener { showDateTimePanel(it) }
+        clock.setOnClickListener { centerPill.performClick() }
         val centerHeight = dp((config.finderHeightDp - 20).coerceIn(36, 52))
         bar.minimumHeight = dp(48)
 

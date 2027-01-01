@@ -780,6 +780,7 @@ internal class DmsConnectedPopout(
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (closing && isInsideAnchor(event.x, event.y)) return false
                     downX = event.x
                     downY = event.y
                     if (isInsidePopup(event.x, event.y)) {
