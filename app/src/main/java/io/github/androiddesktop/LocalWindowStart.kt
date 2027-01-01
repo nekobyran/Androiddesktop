@@ -34,11 +34,10 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
         lane.advance()
     }
 
-    // Overlap display setup with the previous app drawing its first frame.
-    // Keep just one extra codec pair in flight on the encoded path.
-    fun onLaunchAccepted(direct: Boolean) {
+    // Only direct surfaces can overlap drawing with another display setup
+    // without competing for more codec buffers.
+    fun onDirectLaunchAccepted() {
         if (!running || awaitingFrame) return
-        if (!direct && lane.drawing > 0) return
         awaitingFrame = true
         lane.drawing++
         lane.advance()

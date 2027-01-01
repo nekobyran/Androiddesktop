@@ -200,6 +200,7 @@ class EmbeddedAppSurfaceView(
     private var decodedFrameSeen = false
     private var probingDecoder = -1L
     private var probingRender = -1L
+    private var awaitingDecoderOutput: Runnable? = null
     private var firstFrameDecoderRecoveryAttempts = 0
     private var firstFrameRelaunchAttempts = 0
     private var firstFrameRelaunchEvents = 0
@@ -1323,7 +1324,7 @@ class EmbeddedAppSurfaceView(
                 lastLaunchResponse = launch.response
                 Log.i("AndroiddesktopPerf", "launchAccepted display=${info.displayId} launchMs=${launchMs.toInt()}")
                 launchAccepted = true
-                coldStart.onLaunchAccepted(directAttached)
+                if (directAttached) coldStart.onDirectLaunchAccepted()
                 startInFlight = false
                 publish(
                     State(
@@ -1347,9 +1348,25 @@ class EmbeddedAppSurfaceView(
         val renderEpoch = renderingGeneration
         // 启动回执、解码输出与上屏回调可能同时到达，同一代只启动一条检查链。
         if (attempt == 0) {
-            if (probingDecoder == probeEpoch && probingRender == renderEpoch) return
+            if (probingDecoder == probeEpoch && probingRender == renderEpoch &&
+                (awaitingDecoderOutput == null || !decodedFrameSeen)) return
+            awaitingDecoderOutput?.let(mainHandler::removeCallbacks)
+            awaitingDecoderOutput = null
             probingDecoder = probeEpoch
             probingRender = renderEpoch
+        }
+        if (!directAttached && !decodedFrameSeen) {
+            // No PixelCopy can confirm a decoder that has not emitted a buffer.
+            // Its first output cancels this watchdog and probes immediately.
+            val watchdog = Runnable {
+                awaitingDecoderOutput = null
+                if (!released && probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) {
+                    retryFirstFrame(info, FRAME_PROBE_RETRIES, "等待解码器输出超时")
+                }
+            }
+            awaitingDecoderOutput = watchdog
+            mainHandler.postDelayed(watchdog, FRAME_PROBE_DELAY_MS * (FRAME_PROBE_RETRIES - 5) + 5 * 32L)
+            return
         }
         if (!output.isReady) {
             retryFirstFrame(info, attempt, "Surface 无效")
@@ -1368,7 +1385,7 @@ class EmbeddedAppSurfaceView(
             val visible = copied && WindowFrameCache.isVisibleFrame(bitmap)
             bitmap.recycle()
             val diagnostic = "copy=$copied visible=$visible decodedFrame=$decodedFrameSeen"
-            if (visible && (decodedFrameSeen || directAttached)) {
+            if (visible) {
                 confirmFirstFrameTask(info, attempt, diagnostic)
             } else {
                 retryFirstFrame(info, attempt, diagnostic)
