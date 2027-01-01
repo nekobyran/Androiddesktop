@@ -290,6 +290,19 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private val desktopHost = DesktopHost()
+    internal val settingsOperations by lazy { HegimiSettingOwners(desktopHost) }
+    internal fun agentFilePanel(close: () -> Unit) = with(desktopHost) {
+        io.github.androiddesktop.files.TabbedFileManagerPanel(
+            activity = this@MainActivity, controller = fileManagerController, dialogHost = this@MainActivity,
+            onCloseWindow = close, onMessage = { updateConsole(it) },
+            onOpenFile = { file, title, choose -> openFileDocument(file,title,choose) },
+            onDetachTab = { transfer ->
+                addWindow(requestedApp = fileManagerApp(), mode = DisplayMode.PlaceholderSurface,
+                    note = "文件标签拖出工作台", allowDuplicate = true, fileInitialTab = transfer,
+                    launchOriginRect = launchOriginInRoot(transfer.launchOriginRect))
+            },
+        )
+    }
     private var backgroundWindowReceiver: BackgroundWindowReceiver? = null
 
         private lateinit var rootLayer: FrameLayout
@@ -1804,12 +1817,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private fun buildWindowFreezeTarget(): WindowFreezeController.FreezeTarget = desktopHost.buildWindowFreezeTarget()
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (::rootLayer.isInitialized && HegimiOperationOverlay.dispatch(rootLayer, event)) return true
         if (::rootLayer.isInitialized) (rootLayer as? DesktopPointerRoot)?.motion(event)
         if (desktopHost.windowManagementState.spaces.swipe.dispatch(desktopHost, event) { cancel -> super.dispatchTouchEvent(cancel) }) return true
         return super.dispatchTouchEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::rootLayer.isInitialized && HegimiOperationOverlay.dispatch(rootLayer, event)) return true
         if (::rootLayer.isInitialized) (rootLayer as? DesktopPointerRoot)?.motion(event)
         desktopHost.trackOverviewCorner(event)
         if (desktopHost.workspaceScroll(event)) return true

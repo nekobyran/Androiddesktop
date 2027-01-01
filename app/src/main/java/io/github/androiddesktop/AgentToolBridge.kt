@@ -11,6 +11,19 @@ import org.json.JSONObject
  */
 object AgentToolBridge {
 
+    internal fun browserValue(action: String, args: JSONObject): String {
+        if (action != "navigate" && action != "create" && action != "new_tab") return args.optString("value")
+        val url = (args.opt("url") as? String)?.trim().orEmpty()
+        val value = (args.opt("value") as? String)?.trim().orEmpty()
+        require(url.isEmpty() || value.isEmpty() || url == value) { "url 和 value 不能指定不同地址" }
+        val input = url.ifEmpty { value }
+        val address = if (input.isNotEmpty() && !input.contains("://") && !input.startsWith("/")) "https://$input" else input
+        if (action == "create" && address.isEmpty()) return ""
+        val uri = android.net.Uri.parse(address)
+        require(uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank()) { "请提供完整的 HTTP 或 HTTPS 地址" }
+        return address
+    }
+
     data class ToolSpec(
         val name: String,
         val description: String,
@@ -196,8 +209,9 @@ object AgentToolBridge {
             description = "操作指定内置浏览器窗口的当前标签页：tabs、select_tab、navigate、observe、click、type、select、scroll。observe 返回页面文字与可交互元素的 CSS selector；网页脚本与跨域 iframe 受 WebView 平台限制。",
             parameters = param(JSONObject()
                 .put("window_id", int("内置浏览器窗口 ID"))
-                .put("action", str("tabs/select_tab/navigate/observe/click/type/select/scroll"))
+                .put("action", str("tabs/select_tab/navigate/observe/click/type/select/scroll/search/new_tab/close_tab/back/forward/reload"))
                 .put("selector", str("CSS 选择器，observe/scroll 可留空"))
+                .put("url", str("navigate 使用的 HTTP 或 HTTPS 地址，也可用 value"))
                 .put("value", str("网址、标签 ID、输入内容、选项值或滚动像素")), listOf("window_id", "action")),
             buildCommand = { "" },
         ),
@@ -432,7 +446,8 @@ object AgentToolBridge {
                         ShellCommandResult(true, JSONObject().put("reset", true).put("message", "已清空电脑操作耗时统计").toString())
                     }
                     "browser_action" -> timed("browser") {
-                        bus.browserAction(arguments.optInt("window_id"), arguments.optString("action"), arguments.optString("selector"), arguments.optString("value"))
+                        val action = arguments.optString("action")
+                        bus.browserAction(arguments.optInt("window_id"), action, arguments.optString("selector"), browserValue(action, arguments))
                     }
                     "computer_action" -> timed("computer_action") {
                         bus.windowAction(arguments.optInt("window_id"), arguments.optString("action"), arguments)

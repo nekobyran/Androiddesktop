@@ -48,6 +48,7 @@ export function installWorkbench(ui) {
   }
   const observer = new ResizeObserver(layout);
   const modals = new MutationObserver(layout);
+  modals.observe(document.body,{subtree:true,attributes:true,attributeFilter:["open"]});
   for (const item of document.querySelectorAll("dialog, #sidebar-scrim, #sidebar, #model-picker")) {
     modals.observe(item, { attributes: true, attributeFilter: ["open", "hidden"] });
   }
@@ -81,13 +82,9 @@ export function installWorkbench(ui) {
 
   function renderBrowser(container) {
     container.classList.add("aw-browser-pane");
-    const actions = el("div", "aw-browser-actions");
-    actions.append(control("同步画面", "browser", () => invoke(browser, "frame")));
-    actions.append(control("引用网页", "compose", () => invoke(browser, "share")));
-    if (enabled("notes")) actions.append(control("批注当前画面", "notes", () => invoke(browser, "capture"), true));
     const slot = el("div", "aw-browser-surface");
     slot.setAttribute("aria-label", "当前会话的浏览器");
-    container.append(slot, actions);
+    container.append(slot);
   }
 
   function renderFiles(container, state) {

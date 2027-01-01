@@ -37,9 +37,12 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
     }
 
     fun rule(name: String): String =
-        prefs.getString("tool:" + (if (name == "view_image") "view_images" else name), null) ?:
+        if (name == "request_permissions") {
+            if (prefs.getString("tool:$name", null) == "deny" || prefs.getString("group:" + group(name),null) == "deny") "deny" else "ask"
+        } else prefs.getString("tool:" + (if (name == "view_image") "view_images" else name), null) ?:
         prefs.getString("group:" + group(name), null) ?:
-        if (name in setOf("apply_patch", "settings_apply", "desktop_settings_set", "ide_build")) "ask" else "allow"
+        if (name in setOf("apply_patch", "settings_apply", HegimiSettingOwners.WRITE, "desktop_settings_set",
+            "create_goal", "files_move", "files_rename", "files_copy_file", "files_create_directory", "new_context", "ide_build")) "ask" else "allow"
 
     fun save(key: String, value: String) {
         require(key.matches(Regex("(group|tool):[A-Za-z0-9_.-]{1,190}"))) { "工具标识无效" }
@@ -62,16 +65,16 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
         return result.put("approvals", approvals)
     }
 
-    fun authorize(session: String, name: String, args: JSONObject): Boolean {
+    fun authorize(session: String, name: String, args: JSONObject, explicit: Boolean = false): Boolean {
         when (rule(name)) {
             "deny" -> return false
-            "allow" -> return true
+            "allow" -> if (!explicit) return true
         }
         val approval = Approval(UUID.randomUUID().toString(), name, args.toString(2), CompletableFuture())
         if (pending.putIfAbsent(session, approval) != null) return false
         try {
             changed()
-            return approval.result.get(120, TimeUnit.SECONDS) && rule(name) == "ask"
+            return approval.result.get(120, TimeUnit.SECONDS) && rule(name) != "deny"
         } catch (_: TimeoutException) {
             return false
         } finally {

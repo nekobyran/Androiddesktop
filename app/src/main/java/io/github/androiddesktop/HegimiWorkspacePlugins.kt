@@ -63,6 +63,7 @@ fun interface HegimiBrowserFactory {
 internal class HegimiWorkspacePlugins(
     private val host: FrameLayout,
     private val workspace: NekoAgentWorkspace,
+    private val projectRead: (String, Uri, Int) -> JSONObject,
     private val pick: ((Uri?, String?) -> Unit) -> Unit,
     private val factory: HegimiBrowserFactory?,
     private val share: (NekoWebAppSource) -> Result<Unit>,
@@ -171,7 +172,10 @@ internal class HegimiWorkspacePlugins(
         cancelRead()
         val job = Thread({
             val current = Thread.currentThread()
-            val result = runCatching { files.read(uri, title, page) }
+            val result = runCatching {
+                if (uri.scheme == HegimiFileTools.SCHEME) projectRead(id, uri, page)
+                else files.read(uri, title, page)
+            }
             host.post {
                 if (readJob !== current || !live(id, FILES)) return@post
                 readJob = null
@@ -196,7 +200,7 @@ internal class HegimiWorkspacePlugins(
         readJob = null
     }
 
-    private fun ensureBrowser(): AndroidDesktopBrowserPanel? {
+    fun ensureBrowser(): AndroidDesktopBrowserPanel? {
         browser?.let { return it }
         val create = factory ?: return null
         val id = session

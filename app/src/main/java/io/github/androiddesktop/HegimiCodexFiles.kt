@@ -26,25 +26,32 @@ internal class HegimiCodexFiles(context: Context, private val bus: ShellCommandB
             result.put(JSONObject().put("type", "function").put("function", JSONObject()
                 .put("name", name).put("description", description).put("parameters", schema)))
         }
-        fun paging() = JSONObject().put("offset", field("起始行或条目，从 1 开始", "integer"))
-            .put("limit", field("返回数量，最多 500", "integer"))
-        tool("read_file", "按行读取项目内的 UTF-8 文本文件。",
-            paging().put("file_path", field("文件路径")), "file_path")
-        tool("list_dir", "列举项目目录，不跟随符号链接。",
-            paging().put("dir_path", field("目录路径，默认 .")))
-        tool("grep_files", "按正则表达式检索项目文本，返回文件、行号和匹配行。",
-            paging().put("pattern", field("Rust 正则表达式")).put("path", field("起始目录，默认 ."))
-                .put("include", field("可选的文件名通配符，如 *.kt")), "pattern")
+        fun positive(description: String) = field(description, "integer").put("minimum", 1)
+        fun paging(limit: Int) = JSONObject().put("offset", positive("起始行或条目，从 1 开始"))
+            .put("limit", positive("返回数量，默认 $limit，输出最多 64 KiB"))
+        val indentation = JSONObject().put("type", "object").put("additionalProperties", false)
+            .put("properties", JSONObject()
+                .put("anchor_line", positive("定位行，默认使用 offset"))
+                .put("max_levels", field("向外扩展的缩进层数，每层 4 列，默认 0 不限", "integer").put("minimum", 0))
+                .put("include_siblings", field("包含同级代码，默认关闭", "boolean"))
+                .put("include_header", field("包含上方注释，默认开启", "boolean"))
+                .put("max_lines", positive("缩进模式行数上限，默认使用 limit")))
+        tool("read_file", "按行或缩进块读取项目内的 UTF-8 文本，每行最多显示 500 字节。",
+            paging(2000).put("file_path", field("项目内的相对或绝对文件路径"))
+                .put("mode", field("默认 slice 按行读取，indentation 按缩进读取")
+                    .put("enum", JSONArray(listOf("slice", "indentation"))))
+                .put("indentation", indentation), "file_path")
+        tool("list_dir", "按相对路径排序后分页列举项目目录，不跟随符号链接。",
+            paging(25).put("dir_path", field("目录路径，默认 .")).put("depth", positive("默认 2，1 仅列直接子项")))
+        tool("grep_files", "按最近修改时间检索匹配文件，每个文件返回首个匹配行，最多 2000 个文件。",
+            paging(100).put("pattern", field("Rust 正则表达式")).put("path", field("文件或目录，默认 ."))
+                .put("include", field("文件名或路径通配符，例如 *.kt 或 src/**/*.rs")), "pattern")
         tool("apply_patch", "用 Codex 补丁新增、修改、移动或删除项目文本文件。每个路径只能出现一次，不覆盖已有目标。",
-            JSONObject().put("patch", field("以 *** Begin Patch 开始，*** End Patch 结束。使用 *** Add File:、*** Delete File: 或 *** Update File:，可在更新后紧接 *** Move to:。用 @@ 分块，空格、-、+ 分别表示上下文、删除、新增。")), "patch")
+            JSONObject().put("patch", field("以 *** Begin Patch 开始，*** End Patch 结束。使用 *** Add File:、*** Delete File: 或 *** Update File:，更新后可紧接 *** Move to:。路径须在授权根内，可用绝对路径或相对路径。用 @@ 或 @@ 定位行分块，空格、-、+ 分别表示上下文、删除、新增。*** End of File 要求匹配文件尾。")), "patch")
         return result
     }
 
-    fun invoke(name: String, args: JSONObject, folders: List<String>): String? {
-        if (name !in names) return null
-        return try {
-            val root = args.optString("root").ifBlank { folders.firstOrNull().orEmpty() }
-            require(root.isNotBlank() && root in folders) { "请先选择当前项目的实际目录" }
+    fun checkRoot(root: String) {
             val dir = File(root)
             require(dir.isAbsolute && dir.canonicalPath == root && dir.isDirectory) { "项目目录无效或经过符号链接" }
             val inShared = dir.startsWith(shared)
@@ -59,6 +66,14 @@ internal class HegimiCodexFiles(context: Context, private val bus: ShellCommandB
             // Reuse the same file-manager authorization as files_list. Never request new grants.
             val listing = bus.filesAction("list", root)
             require(listing.success && JSONObject(listing.output).optString("path") == root) { "文件管理器未授权该目录" }
+    }
+
+    fun invoke(name: String, args: JSONObject, folders: List<String>): String? {
+        if (name !in names) return null
+        return try {
+            val root = args.optString("root").ifBlank { folders.firstOrNull().orEmpty() }
+            require(root.isNotBlank() && root in folders) { "请先选择当前项目的实际目录" }
+            checkRoot(root)
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             HegimiCodexFilesNative.invoke(root, name, args.toString())
         } catch (error: InterruptedException) {

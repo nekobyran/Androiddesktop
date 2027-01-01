@@ -42,7 +42,7 @@ import { installWorkbench } from "./official-workbench.js";
     const plugins = installWorkbench({ el, icon, button, send, connect, getState: () => state,
       choose, fill, open, notice, context });
 
-    function open(key = "objects") {
+    function open(key = "objects", file) {
       if (key === "access") return plugins.actions.access();
       if (!plugins.enabled(key)) return;
       section = key;
@@ -50,14 +50,14 @@ import { installWorkbench } from "./official-workbench.js";
       selected = "";
       editing = null;
       adding = false;
-      setOpen(true);
+      setOpen(true, file);
     }
 
-    function setOpen(value) {
+    function setOpen(value, file) {
       opened = value;
       panel.hidden = !value;
       workspace.classList.toggle("agent-workspace-open", value && panel.parentNode === workspace);
-      onOpenChange(value, section);
+      onOpenChange(value, section, file);
       if (value) render();
       else { plugins.mounted(null); plugins.update(""); }
     }
@@ -386,6 +386,7 @@ import { installWorkbench } from "./official-workbench.js";
           for (const [key, value] of previews) if (value.kind) previews.delete(key);
           previews.set(id, { ...event, pageUrl: pageUrl(item) });
           if (event.show) {
+            if (item.kind === "file") open("files",item);
             selected = id;
             section = "objects";
             origin = item.snapshot ? "browser" : "files";

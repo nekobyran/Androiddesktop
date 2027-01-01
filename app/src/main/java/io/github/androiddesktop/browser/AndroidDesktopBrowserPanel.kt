@@ -147,6 +147,7 @@ class AndroidDesktopBrowserPanel(
         var favicon: Bitmap? = null,
         var instanceId: String = UUID.randomUUID().toString(),
         var origin: String? = null,
+        var document: BrowserDocumentView? = null,
         var pageRevision: Long = 0,
         val agentResults: MutableList<JSONObject> = mutableListOf(),
     ) {
@@ -370,7 +371,7 @@ class AndroidDesktopBrowserPanel(
         navReload = compactIconButton(R.drawable.ic_browser_refresh_24, 48, "刷新").apply {
             setOnClickListener {
                 activeTab?.let { tab ->
-                    if (tab.isHome) showHome(tab) else tab.webView.reload()
+                    if (tab.isHome) showHome(tab) else reloadTab(tab)
                 }
             }
         }
@@ -470,6 +471,10 @@ class AndroidDesktopBrowserPanel(
                 }
             }
             setDownloadListener { url, userAgent, disposition, mime, _ ->
+                if (mime?.substringBefore(';')?.trim().equals("application/pdf", true) && isWeb(url)) {
+                    openDocument(tab, url)
+                    return@setDownloadListener
+                }
                 val request = BrowserDownloadRequest(url, userAgent, disposition, mime, CookieManager.getInstance().getCookie(url))
                 BrowserDownloads.enqueue(context, request) { result ->
                     if (!disposed) result.onSuccess { onStatus("下载已加入系统任务") }.onFailure { onStatus("下载失败：${it.message}") }
@@ -479,7 +484,12 @@ class AndroidDesktopBrowserPanel(
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase(Locale.ROOT)
-                    if (scheme == "http" || scheme == "https") return false
+                    if (scheme == "file" || scheme == "content") return true
+                    if (scheme == "http" || scheme == "https") {
+                        if (!request.isForMainFrame || !isPdf(uri.toString())) return false
+                        openDocument(tab, uri.toString())
+                        return true
+                    }
                     return try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         true
@@ -490,6 +500,7 @@ class AndroidDesktopBrowserPanel(
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    if (tab.document != null) return
                     tab.pageRevision++
                     val nextOrigin = originOf(url.orEmpty())
                     if (tab.origin != null && tab.origin != nextOrigin) invalidateSource(tab)
@@ -506,6 +517,7 @@ class AndroidDesktopBrowserPanel(
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    if (tab.document != null) return
                     tab.url = url.orEmpty()
                     if (activeTab === tab && toolPanel == null) {
                         addressInput.setText(tab.url)
@@ -530,6 +542,7 @@ class AndroidDesktopBrowserPanel(
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (tab.document != null) return
                     val normalized = title?.trim().orEmpty()
                     if (normalized.isNotBlank()) {
                         tab.title = normalized
@@ -538,6 +551,7 @@ class AndroidDesktopBrowserPanel(
                 }
 
                 override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
+                    if (tab.document != null) return
                     if (icon != null) {
                         tab.favicon = icon
                         renderTabs()
@@ -962,7 +976,7 @@ class AndroidDesktopBrowserPanel(
      */
     fun openUrlInNewTab(url: String) {
         if (disposed) return
-        val target = BrowserDropRouting.normalize(url)
+        val target = if (BrowserLocalFiles.isLocal(url)) url else BrowserDropRouting.normalize(url)
         closeTool()
         closeFind()
         val tab = createTab(showHome = false, activate = true)
@@ -970,7 +984,7 @@ class AndroidDesktopBrowserPanel(
         tab.url = target
         renderTabs()
         showTab(tab)
-        tab.webView.loadUrl(target)
+        if (BrowserLocalFiles.isLocal(target) || isPdf(target)) openDocument(tab, target) else tab.webView.loadUrl(target)
         tabScroll.post { tabScroll.fullScroll(HorizontalScrollView.FOCUS_RIGHT) }
         onStatus("已接收拖入的网页 · ${browserHost(target)}")
     }
@@ -1062,6 +1076,7 @@ class AndroidDesktopBrowserPanel(
     }
 
     private fun detachTab(tab: BrowserTab, origin: () -> RectF?) {
+        if (tab.document != null) return onStatus("请在当前窗口查看文件")
         val last = tabs.size == 1
         val launchOrigin = origin()
         AppMotion.cancel(webHost)
@@ -1098,6 +1113,7 @@ class AndroidDesktopBrowserPanel(
         val index = tabs.indexOf(tab)
         val wasActive = activeTab === tab
         tabs.remove(tab)
+        tab.document?.dispose()
         invalidateSource(tab)
         AppMotion.cancel(webHost)
         if (destroyWebView) destroyWebView(tab.webView)
@@ -1113,12 +1129,12 @@ class AndroidDesktopBrowserPanel(
         tabs.forEach { other ->
             if (other === tab && !tab.isHome && windowForeground) other.webView.onResume() else other.webView.onPause()
         }
-        val content = if (tab.isHome) tab.homeView.root else tab.webView
+        val content = tab.document ?: if (tab.isHome) tab.homeView.root else tab.webView
         AppMotion.swapContent(webHost, content)
         addressInput.setText(if (tab.isHome) "" else tab.url)
         addressInput.hint = searchEngine.homeHint
         progress.progress = tab.webView.progress
-        progress.visibility = if (!tab.isHome && tab.webView.progress in 0..99) VISIBLE else GONE
+        progress.visibility = if (tab.document == null && !tab.isHome && tab.webView.progress in 0..99) VISIBLE else GONE
         webHost.visibility = if (tab.isHome) GONE else VISIBLE
         publishBrowserState()
         resizeShell(requestedShellHeight)
@@ -1226,7 +1242,7 @@ class AndroidDesktopBrowserPanel(
                     activeTab = tabs[next]; showTab(tabs[next]); renderTabs(); return true
                 }
                 event.keyCode == KeyEvent.KEYCODE_F5 || event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_R -> {
-                    activeTab?.takeUnless { it.isHome }?.webView?.reload()
+                    activeTab?.takeUnless { it.isHome }?.let(::reloadTab)
                     return true
                 }
                 event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> { goBack(); return true }
@@ -1238,7 +1254,35 @@ class AndroidDesktopBrowserPanel(
         return super.dispatchKeyEvent(event)
     }
 
+    private fun isWeb(url: String) = url.startsWith("https://", true) || url.startsWith("http://", true)
+    private fun isPdf(url: String) = isWeb(url) && Uri.parse(url).path?.endsWith(".pdf", true) == true
+
+    private fun openDocument(tab: BrowserTab, url: String) {
+        if (disposed || tabs.none { it === tab }) return
+        tab.webView.stopLoading()
+        tab.document?.dispose()
+        invalidateSource(tab)
+        tab.origin = null
+        tab.pageRevision++
+        tab.isHome = false
+        tab.url = url
+        tab.title = Uri.parse(url).lastPathSegment ?: "文档"
+        tab.favicon = null
+        tab.document = BrowserDocumentView(context, url) {
+            tab.title = it
+            renderTabs()
+        }
+        if (activeTab === tab) showTab(tab)
+        renderTabs()
+    }
+
+    private fun reloadTab(tab: BrowserTab) {
+        if (tab.document != null) openDocument(tab, tab.url) else tab.webView.reload()
+    }
+
     private fun showHome(tab: BrowserTab) {
+        tab.document?.dispose()
+        tab.document = null
         tab.webView.stopLoading()
         if (!tab.isHome) invalidateSource(tab)
         tab.origin = null
@@ -1254,17 +1298,30 @@ class AndroidDesktopBrowserPanel(
         if (toolPanel != null) { closeTool(); return }
         val tab = activeTab ?: return
         if (tab.isHome) return
-        if (tab.webView.canGoBack()) tab.webView.goBack() else showHome(tab)
+        if (tab.document != null) {
+            tab.document?.dispose()
+            tab.document = null
+            val previous = tab.webView.url
+            if (previous.isNullOrBlank() || previous == tab.url) return showHome(tab)
+            tab.url = previous
+            tab.origin = originOf(previous)
+            tab.title = tab.webView.title ?: previous
+            showTab(tab)
+            renderTabs()
+        } else if (tab.webView.canGoBack()) tab.webView.goBack() else showHome(tab)
     }
 
     private fun navigateFromInput(raw: String) {
         val input = raw.trim()
         if (input.isBlank()) return
-        navigate(resolveInput(input))
+        navigate(if (BrowserLocalFiles.isLocal(input)) input else resolveInput(input))
     }
 
     private fun navigate(url: String) {
         val tab = activeTab ?: return
+        if (BrowserLocalFiles.isLocal(url) || isPdf(url)) return openDocument(tab, url)
+        tab.document?.dispose()
+        tab.document = null
         val nextOrigin = originOf(url)
         if (tab.origin != null && tab.origin != nextOrigin) invalidateSource(tab)
         tab.origin = nextOrigin
@@ -1310,7 +1367,7 @@ class AndroidDesktopBrowserPanel(
                 activeTab?.webView?.takeIf { !activeTab!!.isHome && it.canGoForward() }?.goForward()
             },
             KotlinDesignActionMenu.Item(12, "刷新", iconRes = R.drawable.ic_browser_refresh_24) {
-                activeTab?.let { tab -> if (tab.isHome) showHome(tab) else tab.webView.reload() }
+                activeTab?.let { tab -> if (tab.isHome) showHome(tab) else reloadTab(tab) }
             },
             KotlinDesignActionMenu.Item(13, "打开主页", iconRes = R.drawable.ic_browser_home_24) { activeTab?.let(::showHome) },
         ) else emptyList()
@@ -1427,7 +1484,7 @@ class AndroidDesktopBrowserPanel(
             .put("bookmarksBar", showBookmarksBar)
             .put("canGoBack", !tab.isHome).put("canGoForward", !tab.isHome && tab.webView.canGoForward())
             .put("canSend", !tab.isHome && tab.url.isNotBlank() && tab.webView.url == tab.url && tab.webView.progress == 100)
-            .put("progress", if (tab.isHome) 100 else tab.webView.progress)
+            .put("progress", if (tab.isHome || tab.document != null) 100 else tab.webView.progress)
             .put("searchEngineId", searchEngine.id).put("searchEngineTitle", searchEngine.title)
             .put("searchHint", searchEngine.homeHint).put("searchEngines", engines)
             .put("homeDraft", tab.homeView.search.text?.toString().orEmpty())
@@ -1488,7 +1545,7 @@ class AndroidDesktopBrowserPanel(
                 resizeShell(requestedShellHeight); ok()
             }
             "web.back" -> { goBack(); ok() }
-            "web.reload" -> { if (tab == null) return fail("标签页已关闭"); if (tab.isHome) showHome(tab) else tab.webView.reload(); ok() }
+            "web.reload" -> { if (tab == null) return fail("标签页已关闭"); if (tab.isHome) showHome(tab) else reloadTab(tab); ok() }
             "web.sendToAgent" -> {
                 val selected = tab ?: return fail("标签页已关闭")
                 val page = selectionFor(selected) ?: return fail("网页尚未加载完成")
@@ -1537,7 +1594,7 @@ class AndroidDesktopBrowserPanel(
                 val target = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return fail("标签页不存在")
                 when (method) {
                     "browser.tab.detach" -> detachTab(target) { null }
-                    "browser.tab.reload" -> if (!target.isHome) target.webView.reload()
+                    "browser.tab.reload" -> if (!target.isHome) reloadTab(target)
                     else -> if (target.isHome) openTab()
                         else if (Uri.parse(target.url).scheme in listOf("http", "https")) openUrlInNewTab(target.url)
                         else return fail("此页面不支持复制")
@@ -1755,14 +1812,31 @@ class AndroidDesktopBrowserPanel(
             else { closeTool(); activeTab = chosen; showTab(chosen); renderTabs(); done(ShellCommandResult(true, "已选择标签 ${chosen.id}")) }
             return
         }
-        if (action == "navigate") {
-            val uri = Uri.parse(value)
-            if (uri.scheme !in listOf("http", "https")) {
+        if (action == "navigate" || action == "new_tab" || (action == "type" && selector.isBlank())) {
+            val url = value.trim().let { if (!it.contains("://") && !it.startsWith('/')) "https://$it" else it }
+            val uri = Uri.parse(url)
+            if (!isWeb(url) || uri.host.isNullOrBlank() || uri.userInfo != null) {
                 done(ShellCommandResult(false, "错误：仅支持 http/https 地址")); return
             }
             closeTool()
-            navigate(value)
-            done(ShellCommandResult(true, "已开始导航；页面加载后可使用 observe 查看")); return
+            if (action == "new_tab") openUrlInNewTab(url) else navigate(url)
+            done(ShellCommandResult(true, "已开始导航，加载完成后可用 observe 查看"))
+            return
+        }
+        when (action) {
+            "search" -> return done(ShellCommandResult(true, searchInNewTab(value)))
+            "close_tab" -> { closeTab(tab); return done(ShellCommandResult(true, "已关闭当前标签")) }
+            "back" -> { goBack(); return done(ShellCommandResult(true, "已返回")) }
+            "forward" -> {
+                if (tab.document != null || !tab.webView.canGoForward()) return done(ShellCommandResult(false, "错误，无法前进"))
+                tab.webView.goForward()
+                return done(ShellCommandResult(true, "已前进"))
+            }
+            "reload" -> { reloadTab(tab); return done(ShellCommandResult(true, "已请求重新加载")) }
+        }
+        if (tab.document != null) {
+            return done(ShellCommandResult(action == "observe", if (action == "observe")
+                JSONObject().put("title",tab.title).put("document",true).toString() else "错误，文档不支持网页操作"))
         }
         if (tab.isHome) {
             done(ShellCommandResult(false, "错误：当前为原生新标签页；请先导航到网页")); return
@@ -1796,7 +1870,10 @@ class AndroidDesktopBrowserPanel(
             else -> { done(ShellCommandResult(false, "错误：不支持浏览器操作 $action")); return }
         }
         val script = "(function(){try{const selector=$selectorJson,value=$valueJson; $body }catch(e){return {error:String(e)};}})()"
+        val revision = tab.pageRevision
         tab.webView.evaluateJavascript(script) { raw ->
+            if (activeTab !== tab || tab.pageRevision != revision || disposed)
+                return@evaluateJavascript done(ShellCommandResult(false, "错误，页面已切换"))
             val result = runCatching { JSONObject(raw) }.getOrNull()
             if (result?.has("error") == true) done(ShellCommandResult(false, "错误：${result.optString("error")}"))
             else done(ShellCommandResult(true, raw ?: "null"))
@@ -1811,7 +1888,7 @@ class AndroidDesktopBrowserPanel(
         shell.dispose()
         disposeTool()
         AppMotion.cancel(webHost)
-        tabs.toList().forEach { destroyWebView(it.webView) }
+        tabs.toList().forEach { it.document?.dispose(); destroyWebView(it.webView) }
         tabs.clear()
         tabChips.clear()
         tabRow.removeAllViews()

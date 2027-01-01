@@ -26,6 +26,7 @@ internal class HegimiHiddenBrowser(
     }
 
     fun exists(session: String) = session in panels
+    fun surface(session: String) = panels[session]?.parent as? FrameLayout
 
     fun perform(session: String, args: JSONObject): CompletableFuture<JSONObject> {
         val result = CompletableFuture<JSONObject>()
@@ -33,36 +34,51 @@ internal class HegimiHiddenBrowser(
             result.complete(JSONObject().put("ok", ok).put(if (ok) "result" else "error", text))
         }
         val action = args.getString("action")
-        val panel = panels[session]
-        val locked = host.context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked
-        when {
-            action == "close" && panel != null -> {
-                remove(session)
-                finish(true, "后台浏览器已关闭")
+        val existing = panels[session]
+        if (action == "close" && existing != null) {
+            remove(session)
+            finish(true, "后台浏览器已关闭")
+            return result
+        }
+        if (host.context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) {
+            finish(false, "设备已锁定")
+            return result
+        }
+        val value = try {
+            AgentToolBridge.browserValue(action, args)
+        } catch (e: IllegalArgumentException) {
+            finish(false, e.message ?: "网址无效")
+            return result
+        }
+        val panel = existing ?: run {
+            if (action != "create" && action != "navigate") {
+                finish(false, "请先创建本会话的后台浏览器")
+                return result
             }
-            locked != false -> finish(false, "设备已锁定")
-            action == "create" -> {
-                if (panel != null) finish(true, "本会话已有后台浏览器")
-                else if (factory == null) finish(false, "当前窗口不支持内置浏览器")
-                else {
-                    val browser = factory.create({ remove(session) },
-                        { Result.failure(IllegalStateException("后台窗口不共享网页")) },
-                        { Result.failure(IllegalStateException("后台窗口不打开插件管理")) },
-                        { _, _ -> })
-                    val container = FrameLayout(host.context).apply {
-                        visibility = View.INVISIBLE
-                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                        addView(browser, FrameLayout.LayoutParams(-1, -1))
-                    }
-                    panels[session] = browser
-                    host.addView(container, FrameLayout.LayoutParams(1080, 1440))
-                    finish(true, "后台浏览器已创建")
-                }
+            if (factory == null) {
+                finish(false, "当前窗口不支持内置浏览器")
+                return result
             }
-            panel == null -> finish(false, "请先创建本会话的后台浏览器")
-            action in setOf("navigate", "tabs", "observe", "click", "type", "scroll") ->
-                panel.agentAction(action, args.optString("selector"), args.optString("value")) {
+            val browser = factory.create({ remove(session) },
+                { Result.failure(IllegalStateException("后台窗口不共享网页")) },
+                { Result.failure(IllegalStateException("后台窗口不打开插件管理")) },
+                { _, _ -> })
+            val container = FrameLayout(host.context).apply {
+                visibility = View.INVISIBLE
+                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(browser, FrameLayout.LayoutParams(-1, -1))
+            }
+            host.addView(container, FrameLayout.LayoutParams(1080, 1440))
+            panels[session] = browser
+            browser
+        }
+        val operation = if (action == "create" && value.isNotEmpty()) "navigate" else action
+        when (operation) {
+            "create" -> finish(true, if (existing == null) "后台浏览器已创建" else "本会话已有后台浏览器")
+            "navigate", "tabs", "observe", "click", "type", "scroll", "select", "search", "new_tab",
+            "select_tab", "close_tab", "back", "forward", "reload" ->
+                panel.agentAction(operation, args.optString("selector"), value) {
                     if (panels[session] === panel) finish(it.success, it.output)
                     else finish(false, "后台浏览器已关闭")
                 }

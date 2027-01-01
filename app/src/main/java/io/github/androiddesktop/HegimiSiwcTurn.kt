@@ -31,7 +31,7 @@ internal class HegimiSiwcTurn(
         if (!account.isConnected()) return result(error = "请先连接 ChatGPT 并授权使用 ChatGPT 计划。")
         if (config.model.isBlank() || config.accountId != account.activeAccountId())
             return result(error = "请先从当前 ChatGPT 账号刷新并选择模型。")
-        val input = JSONArray()
+        var input = JSONArray()
         history.filter { it.role == "user" || it.role == "assistant" }.forEach { item ->
             input.put(message(item.role, item.text, if (config.imageInput && item.role == "user") item.images else emptyList()))
         }
@@ -41,6 +41,11 @@ internal class HegimiSiwcTurn(
         try {
             var round = 0
             while (maxRounds == 0 || round < maxRounds) {
+                val controls = extensions?.controls()
+                if (controls?.takeReset() == true) {
+                    input = JSONArray().put(message("developer","已切换上下文。请等待新的用户指令，不要重放之前的操作。",emptyList()))
+                }
+                controls?.drain()?.forEach { input.put(message("user",it,emptyList())) }
                 round++
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 val tools = if (imageInspection) JSONArray() else toolDefinitions()

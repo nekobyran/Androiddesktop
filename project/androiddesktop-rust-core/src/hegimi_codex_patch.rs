@@ -1,5 +1,5 @@
 //! Independent implementation of the OpenAI Codex patch grammar and context search.
-//! Reference: github.com/openai/codex/tree/main/codex-rs/apply-patch (Apache-2.0).
+//! Reference: github.com/openai/codex/tree/rust-v0.169.0/codex-rs/apply-patch (Apache-2.0).
 use super::{failure, fd_path, text_file, Project, Result, MAX_FILE};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -11,10 +11,10 @@ use tempfile::NamedTempFile;
 
 fn equivalent(a: &str, b: &str, pass: u8) -> bool {
     let punct = |c| match c {
-        '‐' | '‑' | '‒' | '–' | '—' | '−' => '-',
-        '‘' | '’' => '\'',
-        '“' | '”' => '"',
-        c if char::is_whitespace(c) => ' ',
+        '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' => '-',
+        '‘' | '’' | '‚' | '‛' => '\'',
+        '“' | '”' | '„' | '‟' => '"',
+        '\u{a0}' | '\u{2002}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
         c => c,
     };
     match pass {
@@ -26,23 +26,22 @@ fn equivalent(a: &str, b: &str, pass: u8) -> bool {
 }
 
 fn seek(lines: &[&str], old: &[&str], start: usize, eof: bool) -> Option<usize> {
+    if old.is_empty() {
+        return Some(start);
+    }
     let last = lines.len().checked_sub(old.len())?;
     if start > last {
         return None;
     }
-    for begin in [if eof { last } else { start }, start] {
-        for pass in 0..4 {
-            if let Some(i) = (begin..=last).find(|&i| {
-                lines[i..i + old.len()]
-                    .iter()
-                    .zip(old)
-                    .all(|(a, b)| equivalent(a, b, pass))
-            }) {
-                return Some(i);
-            }
-        }
-        if begin == start {
-            break;
+    let begin = if eof { last } else { start };
+    for pass in 0..4 {
+        if let Some(i) = (begin..=last).find(|&i| {
+            lines[i..i + old.len()]
+                .iter()
+                .zip(old)
+                .all(|(a, b)| equivalent(a, b, pass))
+        }) {
+            return Some(i);
         }
     }
     None
@@ -55,16 +54,34 @@ fn update(source: &str, body: &[&str]) -> Result<String> {
         ""
     };
     let plain = &source[bom.len()..];
-    let lines: Vec<_> = plain.lines().collect();
-    let newline = if plain.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut out = Vec::new();
+    let mut lines = Vec::new();
+    let mut endings = Vec::new();
+    let mut rest = plain;
+    while let Some(end) = rest.find(['\r', '\n']) {
+        lines.push(&rest[..end]);
+        rest = &rest[end..];
+        let len = if rest.starts_with("\r\n") { 2 } else { 1 };
+        endings.push(&rest[..len]);
+        rest = &rest[len..];
+    }
+    let newline = endings.first().copied().unwrap_or("\n");
+    if !rest.is_empty() {
+        lines.push(rest);
+        endings.push(newline);
+    }
+    let mut out = String::from(bom);
+    let mut append = String::new();
+    let copy = |out: &mut String, index: usize| {
+        out.push_str(lines[index]);
+        out.push_str(endings[index]);
+    };
     let mut cursor = 0;
     let mut i = 0;
     while i < body.len() {
         let mut start = cursor;
-        if body[i] == "@@" {
+        if body[i].trim_end() == "@@" {
             i += 1;
-        } else if let Some(anchor) = body[i].strip_prefix("@@ ") {
+        } else if let Some(anchor) = body[i].trim_end().strip_prefix("@@ ") {
             start = seek(&lines, &[anchor], cursor, false).ok_or("找不到补丁定位行")? + 1;
             i += 1;
         } else if i > 0 {
@@ -74,20 +91,21 @@ fn update(source: &str, body: &[&str]) -> Result<String> {
         let mut new = Vec::new();
         let mut context = Vec::new();
         let mut eof = false;
-        let mut edited = false;
+
         while i < body.len() && !body[i].starts_with("@@") {
             let line = body[i];
             i += 1;
-            if line == "*** End of File" {
+            if line.trim_end() == "*** End of File" {
+                while i < body.len() && body[i].trim().is_empty() {
+                    i += 1;
+                }
                 eof = true;
                 break;
             }
             if let Some(value) = line.strip_prefix('+') {
                 new.push(value);
-                edited = true;
             } else if let Some(value) = line.strip_prefix('-') {
                 old.push(value);
-                edited = true;
             } else if line.is_empty() || line.starts_with(' ') {
                 let value = line.strip_prefix(' ').unwrap_or("");
                 context.push((old.len(), new.len()));
@@ -97,12 +115,17 @@ fn update(source: &str, body: &[&str]) -> Result<String> {
                 return Err("补丁行必须以空格、+ 或 - 开头".into());
             }
         }
-        if !edited {
+        if old.is_empty() && new.is_empty() {
             return Err("更新块没有修改内容".into());
         }
-        let pos = if old.is_empty() {
-            lines.len()
-        } else {
+        if old.is_empty() {
+            for value in new {
+                append.push_str(value);
+                append.push_str(newline);
+            }
+            continue;
+        }
+        let pos = {
             let mut found = seek(&lines, &old, start, eof);
             if found.is_none() && old.last() == Some(&"") {
                 old.pop();
@@ -113,21 +136,28 @@ fn update(source: &str, body: &[&str]) -> Result<String> {
             }
             found.ok_or("补丁上下文与文件不匹配")?
         };
-        for (before, after) in context {
-            if before < old.len() && after < new.len() {
-                new[after] = lines[pos + before];
-            }
+        for n in cursor..pos {
+            copy(&mut out, n);
         }
-        out.extend_from_slice(&lines[cursor..pos]);
-        out.extend(new);
+        let mut unchanged = context.into_iter().peekable();
+        for (index, value) in new.into_iter().enumerate() {
+            if let Some(&(before, after)) = unchanged.peek() {
+                if index == after && before < old.len() {
+                    copy(&mut out, pos + before);
+                    unchanged.next();
+                    continue;
+                }
+            }
+            out.push_str(value);
+            out.push_str(newline);
+        }
         cursor = pos + old.len();
     }
-    out.extend_from_slice(&lines[cursor..]);
-    let mut value = format!("{bom}{}", out.join(newline));
-    if !out.is_empty() && (plain.is_empty() || plain.ends_with('\n')) {
-        value.push_str(newline);
+    for n in cursor..lines.len() {
+        copy(&mut out, n);
     }
-    Ok(value)
+    out.push_str(&append);
+    Ok(out)
 }
 
 struct Plan {
@@ -175,12 +205,28 @@ fn parse(project: &Project, patch: &str) -> Result<Vec<Plan>> {
     if patch.len() > 1024 * 1024 {
         return Err("补丁超过 1 MiB".into());
     }
-    let lines: Vec<_> = patch.trim_matches(['\n', '\r']).lines().collect();
-    if lines.first() != Some(&"*** Begin Patch") || lines.last() != Some(&"*** End Patch") {
+    let raw_lines: Vec<_> = patch.trim().lines().collect();
+    let lines = match raw_lines.as_slice() {
+        [first, inner @ .., last]
+            if matches!(*first, "<<EOF" | "<<'EOF'" | "<<\"EOF\"") && *last == "EOF" =>
+        {
+            inner
+        }
+        other => other,
+    };
+    if lines.first().map(|s| s.trim()) != Some("*** Begin Patch")
+        || lines.last().map(|s| s.trim()) != Some("*** End Patch")
+    {
         return Err("补丁起止标记无效".into());
+    }
+    if lines[1].trim().starts_with("*** Environment ID:") {
+        return Err("仅支持当前授权的本地项目，不接受环境切换".into());
     }
     let mut paths = HashSet::new();
     let mut unique = |raw: &str| -> Result<PathBuf> {
+        if raw.ends_with('/') || raw.ends_with("/.") {
+            return Err("补丁路径必须指向文件".into());
+        }
         let path = project.relative(raw)?;
         if path.file_name().is_none() || !paths.insert(path.clone()) {
             return Err("路径为空或重复修改同一文件".into());
@@ -191,15 +237,15 @@ fn parse(project: &Project, patch: &str) -> Result<Vec<Plan>> {
     let mut size = 0;
     let mut i = 1;
     while i < lines.len() - 1 {
-        let header = lines[i];
+        let header = lines[i].trim();
         i += 1;
-        let moved = lines[i].strip_prefix("*** Move to: ");
+        let moved = lines[i].trim_end().strip_prefix("*** Move to: ");
         if moved.is_some() {
             i += 1;
         }
         let start = i;
         while i < lines.len() - 1
-            && (!lines[i].starts_with("*** ") || lines[i] == "*** End of File")
+            && (!lines[i].starts_with("*** ") || lines[i].trim_end() == "*** End of File")
         {
             i += 1;
         }
