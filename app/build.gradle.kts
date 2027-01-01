@@ -19,7 +19,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = rootProject.extra["desktopVersionCode"] as Int
-        versionName = "0.9.7"
+        versionName = "0.9.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -376,6 +376,7 @@ androidComponents {
 
 dependencies {
     implementation(project(":stage"))
+    compileOnly(project(":hidden-api-stubs"))
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(files("libs/ainavol-embedded-agent-v1-api24.aar"))
     implementation(files("libs/ainavol-model-picker-v1-api24.aar"))
