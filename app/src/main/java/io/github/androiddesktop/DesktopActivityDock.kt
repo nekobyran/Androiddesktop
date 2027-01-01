@@ -137,19 +137,32 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 private var originX = 0f
                 private var originY = 0f
 
+                private var contextPress = false
+
                 override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-                    if (event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE &&
-                        event.actionButton == MotionEvent.BUTTON_SECONDARY &&
+                    val button = event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
+                        event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
+                    if (button && event.actionButton == MotionEvent.BUTTON_SECONDARY &&
                         dockViewContains(dockGlass, event.rawX, event.rawY)) {
-                        val appView = dockDrag.itemAt(event.rawX, event.rawY)
-                        if (appView == null) showDockMenu(dockGlass, null)
-                        else showDockMenu(appView, appView.tag as DesktopApp)
+                        if (event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE) {
+                            val icon = dockDrag.itemAt(event.rawX, event.rawY)
+                            showDockMenu(icon ?: dockGlass, icon?.tag as? DesktopApp)
+                        }
                         return true
                     }
                     return super.dispatchGenericMotionEvent(event)
                 }
 
                 override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        contextPress = event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) &&
+                            dockViewContains(dockGlass, event.rawX, event.rawY)
+                    }
+                    if (contextPress) {
+                        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+                            contextPress = false
+                        return true
+                    }
                     if (dockDrag.touch(this, event)) return true
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                         pressedItem = if ((dockGlass as DockMagnifyingSurface).containsExpansion(event.rawX, event.rawY)) {
