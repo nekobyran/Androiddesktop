@@ -342,6 +342,7 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
         val view = columnViews[id] ?: return
         selectWindowSpace(id)
         val restoring = id in minimizedWindowIds
+        if (restoring) forgetDockMinimize(id)
         embeddedSessions[id]?.resumeIdleOutput()
         val wasStillVisible = restoring && view.visibility == View.VISIBLE
         if (!restoring && niriManager.isFocused(id)) {
@@ -463,7 +464,8 @@ internal fun MainActivity.DesktopHost.removeColumn(id: Int) {
 internal fun MainActivity.DesktopHost.closeColumnConfirmed(id: Int) {
     with(hostActivity) {
         if (!closingWindowIds.add(id)) return
-        if (dockPreviewWindowId == id) hideDockWindowPreview()
+        forgetDockMinimize(id)
+        dockState.gallery?.removed(id)
         desktopDialogKeyCallbacks.remove(id)
         desktopDialogDismissRequestedCallbacks.remove(id)?.invoke()
         val frame = columnViews[id] as? BorderlessDesktopWindow

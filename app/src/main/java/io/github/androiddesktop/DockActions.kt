@@ -1,0 +1,309 @@
+package io.github.androiddesktop
+
+import android.content.Intent
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.provider.Settings
+import android.view.Menu
+import android.view.View
+import android.widget.PopupMenu
+import androidx.appcompat.content.res.AppCompatResources
+import java.util.UUID
+
+private const val LINK = "androiddesktop.docklink."
+private const val GROUP = "androiddesktop.dockgroup."
+private const val FOLDER = "androiddesktop.dockfolder."
+private const val BIN = "androiddesktop.dockbin"
+
+internal fun isDockBin(key: String) = key.substringBeforeLast('@') == BIN
+
+internal fun MainActivity.DesktopHost.forgetDockMinimize(id: Int) {
+    val key = windowApps[id]?.instanceKey ?: return
+    val saved = dockState.minimizedGroups[key] ?: return
+    val remaining = saved - id
+    if (remaining.isEmpty()) dockState.minimizedGroups.remove(key)
+    else dockState.minimizedGroups[key] = remaining
+}
+
+internal fun MainActivity.DesktopHost.dockWindows(key: String) = windowApps.entries
+    .filter { (id, app) -> app.instanceKey == key && id !in closingWindowIds && id in columnViews }
+    .map { it.key }
+
+internal fun MainActivity.DesktopHost.activateDockItem(app: DesktopApp, anchor: View, foreground: Int) {
+    dockState.feedback.hide()
+    hideDockWindowPreview()
+    val key = app.instanceKey
+    val name = app.packageName
+    when {
+        name.startsWith(GROUP) -> return openDockGroup(app, anchor)
+        name.startsWith(FOLDER) -> return desktopItemHost.openFolderChild(name.removePrefix(FOLDER), anchor)
+        name == BIN -> return desktopItemHost.openFolderChild(RecycleBinStore.ICON_ID, anchor)
+        name.startsWith(LINK) -> {
+            val path = dockPrefs.getString("path.$key", null) ?: return
+            if (path.startsWith("/asw/")) openAswPath(path)
+            else fileManagerController.resolveDesktopReference(path) { result ->
+                result.onSuccess { openFileDocument(it, app.label) }.onFailure(::showDesktopFileError)
+            }
+            return
+        }
+    }
+    val windows = dockWindows(key)
+    if (windows.isEmpty()) {
+        if (key in pinnedDockIdentities) openAppFromChrome(app, anchor)
+        return
+    }
+    val visible = windows.filterNot { it in minimizedWindowIds }
+    if (foreground in visible && niriManager.isFocused(foreground)) {
+        val group = visible.filter { it != foreground } + foreground
+        dockState.minimizedGroups[key] = group
+        group.forEach(::minimizeWindow)
+        return
+    }
+    val previous = dockState.minimizedGroups.remove(key).orEmpty().filter { it in windows && it in minimizedWindowIds }
+    if (previous.isNotEmpty()) previous.forEach { focusColumn(it) }
+    else {
+        val front = visible.maxWithOrNull(compareBy<Int> { columnViews[it]?.z }
+            .thenBy { windowLayer.indexOfChild(columnViews[it]) })
+        focusColumn(front ?: windows.first())
+    }
+}
+
+internal fun MainActivity.DesktopHost.removeDockPin(key: String) {
+    if (!pinnedDockIdentities.remove(key)) return
+    persistPinnedDockIdentities()
+    refreshDockApps()
+}
+
+internal fun MainActivity.DesktopHost.resolveDockEntry(key: String): DesktopApp? {
+    val name = key.substringBeforeLast('@')
+    val label = when {
+        name == BIN -> "回收站"
+        name.startsWith(FOLDER) -> desktopItemStore.gridItems().find { it.id == name.removePrefix(FOLDER) }?.title
+        name.startsWith(LINK) || name.startsWith(GROUP) -> dockPrefs.getString("label.$key", null)
+        else -> return resolveAppIdentity(key)
+    } ?: return null
+    return DesktopApp(label, name, "", label)
+}
+
+internal fun MainActivity.DesktopHost.dockLinkIcon(app: DesktopApp): Drawable? {
+    val resource = when {
+        app.packageName == BIN -> R.drawable.ic_delete_24
+        app.packageName.startsWith(LINK) -> R.drawable.ic_desktop_file_24
+        isDockCollection(app.instanceKey) -> R.drawable.ic_folder_24
+        else -> return null
+    }
+    return AppCompatResources.getDrawable(hostActivity, resource)?.mutate()?.apply {
+        setTint(Material3Tokens.Primary)
+    }
+}
+
+internal fun MainActivity.DesktopHost.isDockCollection(key: String) =
+    key.startsWith(GROUP) || key.startsWith(FOLDER)
+
+internal fun MainActivity.DesktopHost.dockFile(path: String, title: String, save: Boolean): DesktopApp {
+    val name = dockPrefs.getString("file.$path", null) ?: (LINK + UUID.randomUUID())
+    val app = DesktopApp(title, name, "", title)
+    if (save) dockPrefs.edit().putString("file.$path", name).putString("label.${app.instanceKey}", title)
+        .putString("path.${app.instanceKey}", path).apply()
+    return app
+}
+
+internal fun MainActivity.DesktopHost.dockDesktopItem(record: DesktopItemRecord, save: Boolean): DesktopApp? {
+    val name = when {
+        record.id == RecycleBinStore.ICON_ID -> BIN
+        record.kind == DesktopItemKind.File -> return dockFile(requireNotNull(record.filePath), record.title, save)
+        record.kind == DesktopItemKind.Folder -> FOLDER + record.id
+        else -> return resolveAppIdentity(DesktopCoreNative.desktopAppIdentity(record.packageName, record.userId))
+    }
+    return DesktopApp(record.title, name, "", record.title)
+}
+
+private fun MainActivity.DesktopHost.members(key: String) =
+    dockPrefs.getString("members.$key", "").orEmpty().lineSequence().filter(String::isNotBlank).toMutableList()
+
+internal fun MainActivity.DesktopHost.collectDockItem(key: String, app: DesktopApp): Boolean {
+    if (isDockCollection(app.instanceKey) || app.packageName == BIN) return false
+    if (key.startsWith(FOLDER)) {
+        val folder = key.substringBeforeLast('@').removePrefix(FOLDER)
+        val children = desktopItemStore.load().filter { it.parentFolderId == folder }
+        if (app.packageName.startsWith(LINK)) {
+            val path = dockPrefs.getString("path.${app.instanceKey}", null) ?: return false
+            if (children.none { it.filePath == path }) desktopItemStore.addFile(path, app.label, folder, 0, 0)
+        } else if (children.none { it.packageName == app.packageName && it.userId == app.userId }) {
+            desktopItemStore.addApp(app, folder, 0, 0)
+        }
+        desktopItemHost.refresh()
+    } else {
+        val entries = members(key)
+        if (app.instanceKey !in entries) entries.add(app.instanceKey)
+        dockPrefs.edit().putString("members.$key", entries.joinToString("\n")).apply()
+    }
+    DesktopFeedback.show(rootLayer, "已加入收纳")
+    return true
+}
+
+private fun MainActivity.DesktopHost.openDockGroup(app: DesktopApp, anchor: View) {
+    val items = members(app.instanceKey).mapNotNull { key ->
+        val member = resolveDockEntry(key) ?: return@mapNotNull null
+        DesktopMaterialDialogItem(member.label, {
+            if (member.packageName.startsWith(LINK)) activateDockItem(member, anchor, -1)
+            else {
+                val id = dockWindows(key).firstOrNull()
+                if (id == null) openAppFromChrome(member, anchor) else focusColumn(id)
+            }
+        })
+    }
+    showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+        title = app.label, items = items,
+        message = if (items.isEmpty()) "将固定图标或文件拖到此收纳中" else null,
+        negativeAction = DesktopMaterialDialogAction("cancel", "关闭"),
+    ))
+}
+
+private fun MainActivity.DesktopHost.editGroup(existing: DesktopApp?) {
+    val field = createDesktopMaterialTextField(hostActivity, "名称", existing?.label ?: "新建收纳")
+    showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+        title = if (existing == null) "新建收纳" else "重命名收纳", content = field.layout,
+        negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+        positiveAction = DesktopMaterialDialogAction("save", "保存") {
+            val label = field.input.text.toString().trim().ifEmpty { "收纳" }
+            val key = existing?.instanceKey ?: DesktopApp(label, GROUP + UUID.randomUUID(), "", label).instanceKey
+            dockPrefs.edit().putString("label.$key", label).apply()
+            pinnedDockIdentities.add(key)
+            pinnedDockViews.remove(key)
+            persistPinnedDockIdentities()
+            refreshDockApps()
+        },
+    ))
+}
+
+private fun MainActivity.DesktopHost.renameDockFile(app: DesktopApp) {
+    val key = app.instanceKey
+    val path = dockPrefs.getString("path.$key", null) ?: return
+    val field = createDesktopMaterialTextField(hostActivity, "文件名", java.io.File(path).name)
+    showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+        title = "重命名文件", message = "将同时更改原文件名。", content = field.layout,
+        negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+        positiveAction = DesktopMaterialDialogAction("rename", "重命名") {
+            val title = field.input.text.toString().trim()
+            val source = io.github.androiddesktop.files.AndroidFileManagerController.FileEntry(
+                path, app.label, false, null, null, hidden = false, readOnly = false,
+            )
+            fileManagerController.rename(source, title) { outcome ->
+                outcome.onSuccess {
+                    val next = java.io.File(java.io.File(path).parentFile, title).absolutePath
+                    dockPrefs.edit().remove("file.$path").putString("file.$next", app.packageName)
+                        .putString("path.$key", next).putString("label.$key", title).apply()
+                    pinnedDockViews.remove(key)
+                    refreshDockApps()
+                }.onFailure(::showDesktopFileError)
+            }
+        },
+    ))
+}
+
+internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp?) {
+    dockState.feedback.hide()
+    dockWindowMenu?.dismiss()
+    hideDockWindowPreview()
+    val popup = PopupMenu(hostActivity, anchor)
+    dockWindowMenu = popup
+    fun Menu.action(label: String, call: () -> Unit) {
+        add(label).setOnMenuItemClickListener {
+            call()
+            true
+        }
+    }
+    fun update(value: DesktopCustomization) {
+        customizationStore.save(value)
+        applyDesktopCustomization(value)
+    }
+    with(popup.menu) {
+        if (app != null) {
+            val key = app.instanceKey
+            val windows = dockWindows(key)
+            action("打开 ${app.label}") { activateDockItem(app, anchor, -1) }
+            for (id in windows) {
+                val state = when {
+                    id in minimizedWindowIds -> " · 已最小化"
+                    niriManager.isFocused(id) -> " · 当前"
+                    else -> ""
+                }
+                action("${windowApps[id]?.label}  #$id$state") { focusColumn(id) }
+            }
+            if (windows.isNotEmpty()) {
+                action("新建窗口") { openAppInDesktopWindow(app, anchor, isHostedToolApp(app)) }
+                action(if (windows.size == 1) "关闭窗口" else "关闭全部窗口") {
+                    windows.forEach { id -> if (id in columnViews) removeColumn(id) }
+                }
+            }
+            if (app.packageName.startsWith(LINK)) action("重命名文件") { renameDockFile(app) }
+            if (app.packageName.startsWith(GROUP)) {
+                action("重命名收纳") { editGroup(app) }
+                val list = members(key)
+                if (list.isNotEmpty()) {
+                    val extract = addSubMenu("移出收纳")
+                    list.forEach { child ->
+                        extract.action(resolveDockEntry(child)?.label ?: child) {
+                            list.remove(child)
+                            dockPrefs.edit().putString("members.$key", list.joinToString("\n")).apply()
+                            pinnedDockIdentities.add(child)
+                            persistPinnedDockIdentities()
+                            refreshDockApps()
+                        }
+                    }
+                }
+                action("删除收纳") {
+                    showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+                        title = "删除收纳", message = "只移除收纳，里面的快捷方式将回到 Dock。",
+                        negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+                        positiveAction = DesktopMaterialDialogAction("delete", "删除") {
+                            pinnedDockIdentities.addAll(list)
+                            dockPrefs.edit().remove("members.$key").remove("label.$key").apply()
+                            removeDockPin(key)
+                        },
+                    ))
+                }
+            } else {
+                action(if (key in pinnedDockIdentities) "从 Dock 移除" else "固定到 Dock") {
+                    togglePinnedDockApp(app)
+                }
+            }
+            if (!isHostedToolApp(app) && !app.packageName.startsWith("androiddesktop.dock") &&
+                app.userId == android.os.Process.myUid() / 100_000) {
+                action("应用信息") {
+                    hostActivity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${app.packageName}")))
+                }
+            }
+        }
+        action("新建收纳") { editGroup(null) }
+        val looks = addSubMenu("材质设置")
+        for ((style, label) in listOf(DesktopSurfaceStyle.Liquid to "液态玻璃",
+             DesktopSurfaceStyle.Gaussian to "磨砂玻璃", DesktopSurfaceStyle.Acrylic to "亚克力",
+             DesktopSurfaceStyle.Transparent to "透明", DesktopSurfaceStyle.Solid to "纯色")) {
+            looks.action(label) { update(customization.copy(dockSurfaceStyle = style)) }
+        }
+        action("Dock 设置") { openSettingsPage("Dock") }
+        action("关闭 Dock") { update(customization.copy(dockEnabled = false)) }
+    }
+    popup.setOnDismissListener {
+        if (dockWindowMenu === popup) dockWindowMenu = null
+        if (customization.autoHideDock) updateDockAutoVisibility()
+    }
+    popup.show()
+}
+
+internal fun MainActivity.DesktopHost.handleDockFileTarget(
+    file: io.github.androiddesktop.files.DesktopFileDrag, x: Float, y: Float, commit: Boolean,
+): Boolean {
+    val target = dockDrag.itemAt(x, y)?.tag as? DesktopApp ?: return false
+    if (target.packageName != BIN) return false
+    dockDrag.endExternal()
+    if (commit) {
+        val record = desktopItemStore.load().firstOrNull { it.id == file.desktopRecordId && it.filePath == file.path }
+        if (record != null) desktopItemHost.moveToRecycleBin(listOf(record))
+        else DesktopFeedback.show(rootLayer, "回收站只接收桌面上的引用，原文件未移动")
+    }
+    return true
+}

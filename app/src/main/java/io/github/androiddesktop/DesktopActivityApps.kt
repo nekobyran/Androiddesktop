@@ -862,7 +862,7 @@ internal fun MainActivity.DesktopHost.updateBuiltinWindowTitle(id: Int, title: S
         desktopWindows[id]?.let { desktopWindows[id] = it.copy(app=app) }
         (columnViews[id] as? BorderlessDesktopWindow)?.updateTitle(title)
         (mediaPanels[id] as? MediaStartPanel)?.updateTitle(title)
-        if (dockPreviewWindowId == id) dockPreviewTitle?.text = title
+        dockState.gallery?.updateTitle(id, title)
         refreshDockApps()
     }
 }

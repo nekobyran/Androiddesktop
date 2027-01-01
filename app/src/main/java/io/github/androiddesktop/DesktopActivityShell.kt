@@ -164,6 +164,13 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 blurTarget = desktopBlurTarget,
                 wallpaperBlurTarget = wallpaperBlurTarget,
                 store = desktopItemStore,
+                dockDrop = { record, x, y, drop ->
+                    val entry = record?.let { dockDesktopItem(it, drop && dockDrag.overBar(x, y)) }
+                    if (entry == null) {
+                        dockDrag.endExternal()
+                        false
+                    } else dockDrag.external(entry.instanceKey, x, y, drop, entry)
+                },
                 availableApps = {
                     val fallback = if (customization.displayMode == DesktopDisplayMode.Android) {
                         listOf(settingsApp(), agentApp())
@@ -304,6 +311,23 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
         rootLayer.addView(dragTarget, FrameLayout.LayoutParams(-1, -1))
         dragTarget.setOnDragListener { target, event ->
             val appDrag = event.localState as? MobileDrawerDrag
+            val fileDrag = event.localState as? DesktopFileDrag
+            if (event.action == android.view.DragEvent.ACTION_DRAG_ENDED ||
+                event.action == android.view.DragEvent.ACTION_DRAG_EXITED) dockDrag.endExternal()
+            if (event.action == android.view.DragEvent.ACTION_DRAG_LOCATION ||
+                event.action == android.view.DragEvent.ACTION_DROP) {
+                target.getLocationOnScreen(dragOrigin)
+                val sx = event.x + dragOrigin[0]
+                val sy = event.y + dragOrigin[1]
+                if (dockDrag.overBar(sx, sy)) {
+                    val commit = event.action == android.view.DragEvent.ACTION_DROP
+                    if (fileDrag != null && handleDockFileTarget(fileDrag, sx, sy, commit)) {
+                        return@setOnDragListener !commit || fileDrag.desktopRecordId != null
+                    }
+                    val entry = appDrag?.app ?: fileDrag?.let { dockFile(it.path, it.title, commit) }
+                    if (entry != null) return@setOnDragListener dockDrag.external(entry.instanceKey, sx, sy, commit, entry)
+                } else dockDrag.endExternal()
+            }
             if (appDrag != null) {
                 return@setOnDragListener when (event.action) {
                     android.view.DragEvent.ACTION_DRAG_STARTED -> {
@@ -322,6 +346,15 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                     }
                     android.view.DragEvent.ACTION_DRAG_ENDED -> {
                         launcherPanel.animate().cancel()
+                        if (customization.displayMode == DesktopDisplayMode.Desktop) {
+                            dockState.edgeRevealed = false
+                            if (!event.result && launcherIsFullscreen()) {
+                                desktopItemLayer.visibility = View.INVISIBLE
+                                launcherChromeSuppressed = true
+                                setDesktopChromeSuppressed(true)
+                            }
+                            updateDockAutoVisibility()
+                        }
                         if (event.result) {
                             hideLauncher()
                         } else {
@@ -649,6 +682,8 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         clearStartMenuBackdrop()
         bottomBarInfo?.dismiss()
         hideDockWindowPreview()
+        dockState.gallery?.clear()
+        dockState.gallery = null
         dockPreviewPopup?.let {
             it.animate().cancel()
             dockPreviewThumb?.let(NiriWindowMotion::unbindPreview)

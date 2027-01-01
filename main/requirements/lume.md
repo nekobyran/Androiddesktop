@@ -44,3 +44,14 @@
 Android 12 的 BRQ-AN00 在独立显示上运行 ARM64 测试包。顶栏、Dock 和全屏启动台均提交了液态玻璃画面。录屏中悬停放大后约 367 毫秒归位，全屏启动台打开约 233 毫秒、关闭约 351 毫秒。测试包未获 Shizuku 授权，未验证外部应用的 Core 操作。此次手机测试未覆盖窗口模式反向和键盘聚焦。
 
 按手机默认尺寸另测了物理半径 68 像素的两组 Dock。892 × 200 静止、1006 × 200 悬停时，相对上游的 50% 透明度轮廓偏差都是 0 像素。两组分别有 100 和 99 个像素存在颜色或透明度差异，最大通道差分别为 3 和 1。窗口模式单独在 1.0.7 调试包上测试，玻璃跟随窗口的 1184 × 624 边界，打开、关闭后均可回到桌面。
+
+## 1.1.7 Dock 操作
+
+以 [LumeDesktop Dock](https://github.com/HloongDev/Lumedesktop/blob/1883ecf9f3d69cd0bcfb52edbc2312d6b21b1d6f/native-rebuild/platform/windows/dock/dock_window.cpp) 和 [窗口回调](https://github.com/HloongDev/Lumedesktop/blob/1883ecf9f3d69cd0bcfb52edbc2312d6b21b1d6f/native-rebuild/apps/shell/dock_session.cpp) 的交互行为为参照。Android 端独立实现，拖动会话的生命周期也参考了 [Launcher3 DragController](https://github.com/Launcher3-dev/Launcher3/blob/master/src/com/android/launcher3/dragndrop/DragController.java) 的按下、拖放和取消分工。没有移植上游的窗口过程、Shell 菜单或文件操作代码。
+
+- 鼠标左键或手指按住图标开始移动。任一轴超出 5 dp 与系统拖动阈值的较大者才开始拖动。拖影按原抓取点跟随，放大到 1.12 倍，上抬 12 dp。取消、失焦或 Esc 不提交位置。
+- 固定项在固定区排序，保存应用及安卓用户身份。运行区顺序仅在当前会话有效，跨过分隔线可按位置固定。移到 Dock 外超过 36 dp 后松开会移除固定快捷方式，运行项则通过现有关闭流程请求关闭对应窗口。未保存内容仍由对应应用确认。
+- 外部拖入按静止位置插入。内部重排按当前预览顺序的目标中心判定，动画中的位移不会改变插槽。Rust 负责落点、分区和让位计算。Android 负责手势、绘制、菜单和系统拖放。
+- 右键或触屏长按松开显示菜单。可建收纳，将固定图标拖入其中，再单独打开或移出。普通图标重叠只改变排序，不合并成收纳。文件固定为引用，桌面回收站仅移除桌面引用，不自动删除原文件。
+- 点击前台应用会最小化该应用的可见窗口，再次点击恢复同组，最后恢复原前台窗口。单独从预览恢复的窗口退出该组。预览停留 500 ms 后显示，离开保留 350 ms。卡片支持逐窗切换、请求关闭和箭头或滚轮翻页。
+- Windows 开始菜单、Shell 扩展与 Lume 管理器不是 Android 组件。Android 使用已有启动台、设置页、应用信息以及桌面文件管理器。设备没有给外部应用窗口授权时，使用内置窗口验证 Dock 本身。

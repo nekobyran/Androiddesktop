@@ -660,7 +660,13 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
         var lastClickAt = 0L
         var dragTouchX = 0
         var dragTouchY = 0
-        if (customization.displayMode == DesktopDisplayMode.Android) {
+        val mobile = customization.displayMode == DesktopDisplayMode.Android
+        fun menu() {
+            if (mobile) showMobileLauncherItemMenu(app, target)
+            else showLauncherItemMenu(app, target)
+        }
+        target.setOnContextClickListener { menu(); true }
+        run {
             val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
             var downRawX = 0f
             var downRawY = 0f
@@ -679,6 +685,8 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                         touchActive = true
                         longPressReady = false
                         dragStarted = false
+                        if (!mobile && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+                            target.parent?.requestDisallowInterceptTouchEvent(true)
                         downRawX = event.rawX
                         downRawY = event.rawY
                         val origin = IntArray(2).also(launchAnchor::getLocationOnScreen)
@@ -689,7 +697,7 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                             .setInterpolator(MotionTokens.EaseOut).start()
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (longPressReady && !dragStarted) {
+                        if ((longPressReady || (!mobile && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)) && !dragStarted) {
                             val dx = event.rawX - downRawX
                             val dy = event.rawY - downRawY
                             if (dx * dx + dy * dy > touchSlop * touchSlop) {
@@ -712,7 +720,7 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                             .setInterpolator(MotionTokens.EaseOut).start()
                         resetGesture()
                         if (showMenu) {
-                            showMobileLauncherItemMenu(app, target)
+                            menu()
                             return@setOnTouchListener true
                         }
                     }
@@ -728,7 +736,7 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
             target.setOnLongClickListener {
                 if (!touchActive) {
                     // 无障碍长按没有后续触摸事件，直接弹出菜单。
-                    showMobileLauncherItemMenu(app, target)
+                    menu()
                 } else {
                     longPressReady = true
                     // GridView 会在移动超过阈值时接管滚动；长按成立后先锁住父级，
@@ -736,12 +744,6 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                     target.parent?.requestDisallowInterceptTouchEvent(true)
                     target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 }
-                true
-            }
-        } else {
-            AppMotion.installPressFeedback(target)
-            target.setOnLongClickListener {
-                showLauncherItemMenu(app, target)
                 true
             }
         }
@@ -780,7 +782,13 @@ private fun MainActivity.DesktopHost.startMobileDrawerDrag(
     )
     if (started && isLauncherPanelInitialized) {
         // 拖动期间先撤掉背景模糊，让桌面落点保持清晰；取消时再恢复。
-        disableMobileDrawerBlurForDrag()
+        if (customization.displayMode == DesktopDisplayMode.Android) disableMobileDrawerBlurForDrag()
+        else {
+            applyLauncherBlur(false, animate = false)
+            restoreDesktopChromeAfterLauncher()
+            dockState.edgeRevealed = true
+            updateDockAutoVisibility()
+        }
         // 拖拽源必须在整个拖拽期间保持 attached；只把抽屉淡到近乎透明，
         // 真正的关闭交给落点接收后的 ACTION_DRAG_ENDED。
         launcherPanel.animate().cancel()
