@@ -472,11 +472,12 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
 
         val style = customization.bottomBarSurfaceStyle
         val effects = customization.surfaces
-        val blurEnabled = effects.blurEnabled && (style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
+        val blurEnabled = effects.blurEnabled && style.blurred
         val requestedAlpha = effects.alpha(customization.bottomBarOpacityPercent)
         val surfaceColor = when (style) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.58f).toInt().coerceIn(0, 255))
             DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
+            DesktopSurfaceStyle.Liquid -> ColorUtils.setAlphaComponent(Material3Tokens.Surface, requestedAlpha / 8)
             DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
             DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, effects.alpha())
         }
@@ -493,7 +494,12 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
                 background = Material3Tokens.surface(if (blurEnabled) Color.TRANSPARENT else surfaceColor, scaled(15), borderColor, 1)
                 if (blurEnabled) {
                     val target = if (effects.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
-                    val blurController = setupWith(target).setOverlayColor(surfaceColor)
+                    if (style == DesktopSurfaceStyle.Liquid) {
+                        lensRadius = scaled(15).toFloat()
+                        glassScope = eightbitlab.com.blurview.GlassScope.BottomBar
+                        studioOpacity = requestedAlpha / 255f
+                    }
+                    val blurController = setupWith(target, 1f, style == DesktopSurfaceStyle.Acrylic).setOverlayColor(surfaceColor)
                     blurController.setBlurRadius(scaled(if (style == DesktopSurfaceStyle.Acrylic) 30 else 22).toFloat())
                 }
                 val thickness = scaled(if (vertical) 58 else 56).coerceAtLeast(dp(if (vertical) 58 else 56))

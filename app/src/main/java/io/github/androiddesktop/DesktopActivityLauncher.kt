@@ -26,6 +26,9 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.inputmethod.InputMethodManager
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import androidx.core.view.doOnDetach
 import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.ImageView
@@ -53,7 +56,10 @@ internal class DesktopActivityLauncherState {
     lateinit var launcherCountView: TextView
     var launcherChromeBlurAnimator: ValueAnimator? = null
     var launcherEffectSource: View? = null
+    var launcherBlurSuspendedForScroll = false
+    var launcherBlurRestoreRunnable: Runnable? = null
     var mobileDrawerBlurView: BlurView? = null
+    var launchLens: eightbitlab.com.blurview.CroppedBlurView? = null
     var mobileDrawerBlurController: BlurViewFacade? = null
     var launcherAppsLoading = false
     var launcherAppsRefreshPending = false
@@ -82,6 +88,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 val surfaceColor = when (customization.launcherSurfaceStyle) {
                     DesktopSurfaceStyle.Gaussian -> tint(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 72 else 196)
                     DesktopSurfaceStyle.Acrylic -> tint(Material3Tokens.SurfaceContainerHigh, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 108 else 220)
+                    DesktopSurfaceStyle.Liquid -> Color.TRANSPARENT
                     DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
                     DesktopSurfaceStyle.Solid -> tint(Material3Tokens.SurfaceContainerHigh, 255)
                 }
@@ -92,7 +99,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                         tint(Material3Tokens.Surface, 96),
                     )
                 } else if (launcherIsFullscreen()) {
-                    android.graphics.drawable.ColorDrawable(tint(Material3Tokens.Surface, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 34 else 118))
+                    android.graphics.drawable.ColorDrawable(surfaceColor)
                 } else {
                     Material3Tokens.surface(
                         surfaceColor,
@@ -134,9 +141,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
             }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dp(2) })
             panel.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply {
                 topMargin = dp(if (fullscreenLauncher) 0 else 8)
-                // 参考图：胶囊底边到首行图标约为 30dp（y 50→90px @2513x1309），卡片顶部相对胶囊底边 22.5dp，
-                // 与参考 22.1dp 对齐；再大就会把整块网格整体压低 1.5%H 以上。
-                bottomMargin = dp(if (fullscreenLauncher) 6 else 8)
+                bottomMargin = dp(if (wallpaperLauncher) 20 else 8)
             })
 
             val panelWidthDp = if (fullscreenLauncher) {
@@ -144,7 +149,8 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
             } else {
                 customization.launcherWindowWidthDp.toFloat()
             }
-            val pillWidthDp = (panelWidthDp * 0.125f).coerceIn(if (layoutMetrics.compactPhone) 148f else 170f, 340f)
+            val pillWidthDp = if (mobileLauncher) (panelWidthDp * 0.125f).coerceIn(148f, 340f)
+                else (panelWidthDp - 96f).coerceIn(160f, if (launcherIsFullscreen()) 320f else 640f)
             val pillFillColor = if (wallpaperLauncher) {
                 ColorUtils.setAlphaComponent(Color.WHITE, 26)
             } else {
@@ -227,7 +233,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 launcherSearchInput.requestFocus()
                 getSystemService(InputMethodManager::class.java)?.showSoftInput(launcherSearchInput, InputMethodManager.SHOW_IMPLICIT)
             }
-            header.addView(searchPill, FrameLayout.LayoutParams(dp(pillWidthDp.toInt()), dp(if (layoutMetrics.compactPhone) 24 else 22), Gravity.CENTER))
+            header.addView(searchPill, FrameLayout.LayoutParams(dp(pillWidthDp.toInt()), dp(if (mobileLauncher) 24 else 36), Gravity.CENTER))
             if (customization.displayMode == DesktopDisplayMode.Android) {
                 mobileLibrary.bindSearch(launcherSearchInput)
                 panel.addView(mobileLibrary.buildControls())
@@ -236,8 +242,8 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
 
             launcherContentHost = FrameLayout(this)
             launcherPagedAdapter = LauncherPagedGridAdapter(
-                rowsProvider = { customization.launcherRows },
-                columnsProvider = { customization.launcherColumns },
+                rowsProvider = { launchGridRows() },
+                columnsProvider = { launchGridColumns() },
                 surfaceStyleProvider = { customization.launcherSurfaceStyle },
                 fullscreenProvider = { launcherIsFullscreen() },
                 tileFactory = { app, existing ->
@@ -250,7 +256,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 adapter = launcherPagedAdapter
                 (getChildAt(0) as? RecyclerView)?.apply {
                     clipToPadding = false
-                    setPadding(dp(18), dp(6), dp(18), dp(6))
+                    if (mobileLauncher) setPadding(dp(18), dp(6), dp(18), dp(6))
                     overScrollMode = View.OVER_SCROLL_NEVER
                 }
                 val pageTransformer = CompositePageTransformer().apply {
@@ -265,7 +271,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                         }
                     }
                 }
-                setPageTransformer(pageTransformer)
+                if (mobileLauncher) setPageTransformer(pageTransformer)
                 registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
                     override fun onPageSelected(position: Int) {
                         updateLauncherPageIndicator(position)
@@ -287,6 +293,20 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 if (mobileLauncher) setPadding(dp(4), dp(4), dp(4), dp(8))
                 else setPadding(0, 0, dp(52), 0)
                 adapter = launcherListAdapter
+                setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+                    override fun onScrollStateChanged(view: android.widget.AbsListView, scrollState: Int) {
+                        if (!customization.launcherScrollBlurSuspensionEnabled) return
+                        when (scrollState) {
+                            android.widget.AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL,
+                            android.widget.AbsListView.OnScrollListener.SCROLL_STATE_FLING -> suspendLauncherBackdropBlur()
+                            android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE -> {
+                                if (launcherState.launcherBlurSuspendedForScroll) scheduleLauncherBlurRestore()
+                            }
+                        }
+                    }
+
+                    override fun onScroll(view: android.widget.AbsListView, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
+                })
             }
             launcherAlphabetNav = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -313,7 +333,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
 
             launcherPageIndicator = text("", 10f, color = Material3Tokens.OnSurfaceVariant).apply { gravity = Gravity.CENTER }
             panel.addView(launcherPageIndicator, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
-            panel.addView(
+            if (mobileLauncher) panel.addView(
                 text(
                     if (mobileLauncher) hostActivity.desktopText("点击打开 · 长按并拖到桌面") else hostActivity.desktopText("点击打开 · 长按：卸载 / 重命名 / 更换图标 / 添加到 Dock"),
                     if (layoutMetrics.compactPhone) 9f else 10.5f,
@@ -325,6 +345,22 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
             return panel
         }
     }
+}
+
+private fun MainActivity.DesktopHost.launchGridColumns(): Int = with(hostActivity) {
+    if (customization.displayMode == DesktopDisplayMode.Android) return customization.launcherColumns
+    val width = resources.displayMetrics.widthPixels / resources.displayMetrics.density
+    val available = if (launcherIsFullscreen()) width - maxOf(72f, width * 0.20f)
+        else minOf(width - 48f, customization.launcherWindowWidthDp.toFloat()) - 108f
+    (available / (customization.launcherIconSizeDp + 32)).toInt().coerceIn(1, customization.launcherColumns)
+}
+
+private fun MainActivity.DesktopHost.launchGridRows(): Int = with(hostActivity) {
+    if (customization.displayMode == DesktopDisplayMode.Android) return customization.launcherRows
+    if (!launcherIsFullscreen()) return minOf(3, customization.launcherRows)
+    val height = resources.displayMetrics.heightPixels / resources.displayMetrics.density
+    val available = height - 126f - (height * 0.14f).coerceIn(96f, 144f)
+    (available / (customization.launcherIconSizeDp + 64)).toInt().coerceIn(1, customization.launcherRows)
 }
 
 internal fun MainActivity.DesktopHost.launcherPanelLayoutParams(): FrameLayout.LayoutParams {
@@ -497,8 +533,8 @@ private fun MainActivity.DesktopHost.launcherFirstScreenItemCount(): Int {
                 }.coerceAtLeast(dp(64))
                 return (availableHeight / dp(64)).coerceAtLeast(1)
             }
-            val rows = customization.launcherRows.coerceIn(2, 8)
-            val columns = customization.launcherColumns.coerceIn(3, 12)
+            val rows = launchGridRows()
+            val columns = launchGridColumns()
             return rows * columns
         }
     }
@@ -1171,11 +1207,14 @@ internal fun MainActivity.DesktopHost.toggleLauncher(forceVisible: Boolean? = nu
                 refreshLauncherApps(launcherSearchInput.text?.toString().orEmpty())
                 applyLauncherBlur(true)
                 if (launcherIsFullscreen()) {
+                    if (customization.displayMode == DesktopDisplayMode.Desktop) desktopItemLayer.visibility = View.INVISIBLE
                     launcherChromeSuppressed = true
                     setDesktopChromeSuppressed(true)
                 }
-                            AppMotion.showLaunchpad(launcherPanel)
-                animateLauncherContentIn()
+                AppMotion.showLaunchpad(
+                    launcherPanel, launcherIsFullscreen(),
+                    transparent = customization.launcherSurfaceStyle == DesktopSurfaceStyle.Transparent,
+                )
 
                 launcherPanel.postOnAnimation {
                     val elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
@@ -1208,7 +1247,7 @@ internal fun MainActivity.DesktopHost.hideLauncher(onHidden: () -> Unit = {}, on
                     ?.hideSoftInputFromWindow(launcherSearchInput.windowToken, 0)
                 launcherSearchInput.clearFocus()
             }
-            AppMotion.hideLaunchpad(launcherPanel, onCancelled) {
+            AppMotion.hideLaunchpad(launcherPanel, launcherIsFullscreen(), onCancelled) {
                 applyLauncherBlur(false)
                 onHidden()
             }
@@ -1223,6 +1262,7 @@ private fun MainActivity.DesktopHost.restoreDesktopChromeAfterLauncher() {
     with(hostActivity) {
         if (!launcherChromeSuppressed) return
         launcherChromeSuppressed = false
+        if (isDesktopItemLayerInitialized) desktopItemLayer.visibility = View.VISIBLE
         if (voyageWorkbench?.isOpen() != true) setDesktopChromeSuppressed(false)
     }
 }
@@ -1295,7 +1335,47 @@ private fun MainActivity.DesktopHost.disableMobileDrawerBlurForDrag() {
     }
 }
 
-internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
+private fun MainActivity.DesktopHost.suspendLauncherBackdropBlur() {
+    with(launcherState) {
+        if (launcherBlurSuspendedForScroll || !isLauncherPanelInitialized || launcherPanel.visibility != View.VISIBLE) return
+        cancelLauncherBlurRestore()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val source = launcherEffectSource ?: return
+            launcherBlurAnimator?.cancel()
+            launcherBlurAnimator = null
+            source.setRenderEffect(null)
+            if (!customization.surfaces.wallpaperOnly) applyLauncherChromeBlur(null)
+        } else {
+            if (mobileDrawerBlurView?.visibility != View.VISIBLE) return
+            mobileDrawerBlurController?.setBlurEnabled(false)
+        }
+        launcherBlurSuspendedForScroll = true
+    }
+}
+
+private fun MainActivity.DesktopHost.cancelLauncherBlurRestore() {
+    with(launcherState) {
+        launcherBlurRestoreRunnable?.let { if (isLauncherPanelInitialized) launcherPanel.removeCallbacks(it) }
+        launcherBlurRestoreRunnable = null
+    }
+}
+
+private fun MainActivity.DesktopHost.scheduleLauncherBlurRestore() {
+    with(launcherState) {
+        if (!isLauncherPanelInitialized) return
+        cancelLauncherBlurRestore()
+        val restore = Runnable {
+            launcherBlurRestoreRunnable = null
+            if (launcherBlurSuspendedForScroll && launcherPanel.visibility == View.VISIBLE) {
+                applyLauncherBlur(true, animate = false)
+            }
+        }
+        launcherBlurRestoreRunnable = restore
+        launcherPanel.postDelayed(restore, 700L)
+    }
+}
+
+internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animate: Boolean = true) {
     with(launcherState) {
         with(hostActivity) {
             if (!isDesktopBlurTargetInitialized) return
@@ -1304,6 +1384,8 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
             launcherBlurAnimator = null
             launcherChromeBlurAnimator?.cancel()
             launcherChromeBlurAnimator = null
+            cancelLauncherBlurRestore()
+            launcherBlurSuspendedForScroll = false
             val mobile = customization.displayMode == DesktopDisplayMode.Android
             val launcherStyle = customization.launcherSurfaceStyle
             // 移动抽屉固定高斯，不受桌面模式的 Solid / Transparent 影响。
@@ -1312,6 +1394,49 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
             // 顶栏 / Dock 是 desktopBlurTarget 的兄弟视图，必须单独模糊，否则会锐利地浮在模糊背板之上。
             refreshLauncherBlurChromeViews()
             if (!mobile) hideMobileDrawerBlurView()
+            if (Build.VERSION.SDK_INT >= 31) launcherEffectSource?.setRenderEffect(null)
+            launcherEffectSource = null
+            launchLens?.let { (it.parent as ViewGroup).removeView(it) }
+            launchLens = null
+            if (wantsBlur && !mobile && (Build.VERSION.SDK_INT < 31 ||
+                    launcherStyle == DesktopSurfaceStyle.Liquid)) {
+                val target = if (customization.surfaces.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
+                val parent = target.parent as ViewGroup
+                val glass = eightbitlab.com.blurview.CroppedBlurView(this)
+                val windowGlass = !launcherIsFullscreen() && launcherStyle == DesktopSurfaceStyle.Liquid
+                if (launcherStyle == DesktopSurfaceStyle.Liquid) {
+                    glass.lensRadius = dp(if (windowGlass) 30 else 34).toFloat()
+                }
+                glass.setupWith(target, 1f, launcherStyle == DesktopSurfaceStyle.Acrylic)
+                    .setBlurRadius(dp(customization.launcherBlurRadiusDp).toFloat())
+                if (windowGlass) {
+                    val panel = launcherPanel
+                    glass.elevation = panel.elevation
+                    val track = ViewTreeObserver.OnPreDrawListener {
+                        glass.translationX = panel.translationX
+                        glass.translationY = panel.translationY
+                        glass.scaleX = panel.scaleX
+                        glass.scaleY = panel.scaleY
+                        glass.alpha = panel.alpha
+                        true
+                    }
+                    panel.viewTreeObserver.addOnPreDrawListener(track)
+                    rootLayer.addView(glass, rootLayer.indexOfChild(panel),
+                        FrameLayout.LayoutParams(panel.layoutParams as FrameLayout.LayoutParams))
+                    val resize = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        glass.layoutParams = FrameLayout.LayoutParams(panel.layoutParams as FrameLayout.LayoutParams)
+                    }
+                    panel.addOnLayoutChangeListener(resize)
+                    glass.doOnDetach {
+                        panel.removeOnLayoutChangeListener(resize)
+                        panel.viewTreeObserver.removeOnPreDrawListener(track)
+                    }
+                } else {
+                    parent.addView(glass, parent.indexOfChild(target) + 1, FrameLayout.LayoutParams(-1, -1))
+                }
+                launchLens = glass
+                return
+            }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 if (mobile) {
                     // Android 12 以下没有 RenderEffect，复用项目已有的 BlurView 做真实高斯。
@@ -1333,8 +1458,6 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
                 applyLauncherChromeBlur(null)
                 return
             }
-            launcherEffectSource?.setRenderEffect(null)
-            launcherEffectSource = null
             if (!wantsBlur) {
                 desktopBlurTarget.alpha = 1f
                 applyLauncherChromeBlur(null)
@@ -1347,8 +1470,9 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
             val radius = (dp(customization.launcherBlurRadiusDp).toFloat() * styleScale).coerceAtLeast(1f)
             desktopBlurTarget.alpha = 1f
             if (wallpaperOnly) applyLauncherChromeBlur(null)
-            if (AppMotion.reducedMotion(this)) {
-                source.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
+            fun backdrop(amount: Float) = RenderEffect.createBlurEffect(amount, amount, Shader.TileMode.CLAMP)
+            if (AppMotion.reducedMotion(this) || !animate) {
+                source.setRenderEffect(backdrop(radius))
                 if (!wallpaperOnly) applyLauncherChromeBlur(radius)
                 return
             }
@@ -1362,7 +1486,7 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
                     val currentRadius = (radius * fraction).coerceAtLeast(0f)
                     source.setRenderEffect(
                         currentRadius.takeIf { it > 0f }?.let {
-                            RenderEffect.createBlurEffect(it, it, Shader.TileMode.CLAMP)
+                            backdrop(it)
                         },
                     )
                     if (!wallpaperOnly) applyLauncherChromeBlur(currentRadius)
@@ -1374,37 +1498,9 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean) {
     }
 }
 
-private fun MainActivity.DesktopHost.animateLauncherContentIn() {
-    with(launcherState) {
-        with(hostActivity) {
-            if (!isLauncherContentHostInitialized) return
-            val host = launcherContentHost
-            host.animate().cancel()
-            if (AppMotion.reducedMotion(this)) {
-                host.alpha = 1f
-                host.scaleX = 1f
-                host.scaleY = 1f
-                return
-            }
-            host.alpha = 0f
-            host.scaleX = 1.10f
-            host.scaleY = 1.10f
-            host.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setStartDelay(72L)
-                .setDuration(210L)
-                .setInterpolator(MotionTokens.EaseOut)
-                .withLayer()
-                .start()
-        }
-    }
-}
-
 private fun MainActivity.DesktopHost.prewarmLauncherIcons(apps: List<DesktopApp>) {
     with(hostActivity) {
-        val pageSize = (customization.launcherRows * customization.launcherColumns).coerceAtLeast(1)
+        val pageSize = (launchGridRows() * launchGridColumns()).coerceAtLeast(1)
         val head = apps.take((pageSize * 3).coerceAtLeast(24))
         if (head.isEmpty()) return
         // 需求 04：用并发预取器优先跑首屏图标，再全量补齐。

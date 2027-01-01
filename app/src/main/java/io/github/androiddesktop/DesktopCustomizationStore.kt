@@ -18,7 +18,12 @@ enum class DesktopSurfaceStyle {
     Acrylic,
     Transparent,
     Solid,
+    Liquid,
 }
+
+internal val DesktopSurfaceStyle.blurred: Boolean
+    get() = this == DesktopSurfaceStyle.Gaussian || this == DesktopSurfaceStyle.Acrylic || this == DesktopSurfaceStyle.Liquid
+
 
 enum class DesktopStartMenuStyle {
     Windows11,
@@ -266,9 +271,11 @@ data class DesktopCustomization(
     val launcherPresentation: DesktopLauncherPresentation = DesktopLauncherPresentation.Fullscreen,
     val launcherLayoutMode: DesktopLauncherLayoutMode = DesktopLauncherLayoutMode.PagedGrid,
     val launcherColumns: Int = 7,
-        val launcherRows: Int = 4,
-    val launcherIconSizeDp: Int = 124,
+        val launcherRows: Int = 5,
+    val launcherIconSizeDp: Int = 52,
     val launcherShowLabels: Boolean = true,
+    /** 启动台滑动期间暂卸整屏模糊采样，耗尽惯性滚动后无动画恢复。 */
+    val launcherScrollBlurSuspensionEnabled: Boolean = true,
     /** 移动模式桌面图标网格的列数与行数（用户可改，默认 6 × 6）。 */
     val desktopColumns: Int = 6,
     val desktopRows: Int = 6,
@@ -277,29 +284,29 @@ data class DesktopCustomization(
     val launcherWindowHeightDp: Int = 640,
     val launcherSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     val dockDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
-    val dockSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
-    val dockSizePercent: Int = 112,
-        val dockOpacityPercent: Int = 84,
+    val dockSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Liquid,
+    val dockSizePercent: Int = 100,
+        val dockOpacityPercent: Int = 100,
         val dockBlurRadiusDp: Int = 18,
-    val dockOffsetDp: Int = 10,
+    val dockOffsetDp: Int = 0,
     val dockHoverStyle: DesktopDockHoverStyle = DesktopDockHoverStyle.GlowScale,
-    val dockHoverScalePercent: Int = 200,
-    val dockHoverRadiusPercent: Int = 325,
-    val dockHoverLiftPercent: Int = 20,
-    val dockHoverGlowPercent: Int = 58,
+    val dockHoverScalePercent: Int = 150,
+    val dockHoverRadiusPercent: Int = 280,
+    val dockHoverLiftPercent: Int = 0,
+    val dockHoverGlowPercent: Int = 0,
     val dockHoverAnimationMs: Int = 85,
-    val dockSeparatorThicknessDp: Int = 1,
-    val dockSeparatorLengthPercent: Int = 56,
-    val dockSeparatorOpacityPercent: Int = 36,
+    val dockSeparatorThicknessDp: Int = 2,
+    val dockSeparatorLengthPercent: Int = 76,
+    val dockSeparatorOpacityPercent: Int = 70,
     val dockSeparatorMarginDp: Int = 5,
-    val dockIconSpacingDp: Int = 8,
+    val dockIconSpacingDp: Int = 10,
     val dockEdgeMarginDp: Int = 10,
-    val dockIconSizeDp: Int = 60,
+    val dockIconSizeDp: Int = 58,
     val dockIconScaledSizeDp: Int = 108,
     val dockIconGlowPercent: Int = 58,
     val dockIconBackgroundGlowPercent: Int = 34,
     val dockIconBackgroundGlowColorRgb: Int = 0x9FD8FF,
-    val dockReflectionPercent: Int = 42,
+    val dockReflectionPercent: Int = 0,
     val dockReflectionGapDp: Int = 2,
     val dockIdleDelayMs: Int = 600,
     val dockPreviewWidthDp: Int = 200,
@@ -403,6 +410,7 @@ class DesktopCustomizationStore(context: Context) {
 
     fun load(): DesktopCustomization {
         migrateLegacyWindowTransitions()
+        migrateDockDefaults()
         val finderCornerRadius = normalizedInt(PREF_FINDER_CORNER_RADIUS, DesktopCustomization.Default.finderCornerRadiusDp, SETTING_FINDER_CORNER_RADIUS_DP)
         val finderOpacity = prefs.getInt(PREF_FINDER_OPACITY, DesktopCustomization.Default.finderOpacityPercent).coerceIn(20, 100)
         val finderSurface = surfaceStyleValue(PREF_FINDER_SURFACE_STYLE, DesktopCustomization.Default.finderSurfaceStyle)
@@ -485,6 +493,7 @@ class DesktopCustomizationStore(context: Context) {
                 launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
         launcherIconSizeDp = normalizedInt(PREF_LAUNCHER_ICON_SIZE, DesktopCustomization.Default.launcherIconSizeDp, SETTING_LAUNCHER_ICON_SIZE_DP),
         launcherShowLabels = prefs.getBoolean(PREF_LAUNCHER_SHOW_LABELS, DesktopCustomization.Default.launcherShowLabels),
+        launcherScrollBlurSuspensionEnabled = prefs.getBoolean(PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION, DesktopCustomization.Default.launcherScrollBlurSuspensionEnabled),
         desktopColumns = normalizedInt(PREF_DESKTOP_COLUMNS, DesktopCustomization.Default.desktopColumns, SETTING_DESKTOP_COLUMNS),
         desktopRows = normalizedInt(PREF_DESKTOP_ROWS, DesktopCustomization.Default.desktopRows, SETTING_DESKTOP_ROWS),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
@@ -589,6 +598,33 @@ class DesktopCustomizationStore(context: Context) {
         )
     }
 
+    private fun migrateDockDefaults() {
+        if (!prefs.getBoolean("lume_separator_v2", false)) {
+            val migration = prefs.edit()
+            val previous = prefs.getInt(PREF_DOCK_SEPARATOR_LENGTH, 76) to prefs.getInt(PREF_DOCK_SEPARATOR_OPACITY, 70)
+            if (prefs.getInt(PREF_DOCK_SEPARATOR_THICKNESS, 1) == 1 &&
+                prefs.getInt(PREF_DOCK_SEPARATOR_MARGIN, 5) == 5 &&
+                (previous == (56 to 36) || previous == (76 to 70))) {
+                migration.remove(PREF_DOCK_SEPARATOR_THICKNESS)
+            }
+            migration.putBoolean("lume_separator_v2", true).apply()
+        }
+        if (prefs.getBoolean("lume_dock_defaults_v1", false)) return
+        val changes = prefs.edit()
+        fun resetGroup(vararg old: Pair<String, Int>) {
+            if (old.all { (key, value) -> prefs.getInt(key, value) == value }) {
+                old.forEach { (key, _) -> changes.remove(key) }
+            }
+        }
+        resetGroup(PREF_DOCK_SIZE to 112, PREF_DOCK_ICON_SIZE to 60, PREF_DOCK_ICON_SPACING to 8,
+            PREF_DOCK_OFFSET to 10, PREF_DOCK_REFLECTION to 42)
+        resetGroup(PREF_DOCK_SEPARATOR_LENGTH to 56, PREF_DOCK_SEPARATOR_OPACITY to 36)
+        resetGroup(PREF_DOCK_HOVER_SCALE to 200, PREF_DOCK_HOVER_RADIUS to 325,
+            PREF_DOCK_HOVER_LIFT to 20, PREF_DOCK_HOVER_GLOW to 58)
+        resetGroup(PREF_LAUNCHER_ICON_SIZE to 124, PREF_LAUNCHER_ROWS to 4)
+        changes.putBoolean("lume_dock_defaults_v1", true).apply()
+    }
+
     private fun migrateLegacyWindowTransitions() {
         if (prefs.getBoolean(PREF_NIRI_TRANSITION_MIGRATED, false)) return
         val open = enumValue(
@@ -688,6 +724,7 @@ class DesktopCustomizationStore(context: Context) {
                         .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
             .putInt(PREF_LAUNCHER_ICON_SIZE, value.launcherIconSizeDp)
             .putBoolean(PREF_LAUNCHER_SHOW_LABELS, value.launcherShowLabels)
+            .putBoolean(PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION, value.launcherScrollBlurSuspensionEnabled)
             .putInt(PREF_DESKTOP_COLUMNS, value.desktopColumns)
             .putInt(PREF_DESKTOP_ROWS, value.desktopRows)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
@@ -1037,6 +1074,7 @@ class DesktopCustomizationStore(context: Context) {
                 const val PREF_LAUNCHER_ROWS = "launcher_rows"
         const val PREF_LAUNCHER_ICON_SIZE = "launcher_icon_size_dp"
         const val PREF_LAUNCHER_SHOW_LABELS = "launcher_show_labels"
+        const val PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION = "launcher_scroll_blur_suspension"
         const val PREF_DESKTOP_COLUMNS = "desktop_columns"
         const val PREF_DESKTOP_ROWS = "desktop_rows"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"

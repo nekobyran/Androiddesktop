@@ -1179,6 +1179,8 @@
     fn dock_interaction_is_symmetric_and_reflows_neighbors_away_from_hover() {
         let layout = dock_interaction_layout(
             5,
+            5,
+            0.0,
             2.5,
             48.0,
             DockInteractionSpec {
@@ -1208,9 +1210,29 @@
     }
 
     #[test]
+    fn dock_hover_keeps_spacing_across_the_running_separator() {
+        let spec = DockInteractionSpec {
+            style: 0,
+            max_scale_percent: 150,
+            radius_percent: 280,
+            lift_percent: 0,
+            glow_percent: 0,
+        };
+        let divider = 11.0 / 68.0;
+        let expected = 1.0 + 0.5 * (1.0 - (79.0_f32 / 190.4).powi(2)).powi(2);
+        for (pointer, peak, neighbor) in [(0.5, 0, 4), (1.5 + divider, 4, 0)] {
+            let layout = dock_interaction_layout(2, 1, divider, pointer, 58.0, spec).unwrap();
+            assert_eq!(layout[peak], 1.5);
+            assert!((layout[neighbor] - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn dock_interaction_presets_disable_optional_effects_without_disabling_reflow() {
         let scale_only = dock_interaction_layout(
             3,
+            3,
+            0.0,
             1.5,
             48.0,
             DockInteractionSpec {
@@ -1228,6 +1250,8 @@
 
         let disabled = dock_interaction_layout(
             3,
+            3,
+            0.0,
             1.5,
             48.0,
             DockInteractionSpec {
