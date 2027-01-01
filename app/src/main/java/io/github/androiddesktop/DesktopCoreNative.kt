@@ -129,6 +129,12 @@ object DesktopCoreNative {
     ): FloatArray
 
     @JvmStatic
+    external fun dockDragLayout(
+        centers: IntArray, source: Int, pinned: Int, pointer: Float, ghost: Float,
+        divider: Float, pitch: Float, outside: Boolean, external: Boolean,
+    ): IntArray
+
+    @JvmStatic
         external fun dockInteractionLayout(
         count: Int,
         separatorIndex: Int,

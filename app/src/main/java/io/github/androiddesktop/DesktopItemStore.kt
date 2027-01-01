@@ -504,6 +504,7 @@ class DesktopItemHost(
     private val onOpenTrash: () -> Unit = {},
     private val onTrashChanged: () -> Unit = {},
     private val onArchiveDesktopFiles: ((List<String>) -> Unit)? = null,
+    private val dockDrop: (View, DesktopItemRecord?, Float, Float, Boolean) -> Boolean = { _, _, _, _, _ -> false },
 ) {
     private val preferredGap = dp(8)
     private val gridPadding = dp(12)
@@ -1731,6 +1732,9 @@ class DesktopItemHost(
                         beginDrag(view, recordId)
                     }
                     if (dragged) {
+                        if (!isMobileSelectionActive() && selectedIds.size <= 1) {
+                            dockDrop(view, currentRecord(recordId), event.rawX, event.rawY, false)
+                        }
                         val dx = rawDx / layer.scaleX.coerceAtLeast(0.01f)
                         val dy = rawDy / layer.scaleY.coerceAtLeast(0.01f)
                         // 拖动中图标被放大到 dragLiftScale，scaleX/Y 是围绕中心放大的，
@@ -1773,7 +1777,9 @@ class DesktopItemHost(
                         if (source != null) {
                             val bin = recycleBinView
                             val groupDrag = isMobileSelectionActive() && recordId in selectedIds
-                            if (!isMobileSelectionActive() && bin != null && view !== bin && isOverRecycleBin(bin, event.rawX, event.rawY)) {
+                            if (!isMobileSelectionActive() && selectedIds.size <= 1 && dockDrop(view, source, event.rawX, event.rawY, true)) {
+                                settleItem(view, startX, startY)
+                            } else if (!isMobileSelectionActive() && bin != null && view !== bin && isOverRecycleBin(bin, event.rawX, event.rawY)) {
                                 val moving = if (recordId in selectedIds && selectedIds.size > 1) {
                                     store.load().filter { it.parentFolderId == null && it.id in selectedIds }
                                 } else {
@@ -1810,6 +1816,7 @@ class DesktopItemHost(
                     if (!nativeFileDrag) setMobileRecycleBinVisible(false)
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    if (dragged) dockDrop(view, null, 0f, 0f, false)
                     if (dragged || !mobileDrag()) clearHoverAndGiveWay(recordId)
                     currentRecord(recordId)?.let { current ->
                         if (mobileDrag()) {

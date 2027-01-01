@@ -2215,3 +2215,31 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockWindo
         }
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockDragLayout(
+    mut env: JNIEnv,
+    _class: JClass,
+    centers: JIntArray,
+    source: jint,
+    pinned: jint,
+    pointer: jfloat,
+    ghost: jfloat,
+    divider: jfloat,
+    pitch: jfloat,
+    outside: jboolean,
+    external: jboolean,
+) -> jintArray {
+    let positions = match jni_read_int_array(&env, &centers) {
+        Ok(values) => values,
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", error);
+            return std::ptr::null_mut();
+        }
+    };
+    let plan = dock_windows::drag_layout(
+        &positions, source, pinned as usize, pointer, ghost, divider, pitch,
+        outside == JNI_TRUE, external == JNI_TRUE,
+    );
+    jni_int_array(&mut env, &plan, "dock drag")
+}

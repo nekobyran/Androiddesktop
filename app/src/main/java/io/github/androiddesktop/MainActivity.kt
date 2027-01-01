@@ -76,6 +76,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val windowRecovery = DesktopWindowRecovery(this)
         val tileDrag = NiriTileDrag(this)
         val dockState = DesktopActivityDockState()
+        val dockDrag = DockDrag(this)
         val launcherState = DesktopActivityLauncherState()
         var rootLayer by this@MainActivity::rootLayer
         val isRootLayerInitialized get() = this@MainActivity::rootLayer.isInitialized
@@ -159,10 +160,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         var dockIdleHideToken by this@MainActivity::dockIdleHideToken
         val dockMagnificationItems get() = this@MainActivity.dockMagnificationItems
         var dockPreviewPopup by this@MainActivity::dockPreviewPopup
-        var dockPreviewThumb by this@MainActivity::dockPreviewThumb
-        var dockPreviewTitle by this@MainActivity::dockPreviewTitle
         var dockPreviewWindowId by this@MainActivity::dockPreviewWindowId
-        var dockPreviewGeneration by this@MainActivity::dockPreviewGeneration
         val dockPreviewTimers get() = this@MainActivity.dockPreviewTimers
         var toolsPanel by this@MainActivity::toolsPanel
         val isToolsPanelInitialized get() = this@MainActivity::toolsPanel.isInitialized
@@ -417,11 +415,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val dockMagnificationItems = mutableListOf<DockMagnificationItem>()
     private var dockPreviewPopup: AttachedBarCard? = null
 
-    private var dockPreviewThumb: ImageView? = null
-    private var dockPreviewTitle: TextView? = null
 
     private var dockPreviewWindowId = -1
-    private var dockPreviewGeneration = 0
 
     private val dockPreviewTimers by lazy { DockPreviewTimers(rootLayer) }
     private lateinit var toolsPanel: View
@@ -1751,6 +1746,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && desktopHost.dockDrag.active) desktopHost.dockDrag.cancel()
         if (!hasFocus) {
             desktopHost.windowManagementState.pointer.reset()
             desktopHost.tileDrag.cancel()
@@ -1833,6 +1829,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desktopHost.dockDrag.active) {
+            if (event.action == KeyEvent.ACTION_DOWN) desktopHost.dockDrag.cancel()
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desktopHost.tileDrag.active) {
             if (event.action == KeyEvent.ACTION_DOWN) desktopHost.tileDrag.cancel()
             return true
@@ -2128,10 +2128,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (iconPreloaderDelegate.isInitialized()) iconPreloader.dispose()
         if (displayOutputControllerDelegate.isInitialized()) displayOutputController.dispose()
         desktopLayer.removeCallbacks(launcherStartup)
-        ++dockPreviewGeneration
+        desktopHost.dockState.gallery?.clear()
         dockPreviewWindowId = -1
         dockMinimizedThumbs.values.forEach(NiriWindowMotion::unbindPreview)
-        dockPreviewThumb?.let(NiriWindowMotion::unbindPreview)
         NiriWindowMotion.clearPreviews(cancelAnimations = true)
         if (::rootLayer.isInitialized) dockPreviewTimers.clear()
         if (::rootLayer.isInitialized) displayModeTransition.dispose()
