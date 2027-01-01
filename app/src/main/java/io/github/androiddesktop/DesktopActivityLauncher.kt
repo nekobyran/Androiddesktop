@@ -271,6 +271,14 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 }
                 if (mobileLauncher) setPageTransformer(pageTransformer)
                 registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                    override fun onPageScrollStateChanged(state: Int) {
+                        val moving = state != ViewPager2.SCROLL_STATE_IDLE
+                        launcherPagedAdapter.setScrolling(moving)
+                        val pages = launcherPager.getChildAt(0) as RecyclerView
+                        val layer = if (moving) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
+                        for (i in 0 until pages.childCount) pages.getChildAt(i).setLayerType(layer, null)
+                    }
+
                     override fun onPageSelected(position: Int) {
                         updateLauncherPageIndicator(position)
                         Log.i("AndroiddesktopLauncher", "pageSelected position=$position pages=${launcherPagedAdapter.itemCount}")
@@ -1498,7 +1506,7 @@ internal fun MainActivity.DesktopHost.applyIconTheme(reload: Boolean = false) {
     scheduleLauncherIconRefresh()
 }
 
-/** Coalesced full refresh after new icons land: at most one rebind per frame. */
+/** Coalesce icon arrivals and leave moving pages intact until the pager settles. */
 internal fun MainActivity.DesktopHost.scheduleLauncherIconRefresh() {
     with(launcherState) {
         with(hostActivity) {
@@ -1508,10 +1516,10 @@ internal fun MainActivity.DesktopHost.scheduleLauncherIconRefresh() {
                 rootLayer.postOnAnimation {
                     launcherIconRefreshPosted = false
                     if (isFinishing || isDestroyed) return@postOnAnimation
-                    if (isLauncherPagedAdapterInitialized) launcherPagedAdapter.notifyDataSetChanged()
+                    val keys = iconPreloader.takeChanges()
+                    if (isLauncherPagedAdapterInitialized) launcherPagedAdapter.refreshIcons(keys)
                     if (isLauncherListAdapterInitialized) launcherListAdapter.notifyDataSetChanged()
                     if (launcherUnifiedVisible) launcherUnifiedAdapter?.notifyDataSetChanged()
-                    val keys = iconPreloader.takeChanges()
                     refreshChangedDockIcons(keys)
                     desktopSystemUi?.refreshRunningIcons(keys)
                     windowApps.forEach { (id, app) ->

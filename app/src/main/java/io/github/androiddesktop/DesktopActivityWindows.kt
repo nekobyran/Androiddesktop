@@ -70,8 +70,7 @@ internal fun MainActivity.DesktopHost.applyWindowWorkspaceChromeInsets() {
             applyDesktopChromeSuppression()
         }
         val insets = when {
-            expandPicker -> Rect()
-            fullscreenFront -> Rect(0, if (desktopMode) topBarHeightPx else 0, 0, 0)
+            expandPicker || fullscreenFront || customization.windowMode == DesktopWindowMode.Freeform -> Rect()
             else -> reserved
         }
         val params = windowLayer.layoutParams as FrameLayout.LayoutParams
@@ -83,7 +82,7 @@ internal fun MainActivity.DesktopHost.applyWindowWorkspaceChromeInsets() {
     }
 }
 
-/** 全屏窗口占据顶栏以下的区域，保留退出和切换窗口的入口。 */
+/** 前台全屏窗口占据整个屏幕。还原时恢复桌面栏位。 */
 internal fun MainActivity.DesktopHost.refreshFullscreenFront(force: Boolean = false) {
     with(hostActivity) {
         if (!isWindowLayerInitialized) return
@@ -343,7 +342,7 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
         selectWindowSpace(id)
         val restoring = id in minimizedWindowIds
         if (restoring) forgetDockMinimize(id)
-        embeddedSessions[id]?.resumeIdleOutput()
+        embeddedSessions[id]?.prioritizeInteraction()
         val wasStillVisible = restoring && view.visibility == View.VISIBLE
         if (!restoring && niriManager.isFocused(id)) {
             if (windowManagementState.pointer.unraised == id) {

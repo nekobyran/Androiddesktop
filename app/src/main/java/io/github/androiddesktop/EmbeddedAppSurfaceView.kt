@@ -719,7 +719,7 @@ class EmbeddedAppSurfaceView(
 
         startWhenVisible = false
         coldStart.finish()
-        coldStart.submit(context) {
+        coldStart.submit(context) { urgent ->
             if (released || !output.isReady || !foregroundRequested) {
                 startWhenVisible = !released
                 startInFlight = false
@@ -727,19 +727,23 @@ class EmbeddedAppSurfaceView(
             } else {
                 // A burst may have changed the grid before this app got its turn.
                 val size = requestedSize()
-                createWindowDisplay(size[0].takeIf { it > 0 } ?: viewWidth, size[1].takeIf { it > 0 } ?: viewHeight)
+                createWindowDisplay(
+                    size[0].takeIf { it > 0 } ?: viewWidth,
+                    size[1].takeIf { it > 0 } ?: viewHeight,
+                    urgent,
+                )
             }
         }
     }
 
-    private fun createWindowDisplay(viewWidth: Int, viewHeight: Int) {
+    private fun createWindowDisplay(viewWidth: Int, viewHeight: Int, urgent: Boolean) {
         val (requestedWidth, requestedHeight) = resolution.target(viewWidth, viewHeight)
         val requestedFps = (sharedFrameBudgetFps.takeIf { it > 0 }
             ?: display?.refreshRate?.roundToInt() ?: DEFAULT_FPS).coerceIn(15, MAX_FPS)
 
         val detectPortrait = resolution.legacyLayout && !output.sameLayer
         val compact = compactViewport
-        CoreIoDispatcher.executeWindowStart {
+        CoreIoDispatcher.executeWindowStart(urgent) {
             val coreStatus = ensureShellCore()
             if (!coreStatus.ready) {
                 val bridge = ShizukuCoreBridge.get(context)
@@ -1204,7 +1208,7 @@ class EmbeddedAppSurfaceView(
                         if (confirmedDecoderGeneration == decoderGeneration &&
                             confirmedRenderingGeneration == renderingGeneration
                         ) {
-                            if (windowFocused && SystemClock.uptimeMillis() - lastInteractionMs < 2500L) {
+                            if (windowFocused && SystemClock.uptimeMillis() - lastInteractionMs in 250L..2500L) {
                                 cacheConfirmedSurfaceFrame()
                             }
                         } else verifyFirstFrame(info, 0)
@@ -1319,6 +1323,7 @@ class EmbeddedAppSurfaceView(
                 lastLaunchResponse = launch.response
                 Log.i("AndroiddesktopPerf", "launchAccepted display=${info.displayId} launchMs=${launchMs.toInt()}")
                 launchAccepted = true
+                coldStart.onLaunchAccepted(directAttached)
                 startInFlight = false
                 publish(
                     State(
@@ -1999,6 +2004,11 @@ class EmbeddedAppSurfaceView(
         applyRenderingPolicy()
     }
 
+    internal fun prioritizeInteraction() {
+        coldStart.prioritize()
+        resumeIdleOutput()
+    }
+
     internal fun resumeIdleOutput() {
         warmStart.prioritize()
         if (!idleOutputRequested) return
@@ -2328,7 +2338,7 @@ class EmbeddedAppSurfaceView(
             }
         }
         // New display attachments must not queue behind every existing tile's resize.
-        if (attaching && !focused) CoreIoDispatcher.executeWindowStart(current)
+        if (attaching && !focused) CoreIoDispatcher.executeWindowStart(block = current)
         else WindowFrameLimitDispatcher.execute(focused, current)
     }
 
@@ -2455,6 +2465,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun forwardTouch(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) coldStart.prioritize()
         val info = sessionInfo ?: return
         val action = event.actionMasked
         if (action !in SUPPORTED_TOUCH_ACTIONS) return

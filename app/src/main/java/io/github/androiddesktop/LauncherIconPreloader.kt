@@ -64,6 +64,7 @@ class LauncherIconPreloader(
     fun invalidate(keys: Collection<String>) = synchronized(lock) {
         keys.forEach { key ->
             generations[key] = (generations[key] ?: 0) + 1
+            changed.add(key)
             cache.remove(key)
         }
     }
@@ -91,6 +92,7 @@ class LauncherIconPreloader(
                     false
                 } else {
                     cache[key] = resolved
+                    changed.add(key)
                     true
                 }
             }
