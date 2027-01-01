@@ -24,11 +24,21 @@ internal class MobileFolderEditor(
     dismiss: () -> Unit,
     preview: (Int, Int, FolderSpan) -> View,
     resize: (FolderSpan) -> Unit,
+    onSizing: (FolderSpan) -> Unit,
+    refocus: () -> Unit,
+    releasePreview: (View) -> Unit,
     open: () -> Unit,
     rename: () -> Unit,
     delete: () -> Unit,
     add: () -> Unit,
 ) : FrameLayout(context) {
+    private var release: (() -> Unit)? = null
+
+    fun restoreSource() {
+        release?.invoke()
+        release = null
+    }
+
     private fun dp(n: Int) = (n * resources.displayMetrics.density).roundToInt()
 
     init {
@@ -40,10 +50,16 @@ internal class MobileFolderEditor(
         val x = location[0] - origin[0]
         val y = location[1] - origin[1]
         val focus = FrameLayout(context)
+        anchor.alpha = 0f
+        release = { anchor.alpha = 1f }
+        val density = resources.displayMetrics.density
+        val radius = DesktopAppearance.menuRadius * density
         val menu = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(20))
+            background = DesktopAppearance.menu(density, ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 242),
+                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 48))
+            clipToOutline = true
             elevation = dp(8).toFloat()
         }
         val grip = object : View(context) {
@@ -61,6 +77,7 @@ internal class MobileFolderEditor(
         grip.contentDescription = "拖动调整文件夹大小"
         var span = initial
         fun showSize(next: FolderSpan) {
+            val changed = next != span
             span = next
             val compact = minOf(pitchX, pitchY).coerceAtLeast(dp(28))
             val w = when {
@@ -79,6 +96,7 @@ internal class MobileFolderEditor(
                 leftMargin = left
                 topMargin = top
             }
+            if (focus.childCount != 0) releasePreview(focus.getChildAt(0))
             focus.removeAllViews()
             focus.addView(preview(w, h, next), LayoutParams(-1, -1))
             grip.layoutParams = LayoutParams(dp(48), dp(48)).apply {
@@ -86,22 +104,57 @@ internal class MobileFolderEditor(
                 topMargin = (top + h - dp(40)).coerceIn(0, (host.height - dp(48)).coerceAtLeast(0))
             }
             grip.stateDescriptionCompat(next)
+            if (changed) {
+                onSizing(next)
+                if (!AppMotion.reducedMotion(context)) {
+                    focus.animate().cancel()
+                    focus.scaleX = .965f
+                    focus.scaleY = .965f
+                    focus.animate().scaleX(1f).scaleY(1f).setDuration(220L)
+                        .setInterpolator(MotionTokens.Underdamped).start()
+                }
+            }
         }
         fun choose(next: FolderSpan) {
             dismiss()
             resize(next.fit(columns, rows))
         }
-        val presets = LinearLayout(context)
-        listOf(FolderSpan(2, 2), FolderSpan(3, 2), FolderSpan(3, 3)).forEach { size ->
-            presets.addView(TextView(context).apply {
-                text = "${size.width}×${size.height}"
-                gravity = Gravity.CENTER
-                setTextColor(if (size == initial) Material3Tokens.OnPrimary else Material3Tokens.OnSurface)
-                background = Material3Tokens.ripple(if (size == initial) Material3Tokens.Primary else 0, dp(12))
-                setOnClickListener { choose(size) }
-            }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        if (initial.large) {
+            val presets = LinearLayout(context)
+            for (size in listOf(FolderSpan(2, 2), FolderSpan(3, 1), FolderSpan(3, 3))) {
+                val selected = size == initial
+                val button = object : View(context) {
+                    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (selected) Material3Tokens.Primary else Material3Tokens.OnSurface
+                    }
+
+                    override fun onDraw(canvas: Canvas) {
+                        val u = minOf(width / 5f, height / 4.6f)
+                        val left = (width - size.width * u) / 2f
+                        val top = (height - size.height * u) / 2f
+                        for (row in 0 until size.height) for (col in 0 until size.width) {
+                            val x = left + col * u
+                            val y = top + row * u
+                            canvas.drawRoundRect(x + u * .09f, y + u * .09f, x + u * .91f, y + u * .91f,
+                                u * .18f, u * .18f, ink)
+                        }
+                    }
+                }
+                button.contentDescription = "${size.width} 列 ${size.height} 行"
+                button.isSelected = selected
+                button.background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(if (selected) Material3Tokens.PrimaryContainer else
+                        ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 16))
+                }
+                button.setOnClickListener { choose(size) }
+                AppMotion.installPressFeedback(button)
+                presets.addView(button, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                })
+            }
+            menu.addView(presets, LinearLayout.LayoutParams(-1, dp(42)))
         }
-        menu.addView(presets, LinearLayout.LayoutParams(-1, dp(40)))
         fun option(label: String, icon: Int, action: () -> Unit) {
             menu.addView(TextView(context).apply {
                 text = label
@@ -126,22 +179,55 @@ internal class MobileFolderEditor(
         option(if (initial.large) "切换为小文件夹" else "切换为大文件夹", R.drawable.ic_view_grid_24) {
             resize(if (initial.large) FolderSpan() else FolderSpan(2, 2))
         }
-        option("打开文件夹", R.drawable.ic_folder_open_24, open)
-        option("添加应用", R.drawable.ic_add_24, add)
+        if (initial.large) option("打开文件夹", R.drawable.ic_folder_open_24, open)
+        focus.setOnClickListener {
+            dismiss()
+            open()
+        }
+        focus.setOnLongClickListener {
+            dismiss()
+            add()
+            true
+        }
         option("重命名", R.drawable.ic_edit_24, rename)
         option("删除", R.drawable.ic_delete_24, delete)
         addView(focus)
         addView(grip)
         showSize(initial)
-        val width = minOf(host.width, dp(212))
-        val height = minOf(host.height, dp(272))
-        val bottom = y + focus.layoutParams.height + dp(12)
-        val scroll = android.widget.ScrollView(context).apply { addView(menu) }
+        val width = minOf(host.width, dp(204))
+        val height = minOf(host.height, dp(if (initial.large) 230 else 144))
+        val gap = dp(10)
+        val insets = host.rootWindowInsets
+        val safeTop = (insets?.systemWindowInsetTop ?: 0) + gap
+        val safeBottom = host.height - (insets?.systemWindowInsetBottom ?: 0) - gap
+        val bottom = y + focus.layoutParams.height + gap
+        val side = bottom + height > safeBottom && y - gap - height < safeTop
+        val scroll = android.widget.ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+            addView(menu)
+        }
         addView(scroll, LayoutParams(width, height).apply {
-            leftMargin = x.coerceIn(0, host.width - width)
-            topMargin = (if (bottom + height <= host.height) bottom else y - height - dp(12))
-                .coerceIn(0, host.height - height)
+            leftMargin = when {
+                !side -> x
+                x + focus.layoutParams.width + gap + width <= host.width -> x + focus.layoutParams.width + gap
+                else -> x - gap - width
+            }.coerceIn(0, host.width - width)
+            topMargin = when {
+                side -> y
+                bottom + height <= safeBottom -> bottom
+                else -> y - height - gap
+            }.coerceIn(safeTop, (safeBottom - height).coerceAtLeast(safeTop))
         })
+        if (!AppMotion.reducedMotion(context)) {
+            scroll.pivotX = (x + source.width / 2f - (scroll.layoutParams as LayoutParams).leftMargin).coerceIn(0f, width.toFloat())
+            scroll.pivotY = if (bottom + height <= safeBottom) 0f else height.toFloat()
+            scroll.scaleX = .74f
+            scroll.scaleY = .74f
+            scroll.alpha = 0f
+            scroll.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(300L)
+                .setInterpolator(MotionTokens.Underdamped).start()
+        }
         grip.bringToFront()
         var startX = 0f
         var startY = 0f
@@ -151,6 +237,7 @@ internal class MobileFolderEditor(
                     startX = event.rawX
                     startY = event.rawY
                     scroll.visibility = GONE
+                    onSizing(initial)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val next = FolderSpan(initial.width + ((event.rawX - startX) / pitchX).roundToInt(),
@@ -160,7 +247,12 @@ internal class MobileFolderEditor(
                         grip.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                     }
                 }
-                MotionEvent.ACTION_UP -> choose(span)
+                MotionEvent.ACTION_UP -> {
+                    if (span != initial) choose(span) else {
+                        scroll.visibility = VISIBLE
+                        refocus()
+                    }
+                }
                 MotionEvent.ACTION_CANCEL -> dismiss()
             }
             true

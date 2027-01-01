@@ -113,7 +113,7 @@ class MobileDesktopSelection(
         onSelectionChanged(emptySet())
         decorations.keys.toList().forEach(::clearDecoration)
         onBackdropBlurChanged(false)
-        animatePageScale(1f, spring = false, restoreOnEnd = true)
+        animatePageScale(1f, spring = true, restoreOnEnd = true)
         dismissCapsules()
         return true
     }
@@ -218,8 +218,8 @@ class MobileDesktopSelection(
     }
 
     private fun buildCapsules() {
-        val glass = ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 46)
-        val ink = Material3Tokens.OnSurface
+        val glass = ColorUtils.setAlphaComponent(android.graphics.Color.WHITE, 60)
+        val ink = android.graphics.Color.WHITE
         val done = capsule("完成", null, glass, ink, "完成桌面编辑") { finish() }
         doneButton = done
         fun tool(label: String, icon: Int, action: () -> Unit) {
@@ -231,10 +231,14 @@ class MobileDesktopSelection(
                 addView(ImageView(context).apply {
                     setImageResource(icon)
                     imageTintList = ColorStateList.valueOf(ink)
-                    background = Material3Tokens.surface(glass, dp(24))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(glass)
+                        setStroke(dp(1), ColorUtils.setAlphaComponent(android.graphics.Color.WHITE, 48))
+                    }
                     setPadding(dp(10), dp(10), dp(10), dp(10))
                 }, LinearLayout.LayoutParams(dp(44), dp(44)))
-                addView(TextView(context).apply {
+                addView(DesktopIconLabel(context).apply {
                     text = label
                     textSize = 11f
                     setSingleLine()
@@ -541,8 +545,8 @@ class MobileDesktopSelection(
     private companion object {
         const val PAGE_SCALE = 0.90f
         const val MIN_PAGE_SCALE = 0.82f
-        const val PAGE_CORNER_DP = DesktopShape.RADIUS_DP
-        const val PAGE_TINT_ALPHA = 0
+        const val PAGE_CORNER_DP = 28
+        const val PAGE_TINT_ALPHA = 12
     }
 
     /**

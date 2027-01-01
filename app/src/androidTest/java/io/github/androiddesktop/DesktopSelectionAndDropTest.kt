@@ -33,6 +33,45 @@ import java.util.concurrent.atomic.AtomicInteger
 class DesktopSelectionAndDropTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun mobileGridReservesEveryCellOfLargeFolder() {
+        val folder = MobilePlacement("folder", 1, 1, FolderSpan(4, 4))
+        val icon = MobilePlacement("icon", 0, 0, FolderSpan())
+        val packed = requireNotNull(packMobileGrid(5, 5, listOf(icon, folder)))
+        assertEquals(setOf(icon, folder), packed.toSet())
+        val expected = (1..4).flatMap { row -> (1..4).map { col -> col to row } }
+        val cells = packed.single { it.id == folder.id }.cells().toList()
+        assertEquals(16, cells.size)
+        assertEquals(expected.toSet(), cells.toSet())
+    }
+
+    @Test fun mobileGridGivesMovedIconPriorityWithoutDisplacingUnrelatedIcons() {
+        val displaced = MobilePlacement("displaced", 0, 0, FolderSpan())
+        val stationary = MobilePlacement("stationary", 1, 0, FolderSpan())
+        val moved = MobilePlacement("moved", 0, 0, FolderSpan())
+        val packed = requireNotNull(packMobileGrid(3, 1, listOf(displaced, stationary, moved), moved.id))
+        assertEquals(moved, packed.single { it.id == moved.id })
+        assertEquals(stationary, packed.single { it.id == stationary.id })
+        assertEquals(displaced.copy(col = 2), packed.single { it.id == displaced.id })
+    }
+
+    @Test fun mobileGridAcceptsExactFitAndRejectsOneExtraIcon() {
+        val folder = MobilePlacement("folder", 0, 0, FolderSpan(2, 2))
+        val icons = List(2) { row -> MobilePlacement("icon$row", 2, row, FolderSpan()) }
+        val full = icons + folder
+        val packed = requireNotNull(packMobileGrid(3, 2, full))
+        assertEquals(full.toSet(), packed.toSet())
+        assertEquals(6, packed.flatMap { it.cells().toList() }.toSet().size)
+        val extra = MobilePlacement("extra", 0, 0, FolderSpan())
+        assertNull(packMobileGrid(3, 2, full + extra, extra.id))
+    }
+
+    @Test fun mobileGridRejectsRectanglesThatCannotFitDespiteEnoughArea() {
+        val folder = MobilePlacement("folder", 0, 0, FolderSpan(2, 2))
+        val other = MobilePlacement("other", 1, 1, FolderSpan(2, 2))
+        assertNull(packMobileGrid(3, 3, listOf(folder, other)))
+        assertNull(packMobileGrid(3, 3, listOf(folder.copy(span = FolderSpan(4, 1)))))
+    }
+
     @Test fun folderDragDestinationsAndMobileResize() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->

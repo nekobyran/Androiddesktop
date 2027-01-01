@@ -273,6 +273,10 @@ class DesktopFileDragIntegrationTest {
             }
         }
         store.resizeFolder(folder, FolderSpan())
+        val neighborPackage = "io.github.androiddesktop.internal.settings"
+        if (store.load().none { it.parentFolderId == null && it.packageName == neighborPackage }) {
+            store.addApp(DesktopApp("设置", neighborPackage, "", ""), null, 1, 0)
+        }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var host: DesktopItemHost
             lateinit var root: ViewGroup
@@ -284,28 +288,108 @@ class DesktopFileDragIntegrationTest {
             }
             await("mobile desktop") { onMain { host.selectionViews()[folder]?.isShown == true } }
             SystemClock.sleep(700)
-            onMainAction { assertTrue(host.beginMobileSelection()) }
+            fun holdUntil(point: Pair<Float, Float>, stage: String, ready: () -> Boolean) {
+                val down = SystemClock.uptimeMillis()
+                inject(down, MotionEvent.ACTION_DOWN, point)
+                try {
+                    await(stage) { onMain(ready) }
+                } finally {
+                    inject(down, MotionEvent.ACTION_UP, point)
+                }
+            }
+            val blank = onMainValue {
+                val home = descendants(root).filterIsInstance<MobileHomeGestureLayout>().single { it.isShown }
+                val area = Rect()
+                check(home.getGlobalVisibleRect(area))
+                val occupied = host.selectionViews().values.mapNotNull { view ->
+                    Rect().takeIf { view.isShown && view.getGlobalVisibleRect(it) }
+                }
+                val points = (2..8).flatMap { row ->
+                    (2..8).map { col ->
+                        area.left + area.width() * col / 10 to area.top + area.height() * row / 10
+                    }
+                }
+                val (x, y) = points.first { (x, y) -> occupied.none { it.contains(x, y) } }
+                x.toFloat() to y.toFloat()
+            }
+            holdUntil(blank, "blank long press enters desktop editing") { host.isMobileSelectionActive() }
             SystemClock.sleep(550)
+            for (label in listOf("卡片", "壁纸与个性化", "布局", "桌面设置")) {
+                assertTrue("不可点击的桌面工具 $label", onMain {
+                    descendants(root).any { button ->
+                        button.contentDescription == label && button.isShown && button.alpha > 0f &&
+                            button.isEnabled && button.isClickable && button.hasOnClickListeners() &&
+                            button.getGlobalVisibleRect(Rect())
+                    }
+                })
+            }
             screenshot("edit-actions.png")
             onMainAction { assertTrue(host.endMobileSelection()) }
             SystemClock.sleep(400)
-            onMainAction { host.selectionViews().getValue(folder).performContextClick() }
-            SystemClock.sleep(400)
+            fun openEditor(): View {
+                val folderTile = onMainValue { host.selectionViews().getValue(folder) }
+                holdUntil(center(folderTile), "folder editor visible before finger up") {
+                    descendants(root).any { it is MobileFolderEditor && it.isShown && it.width > 0 }
+                }
+                SystemClock.sleep(400)
+                return onMainValue { descendants(root).first { it.contentDescription?.startsWith("拖动调整文件夹大小") == true } }
+            }
+            val grip = openEditor()
             screenshot("folder-resize.png")
-            val grip = onMainValue { descendants(root).first { it.contentDescription?.startsWith("拖动调整文件夹大小") == true } }
             val start = center(grip)
             val end = onMainValue { start.first + root.width * 0.53f to start.second + root.height * 0.52f }
-            drag(grip, end, mouse = true)
-            await("folder larger than three cells") { store.folderSpan(folder).width > 3 }
+            val neighbors = onMainValue {
+                host.selectionViews().filterKeys { it != folder && it != RecycleBinStore.ICON_ID }
+                    .mapValues { (_, view) -> view.x to view.y }
+            }
+            fun displaced() = neighbors.any { (id, position) ->
+                val view = host.selectionViews()[id] ?: return@any false
+                kotlin.math.abs(view.x - position.first) > 1f || kotlin.math.abs(view.y - position.second) > 1f
+            }
+            val down = SystemClock.uptimeMillis()
+            inject(down, MotionEvent.ACTION_DOWN, start)
+            try {
+                inject(down, MotionEvent.ACTION_MOVE, end)
+                await("neighbor moves during resize") { onMain { displaced() } }
+            } finally {
+                inject(down, MotionEvent.ACTION_CANCEL, end)
+            }
+            await("cancel restores neighbors") { onMain {
+                descendants(root).none { it is MobileFolderEditor } &&
+                    neighbors.keys.all { it in host.selectionViews() } && !displaced()
+            } }
+            assertEquals(FolderSpan(), store.folderSpan(folder))
+            drag(openEditor(), end, mouse = false)
+            await("folder larger than 3x3") { store.folderSpan(folder).let { it.width > 3 && it.height > 3 } }
             SystemClock.sleep(450)
             val size = store.folderSpan(folder)
             assertEquals(size, DesktopItemStore(context).folderSpan(folder))
             screenshot("folder-large.png")
+            fun captureMotion(name: String) {
+                await("moving folder icons in $name") { onMain {
+                    val overlay = descendants(root).filterIsInstance<MobileFolderOverlay>().firstOrNull { it.isShown }
+                    overlay != null && descendants(overlay).any { icon ->
+                        icon.tag is String && icon.alpha in 0.1f..0.9f &&
+                            (kotlin.math.abs(icon.translationX) > 1f || kotlin.math.abs(icon.translationY) > 1f)
+                    }
+                } }
+                val frame = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                val scale = 640f / maxOf(frame.width, frame.height)
+                val small = Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt(), (frame.height * scale).toInt(), true)
+                try {
+                    File(evidence, name).outputStream().use { assertTrue(small.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally {
+                    if (small !== frame) small.recycle()
+                    frame.recycle()
+                }
+            }
             onMainAction { host.openFolderChild(folder, host.selectionViews().getValue(folder)) }
+            captureMotion("folder-opening-mid.png")
             SystemClock.sleep(950)
             assertTrue(onMain { descendants(root).any { it is MobileFolderOverlay && it.isShown } })
             screenshot("folder-open.png")
             onMainAction { assertTrue(host.endMobileSelection()) }
+            captureMotion("folder-closing-mid.png")
             await("folder closed") { onMain { descendants(root).none { it is MobileFolderOverlay } } }
         }
     }

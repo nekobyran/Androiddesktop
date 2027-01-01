@@ -350,6 +350,11 @@ class DesktopItemStore(context: Context, profile: String = PROFILE_MOBILE) {
 
     fun move(id: String, x: Int, y: Int) = transition(ACTION_MOVE, id = id, value0 = x, value1 = y)
 
+    internal fun rememberGrid(pitchX: Int, pitchY: Int, padding: Int) {
+        prefs.edit().putInt("gridPitchX", pitchX).putInt("gridPitchY", pitchY)
+            .putInt("gridPadding", padding).apply()
+    }
+
     internal fun folderSpan(id: String): FolderSpan {
         if (profile != PROFILE_MOBILE) return FolderSpan()
         return FolderSpan(prefs.getInt("folderWidth:$id", 1), prefs.getInt("folderHeight:$id", 1))
@@ -510,47 +515,76 @@ class DesktopItemHost(
     private val gridPadding = dp(12)
 
     /** 按用户配置的行列数复算格子尺寸，保证整屏放得下且图标不被裁切。 */
-    private fun currentMetrics(): RootGridMetrics {
+    private fun currentMetrics(resizing: String? = null, next: FolderSpan? = null): RootGridMetrics {
         val width = layer.width.takeIf { it > 0 } ?: dp(900)
         val height = layer.height.takeIf { it > 0 } ?: dp(600)
         val columns = gridColumns().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
         val requestedRows = gridRows().coerceIn(MIN_GRID_SIDE, MAX_GRID_SIDE)
         val rootCount = store.load().filter { it.parentFolderId == null }.sumOf { item ->
             if (mobileDrag() && item.kind == DesktopItemKind.Folder) {
-                val span = store.folderSpan(item.id)
+                val span = if (item.id == resizing && next != null) next else store.folderSpan(item.id)
                 min(columns, span.width) * min(requestedRows, span.height)
             } else 1
         } + 1
         var rows = max(requestedRows, (rootCount + columns - 1) / columns)
-        if (mobileDrag()) {
-            val large = store.load().filter { it.kind == DesktopItemKind.Folder }
-                .map { it to store.folderSpan(it.id).fit(columns, requestedRows) }
-                .filter { it.second.large }.sortedByDescending { it.second.area }
-            while (large.isNotEmpty()) {
-                val packing = FolderPacking(columns, rows)
-                val pitchX = max(columns, width - layer.paddingLeft - layer.paddingRight - gridPadding * 2) / columns
-                val pitchY = max(rows, height - layer.paddingTop - layer.paddingBottom - gridPadding * 2) / rows
-                if (large.all { (item, span) ->
-                        packing.place(((item.x - gridPadding + pitchX / 2f) / pitchX).toInt().coerceIn(0, columns - 1),
-                            ((item.y - gridPadding + pitchY / 2f) / pitchY).toInt().coerceIn(0, rows - 1), span) != null
-                    }) break
-                rows++
+        val mobile = mobileDrag()
+        val items = if (mobile) store.gridItems().filter { it.parentFolderId == null } else emptyList()
+        val spans = items.associate { item ->
+            val span = when {
+                item.id == resizing && next != null -> next
+                item.kind == DesktopItemKind.Folder -> store.folderSpan(item.id)
+                else -> FolderSpan()
             }
+            item.id to span.fit(columns, requestedRows)
         }
         // 层自身的 padding 是给桌面顶栏/系统栏让位的，可用区必须扣掉，否则最后一行会被顶出去。
         val usableWidth = (width - layer.paddingLeft - layer.paddingRight - gridPadding * 2)
             .coerceAtLeast(columns)
-        val usableHeight = (height - layer.paddingTop - layer.paddingBottom - gridPadding * 2)
-            .coerceAtLeast(rows)
-        // 单元格就是把可用宽高按行列数均分：格子铺满整层，图标才能在整行/整列上均匀摊开。
-        // 之前格子被 preferredItemWidth 卡死，6 列只占掉半屏宽，右边留一大块空白。
         val cellWidth = (usableWidth / columns).coerceAtLeast(1)
-        val cellHeight = (usableHeight / rows).coerceAtLeast(1)
-        val gap = min(preferredGap, min(cellWidth, cellHeight) / 4)
-        // 图标本体在格子里居中，尺寸由 buildRootItem 按格子收口，不会被拉大。
-        val itemWidth = (cellWidth - gap).coerceAtLeast(1)
-        val itemHeight = (cellHeight - gap).coerceAtLeast(1)
-        return RootGridMetrics(columns, rows, itemWidth, itemHeight, gap, gridPadding)
+        while (true) {
+            val cellHeight = ((height - layer.paddingTop - layer.paddingBottom - gridPadding * 2) / rows).coerceAtLeast(1)
+            val gap = min(preferredGap, min(cellWidth, cellHeight) / 4)
+            val metrics = RootGridMetrics(columns, rows, cellWidth - gap, cellHeight - gap, gap, gridPadding)
+            if (spans.values.none { it.large }) return metrics
+            val requested = items.map { item ->
+                val cell = metrics.cellAt(item.x.toFloat(), item.y.toFloat())
+                MobilePlacement(item.id, cell.col, cell.row, spans.getValue(item.id))
+            }
+            if (packMobileGrid(columns, rows, requested, resizing) != null) return metrics
+            rows++
+        }
+    }
+
+    private fun placements(metrics: RootGridMetrics, priority: String?, size: FolderSpan? = null,
+        destination: GridCell? = null): List<MobilePlacement>? {
+        val requested = store.gridItems().filter { it.parentFolderId == null }.map { item ->
+            val cell = if (item.id == priority && destination != null) destination
+                else metrics.cellAt(item.x.toFloat(), item.y.toFloat())
+            val span = when {
+                item.id == priority && size != null -> size
+                item.kind == DesktopItemKind.Folder -> store.folderSpan(item.id).fit(metrics.columns, gridRows())
+                else -> FolderSpan()
+            }
+            MobilePlacement(item.id, cell.col.coerceAtMost(metrics.columns - span.width),
+                cell.row.coerceAtMost(metrics.rows - span.height), span)
+        }
+        return packMobileGrid(metrics.columns, metrics.rows, requested, priority)
+    }
+
+    private var placementPriority: String? = null
+    private var lastPreviewCell: GridCell? = null
+    private var sizePreview = false
+
+    private fun previewPlacement(id: String, metrics: RootGridMetrics, span: FolderSpan?, cell: GridCell? = null) {
+        val planned = placements(metrics, id, span, cell) ?: return
+        for (position in planned) {
+            if (position.id == id) continue
+            val item = itemViews[position.id] ?: continue
+            val x = (metrics.colX(position.col) + layer.paddingLeft - item.left).toFloat()
+            val y = (metrics.rowY(position.row) + layer.paddingTop - item.top).toFloat()
+            item.animate().translationX(x).translationY(y).setDuration(AppMotion.duration(context, 290L))
+                .setInterpolator(MotionTokens.Underdamped).start()
+        }
     }
 
     /** 按配置的行列数把桌面图标重新吸附到网格。 */
@@ -755,6 +789,7 @@ class DesktopItemHost(
             dismissFolderEditor()
             return true
         }
+        if (closingFolder != null) return true
         if (activeFolderOverlay != null) {
             closeFolderOverlay()
             return true
@@ -852,13 +887,13 @@ class DesktopItemHost(
     private var closingFolder: MobileFolderOverlay? = null
 
     /** 文件夹面板打开时的背景高斯模糊半径（px）；RenderEffect 直接挂在桌面内容树上，一层 GPU 高斯。 */
-    private val DesktopBlurRadius = 56f
+    private val DesktopBlurRadius get() = dp(28).toFloat().coerceIn(44f, 88f)
 
     /** 拖动期间的背景高斯模糊层；挂在 BlurTarget 内、图标层之前，图标因此始终绘制在模糊之上。 */
     private var dragBlur = false
     private var mobileSelectionBlur = false
-    private val dragBlurRadius = 16f
-    private val mobileBlurRadius = 28f
+    private val dragBlurRadius get() = dp(18).toFloat().coerceIn(28f, 60f)
+    private val mobileBlurRadius get() = dp(22).toFloat().coerceIn(36f, 72f)
     private var mobileWallpaperBlurView: BlurView? = null
     private var mobileWallpaperBlurController: BlurViewFacade? = null
     private var folderBlurView: BlurView? = null
@@ -885,14 +920,16 @@ class DesktopItemHost(
         val spans = records.filter { it.kind == DesktopItemKind.Folder }.associate { record ->
             record.id to store.folderSpan(record.id).fit(metrics.columns, gridRows())
         }
+        val priority = placementPriority ?: popId
+        placementPriority = null
         val roots = if (mobileDrag() && spans.values.any { it.large }) {
-            val packing = FolderPacking(metrics.columns, metrics.rows)
-            records.sortedByDescending { spans[it.id]?.area ?: 1 }.map { item ->
-                val cell = metrics.cellAt(item.x.toFloat(), item.y.toFloat())
-                val span = spans[item.id] ?: FolderSpan()
-                val slot = checkNotNull(packing.place(cell.col, cell.row, span))
-                val x = metrics.colX(slot.first)
-                val y = metrics.rowY(slot.second)
+            val positions = requireNotNull(placements(metrics, priority)).associateBy { it.id }
+            lastGridSignature = gridSignature(metrics)
+            store.rememberGrid(metrics.pitchX, metrics.pitchY, metrics.padding)
+            records.map { item ->
+                val slot = positions.getValue(item.id)
+                val x = metrics.colX(slot.col)
+                val y = metrics.rowY(slot.row)
                 if (item.x != x || item.y != y) store.move(item.id, x, y)
                 item.copy(x = x, y = y)
             }
@@ -1489,11 +1526,20 @@ class DesktopItemHost(
         return container
     }
 
-    private var folderEditor: FrameLayout? = null
+    private var folderEditor: MobileFolderEditor? = null
 
     private fun dismissFolderEditor() {
         val view = folderEditor ?: return
         folderEditor = null
+        view.restoreSource()
+        if (sizePreview) {
+            sizePreview = false
+            itemViews.values.forEach { item ->
+                item.animate().translationX(0f).translationY(0f)
+                    .setDuration(AppMotion.duration(context, 260L)).setInterpolator(MotionTokens.Underdamped).start()
+            }
+        }
+        setDockHidden(isMobileSelectionActive())
         unregisterFolderIcons(view)
         overlayLayer.removeView(view)
         folderFocus.animate(context, 0f, 200L)
@@ -1506,15 +1552,29 @@ class DesktopItemHost(
         val editor = MobileFolderEditor(context, overlayLayer, anchor, current, metrics.columns, gridRows(),
             metrics.pitchX, metrics.pitchY, ::dismissFolderEditor,
             preview = { w, h, span -> expandedPreview(folder, w, h, span) },
+            releasePreview = ::unregisterFolderIcons,
+            refocus = { folderFocus.animate(context, DesktopBlurRadius, 180L) },
+            onSizing = { span ->
+                sizePreview = true
+                folderFocus.animate(context, 0f, 160L)
+                previewPlacement(folder.id, currentMetrics(folder.id, span), span)
+            },
             resize = { span ->
+                itemViews.values.forEach { it.animate().cancel() }
                 store.resizeFolder(folder.id, span)
-                refresh(popId = folder.id)
+                val target = currentMetrics()
+                placementPriority = folder.id
+                if (gridSignature(target) != gridSignature(metrics)) {
+                    applyGrid(pack = false)
+                    itemViews[folder.id]?.let(::popItem)
+                } else refresh(popId = folder.id)
             },
             open = { showFolder(folder, itemViews[folder.id]) },
             rename = { renameItem(folder) },
             delete = { confirmDeleteFolder(folder) },
             add = { showAppPicker(folder.id) })
         folderEditor = editor
+        setDockHidden(true)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) ensureFolderBlurView().bringToFront()
         folderFocus.animate(context, DesktopBlurRadius, 250L)
         overlayLayer.addView(editor, FrameLayout.LayoutParams(-1, -1))
@@ -1552,8 +1612,11 @@ class DesktopItemHost(
         val cols = if (span.large) min(maxColumns, count) else maxColumns
         val rows = if (span.large) min(maxRows, (count + cols - 1) / cols) else maxRows
         val pane = FrameLayout(context).apply {
-            background = Material3Tokens.surface(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 158),
-                min(min(width, height) / 4, dp(26)))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = min(min(width, height) * .26f, dp(30).toFloat())
+                setColor(ColorUtils.setAlphaComponent(Color.WHITE, if (span.large) 60 else 74))
+                setStroke(max(1, dp(1)), ColorUtils.setAlphaComponent(Color.WHITE, 62))
+            }
             clipToOutline = true
         }
         val capacity = cols * rows
@@ -1675,7 +1738,13 @@ class DesktopItemHost(
                 if (dragged) return
                 longPressed = true
                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                pulseLongPress(view, recordId)
+                val folder = currentRecord(recordId)?.takeIf { it.kind == DesktopItemKind.Folder }
+                if (mobileDrag() && folder != null && !isMobileSelectionActive()) {
+                    view.animate().cancel()
+                    view.scaleX = 1f
+                    view.scaleY = 1f
+                    editFolder(folder, view)
+                } else pulseLongPress(view, recordId)
                 android.util.Log.i("AndroiddesktopDesktopItems", "longPress id=$recordId")
             }
 
@@ -1738,6 +1807,8 @@ class DesktopItemHost(
                     if (!dragged && !nativeFileDrag && (!mobileDrag() || longPressed) &&
                         hypot(rawDx, rawDy) >= touchSlop) {
                         dragged = true
+                        dismissFolderEditor()
+                        lastPreviewCell = null
                         beginDrag(view, recordId)
                     }
                     if (dragged) {
@@ -1763,11 +1834,10 @@ class DesktopItemHost(
                         val centerX = view.x + view.width / 2f
                         val centerY = view.y + view.height / 2f
                         val groupDrag = isMobileSelectionActive() && recordId in selectedIds
+                        val hit = findDropTarget(recordId, centerX, centerY)
                         val target = if (groupDrag || (mobileDrag() && recordId in selectedIds && selectedIds.size > 1)) {
-                            null
-                        } else {
-                            findDropTarget(recordId, centerX, centerY)
-                        }
+                            hit?.takeIf { it.kind == DesktopItemKind.Folder && it.id !in selectedIds }
+                        } else hit
                         if (target?.id != hoverTargetId) {
                             setHoverTarget(hoverTargetId, false)
                             hoverTargetId = target?.id
@@ -1805,10 +1875,10 @@ class DesktopItemHost(
                         }
                         hoverTargetId = null
                     } else if (longPressed) {
-                        // 长按期间没有产生位移，抬起时才弹菜单：拖动优先于菜单。
+                        // 文件夹在长按时已聚焦，松手后继续使用同一编辑器。
                         if (mobileDrag()) settleMobileItemAtSavedPosition(view, recordId)
                         // 批选模式下长按不再弹单项菜单，避免误触删除或打开。
-                        if (!isMobileSelectionActive()) currentRecord(recordId)?.let { showItemMenu(it, view) }
+                        if (!isMobileSelectionActive() && folderEditor == null) currentRecord(recordId)?.let { showItemMenu(it, view) }
                     } else {
                         if (mobileDrag()) {
                             settleMobileItemAtSavedPosition(view, recordId)
@@ -1825,6 +1895,7 @@ class DesktopItemHost(
                     if (!nativeFileDrag) setMobileRecycleBinVisible(false)
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    if (longPressed && folderEditor != null) dismissFolderEditor()
                     if (dragged) dockDrop(view, null, 0f, 0f, false)
                     if (dragged || !mobileDrag()) clearHoverAndGiveWay(recordId)
                     currentRecord(recordId)?.let { current ->
@@ -1940,7 +2011,7 @@ class DesktopItemHost(
         mobileWallpaperBlurController = blur.setupWith(wallpaperBlurTarget)
             .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 28))
             .setBlurEnabled(false)
-            .setBlurRadius(dp(mobileBlurRadius.toInt()).toFloat())
+            .setBlurRadius(mobileBlurRadius)
         val wallpaperIndex = blurTarget.indexOfChild(wallpaperBlurTarget)
         val insertAt = if (wallpaperIndex >= 0) wallpaperIndex + 1 else blurTarget.childCount
         blurTarget.addView(
@@ -2034,7 +2105,11 @@ class DesktopItemHost(
                 val targetX = target.left + target.width / 2f
                 val targetY = target.top + target.height / 2f
                 val distance = hypot(centerX - targetX, centerY - targetY)
-                val radius = if (mobileDrag()) min(target.width, target.height) * 0.36f
+                val insideFolder = candidate.kind == DesktopItemKind.Folder && store.folderSpan(candidate.id).large &&
+                    centerX in target.left.toFloat()..target.right.toFloat() &&
+                    centerY in target.top.toFloat()..target.bottom.toFloat()
+                val radius = if (insideFolder) Float.POSITIVE_INFINITY
+                    else if (mobileDrag()) min(target.width, target.height) * 0.36f
                     else max(dp(54).toFloat(), min(target.width, target.height) * 0.7f)
                 if (distance <= radius && distance < bestDistance) {
                     best = candidate
@@ -2045,6 +2120,16 @@ class DesktopItemHost(
     }
 
     private fun applyGiveWay(sourceId: String, targetId: String?, centerX: Float, centerY: Float) {
+        val source = itemViews[sourceId]
+        if (mobileDrag() && targetId == null && source != null && store.folderSpan(sourceId).large) {
+            val metrics = currentMetrics()
+            val cell = metrics.cellAt(source.x - layer.paddingLeft, source.y - layer.paddingTop)
+            if (lastPreviewCell != cell) {
+                previewPlacement(sourceId, metrics, null, cell)
+                lastPreviewCell = cell
+            }
+            return
+        }
         val reach = dp(170).toFloat()
         val maxShift = dp(18).toFloat()
         itemViews.forEach { (id, item) ->
@@ -2100,14 +2185,22 @@ class DesktopItemHost(
             refresh(popId = target.id)
             return
         }
-        val occupied = records.filterNot { it.id in selectedIds }.map { it.x to it.y }.toSet()
         val reserved = binCell(metrics)
-        val valid = moving.all { item ->
-            val x = item.x + dx
-            val y = item.y + dy
-            x >= 0 && y >= 0 && x + metrics.itemWidth <= layer.width - layer.paddingLeft - layer.paddingRight &&
-                y + metrics.itemHeight <= layer.height - layer.paddingTop - layer.paddingBottom && (x to y) !in occupied &&
-                metrics.cellAt(x.toFloat(), y.toFloat()) != reserved
+        val taken = mutableSetOf<GridCell>()
+        if (reserved != null) taken += reserved
+        val valid = records.all { item ->
+            val selected = item.id in selectedIds
+            val x = item.x + if (selected) dx else 0
+            val y = item.y + if (selected) dy else 0
+            val span = if (mobileDrag() && item.kind == DesktopItemKind.Folder)
+                store.folderSpan(item.id).fit(metrics.columns, gridRows()) else FolderSpan()
+            val origin = metrics.cellAt(x.toFloat(), y.toFloat())
+            x >= 0 && y >= 0 &&
+                x + span.width * metrics.pitchX - metrics.gap <= layer.width - layer.paddingLeft - layer.paddingRight &&
+                y + span.height * metrics.pitchY - metrics.gap <= layer.height - layer.paddingTop - layer.paddingBottom &&
+                MobilePlacement(item.id, origin.col, origin.row, span).cells().all { (col, row) ->
+                    taken.add(GridCell(col, row))
+                }
         }
         if (valid) moving.forEach { store.move(it.id, it.x + dx, it.y + dy) }
         refresh(animate = true)
@@ -2115,11 +2208,13 @@ class DesktopItemHost(
     private fun finishDrag(source: DesktopItemRecord, sourceView: View, target: DesktopItemRecord?) {
         val metrics = currentMetrics()
         if (mobileDrag() && target == null && store.load().any { it.kind == DesktopItemKind.Folder && store.folderSpan(it.id).large }) {
+            itemViews.values.forEach { it.animate().cancel() }
             val cell = metrics.cellAt(sourceView.x - layer.paddingLeft, sourceView.y - layer.paddingTop)
             store.move(source.id, metrics.colX(cell.col), metrics.rowY(cell.row))
             sourceView.elevation = 0f
             sourceView.scaleX = 1f
             sourceView.scaleY = 1f
+            placementPriority = source.id
             refresh()
             return
         }
@@ -2524,7 +2619,7 @@ class DesktopItemHost(
         folderBlurController = blur.setupWith(blurTarget)
             .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 36))
             .setBlurEnabled(false)
-            .setBlurRadius(dp(DesktopBlurRadius.toInt()).toFloat())
+            .setBlurRadius(DesktopBlurRadius)
         overlayLayer.addView(
             blur,
             FrameLayout.LayoutParams(
@@ -2722,8 +2817,13 @@ class DesktopItemHost(
     }
 
     private fun freeRootPosition(metrics: RootGridMetrics, preferred: GridCell, excludeId: String? = null): Pair<Int, Int>? {
-        val occupied = store.load().filter { it.parentFolderId == null && it.id != excludeId }
-            .mapTo(mutableSetOf()) { metrics.cellAt(it.x.toFloat(), it.y.toFloat()) }
+        val occupied = mutableSetOf<GridCell>()
+        for (item in store.load().filter { it.parentFolderId == null && it.id != excludeId }) {
+            val cell = metrics.cellAt(item.x.toFloat(), item.y.toFloat())
+            val span = if (mobileDrag() && item.kind == DesktopItemKind.Folder)
+                store.folderSpan(item.id).fit(metrics.columns, gridRows()) else FolderSpan()
+            for ((x, y) in MobilePlacement(item.id, cell.col, cell.row, span).cells()) occupied += GridCell(x, y)
+        }
         binCell(metrics)?.let { occupied += it }
         var closest: GridCell? = null
         var distance = Int.MAX_VALUE

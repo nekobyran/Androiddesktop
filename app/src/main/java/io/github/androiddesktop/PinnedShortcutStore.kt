@@ -37,7 +37,20 @@ class PinnedShortcutStore(context: Context) {
         if (!hasPermission()) throw SecurityException("Shortcut host permission required")
         require(request.requestType == LauncherApps.PinItemRequest.REQUEST_TYPE_SHORTCUT)
         check(request.isValid) { "Pin request expired" }
-        return requireNotNull(request.shortcutInfo)
+        val info = requireNotNull(request.shortcutInfo)
+        check(info.userHandle in launcher.profiles) { "Shortcut profile unavailable" }
+        check(users.isUserUnlocked(info.userHandle)) { "Shortcut profile locked" }
+        return info
+    }
+
+    fun existing(request: LauncherApps.PinItemRequest, items: DesktopItemStore): DesktopApp? =
+        existingApp(validate(request).asApp(), items)
+
+    private fun existingApp(app: DesktopApp, items: DesktopItemStore): DesktopApp? {
+        val record = items.load().firstOrNull {
+            it.kind == DesktopItemKind.App && it.packageName == app.packageName && it.userId == app.userId
+        } ?: return null
+        return app.copy(label = record.title, glyph = record.title.take(1))
     }
 
     /** 仅在用户确认后调用。重复固定保留已有位置和自定义标题。 */
@@ -49,12 +62,8 @@ class PinnedShortcutStore(context: Context) {
     ): DesktopApp {
         val app = validate(request).asApp()
         check(request.accept()) { "System rejected pin request" }
-        if (items.load().none {
-                it.kind == DesktopItemKind.App && it.packageName == app.packageName && it.userId == app.userId
-            }
-        ) {
-            items.addApp(app, null, x, y)
-        }
+        existingApp(app, items)?.let { return it }
+        items.addApp(app, null, x, y)
         return app
     }
 

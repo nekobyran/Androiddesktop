@@ -973,14 +973,18 @@ internal fun MainActivity.DesktopHost.confirmShortcut(intent: Intent) {
         title = "添加到当前桌面",
         message = "${info.shortLabel}\n${info.`package`}",
         positiveAction = DesktopMaterialDialogAction("add", "添加") {
-            val point = desktopItemHost.firstFreeDesktopCell()
-            if (point == null) {
-                DesktopFeedback.show(rootLayer, R.string.desktop_grid_full)
-            } else {
-                runCatching { pinnedShortcutStore.acceptConfirmed(request, desktopItemStore, point.first, point.second) }
-                    .onSuccess { desktopItemHost.refresh() }
-                    .onFailure { DesktopFeedback.show(rootLayer, "无法固定快捷方式，系统请求已失效或权限不足", true) }
-            }
+            runCatching {
+                val previous = pinnedShortcutStore.existing(request, desktopItemStore)
+                val point = if (previous == null) desktopItemHost.firstFreeDesktopCell() else 0 to 0
+                if (point == null) {
+                    DesktopFeedback.show(rootLayer, R.string.desktop_grid_full)
+                } else {
+                    val app = pinnedShortcutStore.acceptConfirmed(request, desktopItemStore, point.first, point.second)
+                    iconPreloader.invalidate(listOf(iconPreloader.cacheKey(app)))
+                    desktopItemHost.refresh()
+                    desktopItemHost.refreshIcons()
+                }
+            }.onFailure { DesktopFeedback.show(rootLayer, "无法固定快捷方式，系统请求已失效或权限不足", true) }
         },
         negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
     ))

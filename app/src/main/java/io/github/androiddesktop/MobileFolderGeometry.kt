@@ -8,9 +8,97 @@ internal data class FolderSpan(val width: Int = 1, val height: Int = 1) {
     fun fit(columns: Int, rows: Int) = FolderSpan(width.coerceIn(1, columns), height.coerceIn(1, rows))
 }
 
+internal data class MobilePlacement(val id: String, val col: Int, val row: Int, val span: FolderSpan)
+
+internal fun MobilePlacement.cells(): Sequence<Pair<Int, Int>> = sequence {
+    for (y in row until row + span.height) {
+        for (x in col until col + span.width) yield(x to y)
+    }
+}
+
+/** Keep input order in the result, even when a dragged item takes precedence. */
+internal fun packMobileGrid(
+    columns: Int,
+    rows: Int,
+    items: List<MobilePlacement>,
+    priority: String? = null,
+): List<MobilePlacement>? {
+    if (items.any { it.span.width !in 1..columns || it.span.height !in 1..rows }) return null
+    if (items.sumOf { it.span.area } > columns * rows) return null
+    val bin = items.firstOrNull { it.id == RecycleBinStore.ICON_ID }
+    val dragged = items.firstOrNull { it.id == priority && it !== bin }
+    val large = items.filter { it.span.large }.sortedByDescending { it.span.area }
+    val singles = items.filterNot { it.span.large }
+
+    fun attempt(pinBin: Boolean, pinDrag: Boolean, compact: Boolean): List<MobilePlacement>? {
+        val packing = FolderPacking(columns, rows)
+        val placed = mutableMapOf<String, MobilePlacement>()
+        fun reserve(item: MobilePlacement): Boolean {
+            if (!packing.reserve(item.col, item.row, item.span)) return false
+            placed[item.id] = item
+            return true
+        }
+        if (pinBin && bin != null && !reserve(bin)) return null
+        if (pinDrag && dragged != null && !reserve(dragged)) return null
+        for (item in large) {
+            if (item.id in placed) continue
+            val slot = if (compact) {
+                packing.placeFirst(item.span)
+            } else {
+                packing.place(item.col, item.row, item.span)
+            }
+            val (x, y) = slot ?: return null
+            placed[item.id] = item.copy(col = x, row = y)
+        }
+        // A displaced icon must not take an unaffected neighbour's original cell.
+        for (item in singles) {
+            if (item.id !in placed) reserve(item)
+        }
+        for (item in singles) {
+            if (item.id in placed) continue
+            val (x, y) = packing.place(item.col, item.row, item.span) ?: return null
+            placed[item.id] = item.copy(col = x, row = y)
+        }
+        return items.map { placed.getValue(it.id) }
+    }
+
+    fun arrange(pinBin: Boolean): List<MobilePlacement>? {
+        if (dragged != null) {
+            attempt(pinBin, pinDrag = true, compact = false)?.let { return it }
+            if (large.isNotEmpty()) attempt(pinBin, pinDrag = true, compact = true)?.let { return it }
+        }
+        return attempt(pinBin, pinDrag = false, compact = false)
+            ?: attempt(pinBin, pinDrag = false, compact = true)
+    }
+
+    if (bin != null) arrange(pinBin = true)?.let { return it }
+    return arrange(pinBin = false)
+}
+
 /** Reserve the complete folder rectangle before assigning displaced icons to the nearest free cell. */
 internal class FolderPacking(private val columns: Int, private val rows: Int) {
     private val occupied = BooleanArray(columns * rows)
+
+    private fun available(x: Int, y: Int, span: FolderSpan): Boolean =
+        (y until y + span.height).all { r ->
+            (x until x + span.width).none { c -> occupied[r * columns + c] }
+        }
+
+    fun reserve(col: Int, row: Int, span: FolderSpan): Boolean {
+        if (col !in 0..columns - span.width || row !in 0..rows - span.height) return false
+        if (!available(col, row, span)) return false
+        for (r in row until row + span.height) occupied.fill(true, r * columns + col, r * columns + col + span.width)
+        return true
+    }
+
+    fun placeFirst(span: FolderSpan): Pair<Int, Int>? {
+        for (y in 0..rows - span.height) {
+            for (x in 0..columns - span.width) {
+                if (reserve(x, y, span)) return x to y
+            }
+        }
+        return null
+    }
 
     fun place(col: Int, row: Int, span: FolderSpan): Pair<Int, Int>? {
         var best: Pair<Int, Int>? = null
@@ -19,16 +107,14 @@ internal class FolderPacking(private val columns: Int, private val rows: Int) {
             for (x in 0..columns - span.width) {
                 val distance = abs(x - col) + abs(y - row)
                 if (distance >= cost) continue
-                if ((y until y + span.height).any { r ->
-                        (x until x + span.width).any { c -> occupied[r * columns + c] }
-                    }) continue
+                if (!available(x, y, span)) continue
                 best = x to y
                 cost = distance
                 if (cost == 0) break@search
             }
         }
         val (x, y) = best ?: return null
-        for (r in y until y + span.height) occupied.fill(true, r * columns + x, r * columns + x + span.width)
+        reserve(x, y, span)
         return x to y
     }
 }

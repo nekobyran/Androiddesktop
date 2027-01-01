@@ -31,7 +31,7 @@ internal class MobileFolderOverlay(
     private val density = resources.displayMetrics.density
     private fun dp(size: Int) = (size * density).roundToInt()
     private val reduced = AppMotion.reducedMotion(context)
-    private val titleView = TextView(context)
+    private val titleView = DesktopIconLabel(context)
     private val grid = FrameLayout(context)
     private val scroll = ScrollView(context)
     private val scrim = View(context)
@@ -63,13 +63,11 @@ internal class MobileFolderOverlay(
         contentDescription = title
         isFocusable = true
         setOnClickListener { close() }
-        scrim.setBackgroundColor(ColorUtils.setAlphaComponent(Color.BLACK, 60))
+        scrim.setBackgroundColor(ColorUtils.setAlphaComponent(Color.BLACK, 40))
         addView(scrim, LayoutParams(-1, -1))
         titleView.apply {
             text = title
             textSize = 18f
-            setShadowLayer(dp(2).toFloat(), 0f, 1f, ColorUtils.setAlphaComponent(Color.BLACK, 180))
-            setTextColor(Material3Tokens.OnSurface)
             gravity = Gravity.CENTER
             setSingleLine()
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -110,7 +108,7 @@ internal class MobileFolderOverlay(
         if (!reduced) {
             scrim.alpha = 0f
             titleView.alpha = 0f
-            doOnPreDraw { transition(true) }
+            doOnPreDraw { if (!closing) transition(true) }
         }
     }
 
@@ -209,42 +207,93 @@ internal class MobileFolderOverlay(
         previewPoints = List(pane.childCount) { index -> IntArray(2).also(pane.getChildAt(index)::getLocationOnScreen) }
     }
 
-    fun transition(open: Boolean, finished: () -> Unit = {}) {
+    private var closing = false
+    private var motion: android.animation.ValueAnimator? = null
+
+    private data class Flight(
+        val tile: View,
+        val delay: Long,
+        val dx: Float,
+        val dy: Float,
+        val scale: Float,
+        val opacity: Float,
+    )
+
+    override fun onDetachedFromWindow() {
         removeCallbacks(exit)
+        motion?.removeAllListeners()
+        motion?.cancel()
+        motion = null
+        super.onDetachedFromWindow()
+    }
+
+    fun transition(open: Boolean, finished: () -> Unit = {}) {
+        closing = !open
+        removeCallbacks(exit)
+        motion?.removeAllListeners()
+        motion?.cancel()
         if (reduced) {
             finished()
             return
         }
-        val duration = if (open) 850L else 800L
-        val motion = android.animation.TimeInterpolator { fraction ->
-            val progress = if (open) fraction else (fraction * 1.6f).coerceAtMost(1f)
-            MotionTokens.Underdamped.getInterpolation(progress)
-        }
+        val durationMs = if (open) 850L else 800L
         val origin = IntArray(2).also(::getLocationOnScreen)
         val pane = preview as? ViewGroup
-        icons.forEachIndexed { index, icon ->
-            val target = if (pane != null && pane.childCount > 0) pane.getChildAt(index % pane.childCount) else preview
-            val point = if (previewPoints.isNotEmpty()) previewPoints[index % previewPoints.size]
-                else IntArray(2).also { target?.getLocationOnScreen(it) }
-            val dx = point[0] - origin[0] + (target?.width ?: 0) / 2f - scroll.left - icon.left - icon.width / 2f
-            val dy = point[1] - origin[1] + (target?.height ?: 0) / 2f - scroll.top - icon.top + scroll.scrollY - icon.height / 2f
-            val scale = ((target?.width ?: 0) / dp(52).toFloat()).coerceIn(0.10f, 1f)
+        val sources = icons.mapIndexed { index, icon ->
             icon.animate().cancel()
-            if (open) {
-                icon.translationX = dx
-                icon.translationY = dy
-                icon.scaleX = scale
-                icon.scaleY = scale
-                icon.alpha = 0f
-            }
-            val end = if (open) 1f else scale
-            icon.animate().translationX(if (open) 0f else dx).translationY(if (open) 0f else dy)
-                .scaleX(end).scaleY(end).alpha(if (open) 1f else 0f)
-                .setStartDelay((index % columns + index / columns).coerceAtMost(6) * 10L)
-                .setDuration(duration - 60).setInterpolator(motion).start()
+            val slot = index.coerceAtMost((pane?.childCount ?: 0) - 1)
+            val target = if (slot >= 0) pane?.getChildAt(slot) else preview
+            val point = previewPoints.getOrNull(slot) ?: IntArray(2).also { target?.getLocationOnScreen(it) }
+            val glyph = (icon as ViewGroup).getChildAt(0)
+            val cx = glyph.left + glyph.width / 2f
+            val cy = glyph.top + glyph.height / 2f
+            icon.pivotX = cx
+            icon.pivotY = cy
+            val dx = point[0] - origin[0] + (target?.width ?: 0) / 2f - scroll.left - icon.left - cx
+            val dy = point[1] - origin[1] + (target?.height ?: 0) / 2f - scroll.top - icon.top + scroll.scrollY - cy
+            val scale = ((target?.width ?: 0) / glyph.width.coerceAtLeast(1).toFloat()).coerceIn(.08f, 1f)
+            val delay = (index % columns + index / columns).coerceAtMost(6) * 10L
+            Flight(icon, delay, dx, dy, scale, 0f)
         }
-        titleView.animate().alpha(if (open) 1f else 0f).setDuration(if (open) 200 else 100).start()
-        scrim.animate().alpha(if (open) 1f else 0f).setDuration(if (open) 250L else 430L)
-            .setInterpolator(MotionTokens.EaseOut).withEndAction { finished() }.start()
+        val starts = if (open) sources else sources.map { flight ->
+            val item = flight.tile
+            Flight(item, flight.delay, item.translationX, item.translationY, item.scaleX, item.alpha)
+        }
+        val fromScrim = scrim.alpha
+        val fromTitle = titleView.alpha
+        val endAlpha = if (open) 1f else 0f
+        fun draw(time: Float) {
+            val fade = (time / (if (open) 250f else 430f)).coerceIn(0f, 1f)
+            val titleFade = (time / (if (open) 200f else 140f)).coerceIn(0f, 1f)
+            scrim.alpha = fromScrim + (endAlpha - fromScrim) * MotionTokens.EaseOut.getInterpolation(fade)
+            titleView.alpha = fromTitle + (endAlpha - fromTitle) * titleFade
+            titleView.scaleX = .88f + titleView.alpha * .12f
+            titleView.scaleY = titleView.scaleX
+            starts.forEachIndexed { index, start ->
+                val target = sources[index]
+                val t = ((time - start.delay) / (durationMs - 60)).coerceIn(0f, 1f)
+                val p = MotionTokens.Underdamped.getInterpolation(t)
+                val tile = start.tile
+                tile.translationX = start.dx + ((if (open) 0f else target.dx) - start.dx) * p
+                tile.translationY = start.dy + ((if (open) 0f else target.dy) - start.dy) * p
+                tile.scaleX = start.scale + ((if (open) 1f else target.scale) - start.scale) * p
+                tile.scaleY = tile.scaleX
+                val opacity = if (open) (t * 3f).coerceAtMost(1f) else (t * 1.75f).coerceAtMost(1f)
+                tile.alpha = start.opacity + (endAlpha - start.opacity) * opacity
+            }
+        }
+        draw(0f)
+        motion = android.animation.ValueAnimator.ofFloat(0f, durationMs.toFloat()).apply {
+            duration = durationMs
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { draw(it.animatedValue as Float) }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    motion = null
+                    finished()
+                }
+            })
+            start()
+        }
     }
 }
