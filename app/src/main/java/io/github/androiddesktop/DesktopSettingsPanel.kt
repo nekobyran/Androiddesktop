@@ -74,8 +74,8 @@ class DesktopSettingsPanel(
 ) : LinearLayout(context), BuiltinDisplayTarget {
     internal enum class Category(val menuId: Int, val label: String, val subtitle: String) {
         Account(4123, "账户", "个人资料、头像与封面"),
-        Appearance(4100, "主题", "取色、模糊、圆角与字体"),
-        Wallpaper(4124, "壁纸", "图片、视频、轮换与模糊"),
+        Appearance(4100, "外观", "应用背景、模糊、主题与字体"),
+        Wallpaper(4124, "壁纸", "图片、视频与轮换"),
         Desktop(4102, "桌面", "工作台、桌面交互与小组件"),
         TopBar(4115, "顶栏", "时钟、通知与系统状态"),
         BottomBar(4116, "底栏", "任务栏与开始菜单"),
@@ -163,6 +163,7 @@ class DesktopSettingsPanel(
             refreshPairedDevices()
         }
     }
+    private var appearanceApp = WindowAppearanceStore.GLOBAL
     private var state = store.load()
     private var selectedCategory = Category.Account
     // The category actually on screen and its page. `selectedCategory` is written by the nav
@@ -328,8 +329,12 @@ class DesktopSettingsPanel(
 
     internal fun applyBackdrop(style: PanelAppearance) {
         val color = themeColor(com.google.android.material.R.attr.colorSurface, Material3Tokens.Surface)
-        setBackgroundColor(ColorUtils.setAlphaComponent(color, style.alpha()))
-        navigation.backdrop = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, style.alpha())
+        val look = WindowAppearanceStore(context).resolve("io.github.androiddesktop.internal.settings")
+        val translucent = look.image != null || (style.blurEnabled && style.globalBlurAll && look.blur)
+        val opacity = if (translucent) minOf(style.alpha(), 198) else style.alpha()
+        setBackgroundColor(ColorUtils.setAlphaComponent(color, opacity))
+        navigation.backdrop = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow,
+            if (translucent) minOf(70, opacity) else opacity)
         navigationSide.setBackgroundColor(navigation.backdrop)
         onBackdrop(style)
     }
@@ -890,9 +895,6 @@ class DesktopSettingsPanel(
         addView(toggleRow(ui("壁纸抗锯齿"), ui("关闭后位图更锐利，边缘锯齿更明显"), state.wallpaperAntiAlias, default = DesktopCustomization.Default.wallpaperAntiAlias) {
             update { copy(wallpaperAntiAlias = it) }
         })
-        addView(sliderRow(ui("壁纸模糊半径"), state.wallpaperBlurRadiusDp, 0, 40, " dp", default = DesktopCustomization.Default.wallpaperBlurRadiusDp) {
-            update { copy(wallpaperBlurRadiusDp = it) }
-        })
 
     }
 
@@ -946,12 +948,21 @@ class DesktopSettingsPanel(
         })
         addView(toggleRow(
             ui("全图标纯色模式"),
-            ui("应用图标使用与自有图标相同的主题底色，保留原图形状和单色层次"),
+            if (state.contentOnlyIcons) ui("自有和其他应用仅图形使用纯色，背景使用统一模糊和彩色渐变描边")
+            else ui("应用图标使用与自有图标相同的主题底色，保留原图形状和单色层次"),
             state.monochromeIcons,
         ) { enabled ->
             update { copy(monochromeIcons = enabled) }
             renderCategory(Category.Appearance, animate = false)
         })
+        if (state.monochromeIcons) {
+            addView(choiceRow(ui("纯色图标样式"), listOf(false, true), state.contentOnlyIcons,
+                { if (it) ui("仅内容纯色") else ui("主题色底板") }, default = false,
+                description = ui("仅内容纯色使用壁纸模糊背景和彩色渐变描边")) { contentOnly ->
+                update { copy(contentOnlyIcons = contentOnly) }
+                renderCategory(Category.Appearance, animate = false)
+            })
+        }
         addView(sectionHeader(ui("字体")))
         val fonts = state.fonts
         for (role in DesktopFontRole.entries) {
@@ -1052,12 +1063,16 @@ class DesktopSettingsPanel(
             update { copy(surfaces = surfaces.transform()) }
             preview(state.surfaces)
         }
-        addView(sectionHeader(ui("透明度与模糊")))
+        addView(sectionHeader(ui("全局外观")))
         addView(sliderRow(ui("背景不透明度"), style.backgroundOpacity, 0, 100, " %", defaults.backgroundOpacity,
             preview = { applyBackdrop(state.surfaces.copy(backgroundOpacity = it)) }
         ) { commit { copy(backgroundOpacity = it) } })
         addView(toggleRow(ui("背景模糊"), null, style.blurEnabled, defaults.blurEnabled) { enabled ->
             commit { copy(blurEnabled = enabled) }
+        })
+        addView(toggleRow(ui("全局窗口模糊"), ui("为终端、台前调度和支持透明背景的窗口启用模糊，文字与应用画面保持清晰。"),
+            style.globalBlurAll, defaults.globalBlurAll) { enabled ->
+            commit { copy(globalBlurAll = enabled) }
         })
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             addView(toggleRow(ui("仅模糊壁纸"), ui("关闭后也会模糊下方桌面窗口，资源占用更高"),
@@ -1065,6 +1080,12 @@ class DesktopSettingsPanel(
                 commit { copy(wallpaperOnly = enabled) }
             })
         }
+        addWindowAppearance(parent, state, mobileBuiltinApps(), appearanceApp,
+            select = { key -> appearanceApp = key },
+            pick = onPickWallpaper,
+            changed = { onCustomizationChanged(state) },
+        )
+        addBlurControls(parent, state)
         addStudioSettings(parent, "Global")
         addView(sectionHeader(ui("形状与表面")))
         addView(sliderRow(ui("前景层对比度"), style.contrast, 5, 100, "%", defaults.contrast, step = 5,
@@ -1800,11 +1821,6 @@ class DesktopSettingsPanel(
             ::wallpaperScaleModeLabel, defaults.scale.takeIf { key.isEmpty() }) {
             change(key.isNotEmpty()) { choose(key, mode = it) }
         })
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
-            addView(sliderRow(ui("概览壁纸模糊"), paper.blur, 0, 100, "%", defaults.blur) {
-                change { copy(blur = it) }
-            })
-        }
         addView(sliderRow(ui("概览壁纸调暗"), paper.dim, 0, 100, "%", defaults.dim) { change { copy(dim = it) } })
         addView(sliderRow(ui("概览壁纸饱和度"), paper.saturation, 0, 200, "%", defaults.saturation) {
             change { copy(saturation = it) }
@@ -1866,14 +1882,6 @@ class DesktopSettingsPanel(
         })
         if (state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) {
             addView(sliderRow(ui("标题栏高度"), state.windowTitleBarHeightDp, 32, 72, " dp", default = DesktopCustomization.Default.windowTitleBarHeightDp) { update { copy(windowTitleBarHeightDp = it) } })
-            val titleBlurRadiusRow = sliderRow(ui("标题栏模糊半径"), state.windowTitleBarBlurRadiusDp, 4, 32, " dp", default = DesktopCustomization.Default.windowTitleBarBlurRadiusDp) {
-                update { copy(windowTitleBarBlurRadiusDp = it) }
-            }.apply { visibility = if (state.windowTitleBarBlurEnabled) View.VISIBLE else View.GONE }
-            addView(toggleRow(ui("应用窗口标题栏高斯模糊"), ui("模糊标题栏下方靠近上沿的窗口内容"), state.windowTitleBarBlurEnabled, default = DesktopCustomization.Default.windowTitleBarBlurEnabled) { enabled ->
-                update { copy(windowTitleBarBlurEnabled = enabled) }
-                animateSettingsRowVisibility(titleBlurRadiusRow, enabled)
-            })
-            addView(titleBlurRadiusRow)
             addView(toggleRow(ui("应用窗口标题栏倒影"), ui("将标题栏下方的窗口内容上下翻转后显示在标题栏"), state.windowTitleBarReflectionEnabled, default = DesktopCustomization.Default.windowTitleBarReflectionEnabled) {
                 update { copy(windowTitleBarReflectionEnabled = it) }
             })
@@ -1937,10 +1945,6 @@ class DesktopSettingsPanel(
         addView(choiceRow(ui("排列方式"), DesktopLauncherLayoutMode.entries, state.launcherLayoutMode, ::launcherLayoutLabel, default = DesktopCustomization.Default.launcherLayoutMode) {
             update { copy(launcherLayoutMode = it) }
         })
-        val blurRadiusRow = sliderRow(ui("模糊半径"), state.launcherBlurRadiusDp, 8, 40, " dp", default = DesktopCustomization.Default.launcherBlurRadiusDp) { update { copy(launcherBlurRadiusDp = it) } }.apply {
-            visibility = if (state.launcherSurfaceStyle.blurred && state.launcherSurfaceStyle != DesktopSurfaceStyle.Liquid) View.VISIBLE else View.GONE
-        }
-        addView(blurRadiusRow)
         addView(sliderRow(ui("每行图标"), state.launcherColumns, 3, 12, "", default = DesktopCustomization.Default.launcherColumns) { update { copy(launcherColumns = it) } })
         addView(sliderRow(ui("每页行数"), state.launcherRows, 2, 8, "", default = DesktopCustomization.Default.launcherRows) { update { copy(launcherRows = it) } })
         addView(sliderRow(ui("图标大小"), state.launcherIconSizeDp, 40, 124, " dp", default = DesktopCustomization.Default.launcherIconSizeDp) { update { copy(launcherIconSizeDp = it) } })
@@ -2100,6 +2104,10 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDockPage(parent: LinearLayout) = with(parent) {
+        addView(toggleRow(ui("移动模式显示 Dock"), ui("在移动桌面和内置应用底部显示固定应用、运行窗口和导航键"), state.mobileDockEnabled,
+            default = DesktopCustomization.Default.mobileDockEnabled) {
+            update { copy(mobileDockEnabled = it) }
+        })
         addView(toggleRow(ui("智能隐藏 Dock"), ui("窗口工作时减少 Dock 遮挡"), state.autoHideDock, default = DesktopCustomization.Default.autoHideDock) { update { copy(autoHideDock = it) } })
         buildDockSettings(this)
     }
@@ -2110,15 +2118,12 @@ class DesktopSettingsPanel(
             renderCategory(Category.Dock, animate = false)
         })
         if (state.dockSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "Dock")
-        addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
+        addView(choiceRow(ui("桌面模式方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
         addView(sliderRow(ui("大小"), state.dockSizePercent, 70, 150, "%", default = DesktopCustomization.Default.dockSizePercent) { update { copy(dockSizePercent = it) } })
         val opacityRow = sliderRow(ui("透明度"), state.dockOpacityPercent, 12, 100, "%", default = DesktopCustomization.Default.dockOpacityPercent) { update { copy(dockOpacityPercent = it) } }.apply {
             visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
         }
         addView(opacityRow)
-        addView(sliderRow(ui("模糊半径"), state.dockBlurRadiusDp, 4, 40, " dp", default = DesktopCustomization.Default.dockBlurRadiusDp) { update { copy(dockBlurRadiusDp = it) } }.apply {
-            visibility = if (state.dockSurfaceStyle.blurred && state.dockSurfaceStyle != DesktopSurfaceStyle.Liquid) View.VISIBLE else View.GONE
-        })
         addView(sliderRow(ui("偏移距离"), state.dockOffsetDp, 0, 48, " dp", default = DesktopCustomization.Default.dockOffsetDp) { update { copy(dockOffsetDp = it) } })
         addView(choiceRow(ui("鼠标聚焦预设"), DesktopDockHoverStyle.entries, state.dockHoverStyle, ::dockHoverStyleLabel, default = DesktopCustomization.Default.dockHoverStyle) { update { copy(dockHoverStyle = it) } })
         addView(sliderRow(ui("聚焦最大缩放"), state.dockHoverScalePercent, 100, 240, "%", default = DesktopCustomization.Default.dockHoverScalePercent) { update { copy(dockHoverScalePercent = it) } })
@@ -2196,10 +2201,6 @@ class DesktopSettingsPanel(
             addView(sliderRow(ui("三段最小间距"), state.finderSectionGapDp, 0, 32, " dp", default = DesktopCustomization.Default.finderSectionGapDp) { update { copy(finderSectionGapDp = it) } })
             addView(sliderRow(ui("三段左右内边距"), state.finderSideInsetDp, 0, 32, " dp", default = DesktopCustomization.Default.finderSideInsetDp) { update { copy(finderSideInsetDp = it) } })
         }
-        val blurRadiusRow = sliderRow(ui("模糊半径"), state.finderBlurRadiusDp, 4, 40, " dp", default = DesktopCustomization.Default.finderBlurRadiusDp) { update { copy(finderBlurRadiusDp = it) } }.apply {
-            visibility = if (state.finderSurfaceStyle.blurred && state.finderSurfaceStyle != DesktopSurfaceStyle.Liquid) View.VISIBLE else View.GONE
-        }
-        addView(blurRadiusRow)
         addView(toggleRow(ui("显示日期"), null, state.finderShowDate, default = DesktopCustomization.Default.finderShowDate) { update { copy(finderShowDate = it) } })
         addView(toggleRow(ui("显示农历"), ui("日期与时间面板显示农历日期"), state.finderShowLunar, default = DesktopCustomization.Default.finderShowLunar) { update { copy(finderShowLunar = it) } })
         addView(toggleRow(ui("显示秒数"), null, state.finderShowSeconds, default = DesktopCustomization.Default.finderShowSeconds) { update { copy(finderShowSeconds = it) } })
@@ -2474,12 +2475,28 @@ class DesktopSettingsPanel(
     }
 
     private fun buildStartMenuSettings(parent: LinearLayout) = with(parent) {
-        addView(choiceRow(ui("样式"), DesktopStartMenuStyle.entries, state.startMenuStyle, ::startMenuLabel, default = DesktopCustomization.Default.startMenuStyle) { update { copy(startMenuStyle = it) } })
+        val indexPrefs = context.getSharedPreferences("androiddesktop.customization.v1", Context.MODE_PRIVATE)
+        addView(toggleRow(ui("后台文件索引"), ui("底栏搜索应用和文件。只索引可访问的文件名，不读取内容。关闭后清空索引，改用实时搜索。"),
+            indexPrefs.getBoolean("file_index_enabled", true), default = true) { enabled ->
+            indexPrefs.edit().putBoolean("file_index_enabled", enabled).apply()
+        })
+        if (state.bottomBarLayoutStyle == DesktopBottomBarLayoutStyle.TripleIsland) {
+            addView(infoRow(ui("磁贴"), ui("三段式底栏使用磁贴开始菜单。长按磁贴可调整大小、固定或分组。")))
+        } else {
+            addView(choiceRow(ui("样式"), DesktopStartMenuStyle.entries, state.startMenuStyle, ::startMenuLabel, default = DesktopCustomization.Default.startMenuStyle) { update { copy(startMenuStyle = it) } })
+        }
     }
 
     private fun buildBottomBarSettings(parent: LinearLayout) = with(parent) {
+        addView(actionRow(ui("三段式底栏与磁贴开始菜单"), ui("用三段底栏替换 Dock。左侧系统入口，中间运行应用，右侧系统托盘。点开始显示磁贴。"),
+            R.drawable.ic_view_grid_24) {
+            update { copy(bottomBarEnabled = true, dockEnabled = false, bottomBarDirection = DesktopBarDirection.Bottom,
+                bottomBarLayoutStyle = DesktopBottomBarLayoutStyle.TripleIsland,
+                bottomBarShowRunningApps = true, startMenuStyle = DesktopStartMenuStyle.Tiles) }
+            renderCategory(Category.BottomBar, animate = false)
+        })
 
-                addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.bottomBarSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.bottomBarSurfaceStyle) { style ->
+        addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.bottomBarSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.bottomBarSurfaceStyle) { style ->
             update { copy(bottomBarSurfaceStyle = style) }
             renderCategory(Category.BottomBar, animate = false)
         })
@@ -2489,7 +2506,8 @@ class DesktopSettingsPanel(
         addView(toggleRow(context.getString(R.string.bottom_bar_show_system), context.getString(R.string.bottom_bar_show_system_description), state.bottomBarShowSystemInfo, default = DesktopCustomization.Default.bottomBarShowSystemInfo) { update { copy(bottomBarShowSystemInfo = it) } })
         addView(toggleRow(context.getString(R.string.bottom_bar_show_running), context.getString(R.string.bottom_bar_show_running_description), state.bottomBarShowRunningApps, default = DesktopCustomization.Default.bottomBarShowRunningApps) { update { copy(bottomBarShowRunningApps = it) } })
         addView(choiceRow(ui("布局模式"), DesktopBottomBarLayoutStyle.entries, state.bottomBarLayoutStyle, ::bottomBarLayoutLabel, default = DesktopCustomization.Default.bottomBarLayoutStyle) {
-            update { copy(bottomBarLayoutStyle = it) }
+            update { copy(bottomBarLayoutStyle = it,
+                startMenuStyle = if (it == DesktopBottomBarLayoutStyle.TripleIsland) DesktopStartMenuStyle.Tiles else startMenuStyle) }
         })
         addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.bottomBarDirection, ::directionLabel, default = DesktopCustomization.Default.bottomBarDirection) { update { copy(bottomBarDirection = it) } })
         addView(sliderRow(ui("大小"), state.bottomBarSizePercent, 75, 140, "%", default = DesktopCustomization.Default.bottomBarSizePercent) { update { copy(bottomBarSizePercent = it) } })
@@ -2586,7 +2604,7 @@ class DesktopSettingsPanel(
         renderCategory(selectedCategory, animate = false)
     }
 
-    private fun wallpaperSelectionStrip(
+    internal fun wallpaperSelectionStrip(
         title: String,
         selectedIds: Set<String>,
         multiSelect: Boolean,
@@ -2604,6 +2622,12 @@ class DesktopSettingsPanel(
         }
         candidates.forEachIndexed { index, id ->
             val selected = id in selectedIds
+            val desktop = id == WINDOW_DESKTOP
+            val caption = when {
+                desktop -> ui("桌面背景")
+                id == BUILT_IN_WALLPAPER_ID -> ui("默认壁纸")
+                else -> ui("壁纸 %d").format(if (candidates.firstOrNull() == WINDOW_DESKTOP) index - 1 else index)
+            }
             val card = MaterialCardView(context).apply {
                 radius = dp(2).toFloat()
                 strokeWidth = dp(if (selected) 3 else 1)
@@ -2616,18 +2640,18 @@ class DesktopSettingsPanel(
                 isClickable = true
                 isFocusable = true
                 contentDescription = buildString {
-                    append(if (id == BUILT_IN_WALLPAPER_ID) ui("默认壁纸") else ui("壁纸 %d").format(index))
+                    append(caption)
                     if (selected) append(if (multiSelect) ui("，已加入集合") else ui("，当前选中"))
                 }
                 val frame = FrameLayout(context)
                 frame.addView(ImageView(context).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     if (id == BUILT_IN_WALLPAPER_ID) observeWallpaperClock()
-                    showWallpaperPreview(id, 216)
+                    showWallpaperPreview(if (desktop) activeWallpaperId() else id, 216)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                 frame.addView(label(
-                    (if (selected) "✓ " else "") + if (id == BUILT_IN_WALLPAPER_ID) ui("默认") else ui("壁纸 %d").format(index),
+                    (if (selected) "✓ " else "") + caption,
                     10.5f,
                     true,
                     Color.WHITE,
@@ -2927,7 +2951,7 @@ class DesktopSettingsPanel(
         DesktopBottomBarLayoutStyle.FullWidth -> ui("全宽底栏")
         DesktopBottomBarLayoutStyle.SingleIsland -> ui("单岛（悬浮）")
         DesktopBottomBarLayoutStyle.DoubleIsland -> ui("左右双岛")
-        DesktopBottomBarLayoutStyle.TripleIsland -> ui("三岛（中小大）")
+        DesktopBottomBarLayoutStyle.TripleIsland -> ui("三段式 · Command Center")
     }
 
     private fun topBarLayoutLabel(value: DesktopTopBarLayoutStyle): String = when (value) {

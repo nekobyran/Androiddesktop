@@ -8,6 +8,7 @@ import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -25,6 +26,7 @@ import java.io.IOException
 import java.util.UUID
 import java.text.Collator
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -97,7 +99,10 @@ class AndroidFileManagerController(
 
     internal fun addDirectoryListener(listener: (String) -> Unit) { directoryListeners += listener }
     internal fun removeDirectoryListener(listener: (String) -> Unit) { directoryListeners -= listener }
-    internal fun directoryChanged(path: String) = directoryListeners.toList().forEach { it(path) }
+    internal fun directoryChanged(path: String) {
+        fileIndex.requestRefresh(path)
+        directoryListeners.toList().forEach { it(path) }
+    }
     val aswDriveRoot: File by lazy { File(activity.filesDir.canonicalFile, "asw/prefix/drive_c").absoluteFile.normalize() }
     /** 需求 05：文件管理器的回收站。删除先移动到这里，清空或再次删除才真正落盘删除。 */
     val trashRoot: File by lazy { File(sharedRoot, ".androiddesktop-trash") }
@@ -106,6 +111,12 @@ class AndroidFileManagerController(
 
     init {
         ioExecutor.execute { documentsRoot.mkdirs() }
+    }
+
+    private val fileIndex = FileSearchIndex(activity, this)
+    private val activeSearch = AtomicReference<CancellationSignal?>()
+    private val searchExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "androiddesktop-file-search").apply { isDaemon = true }
     }
 
     val locations: List<Location>
@@ -302,6 +313,50 @@ class AndroidFileManagerController(
             mainHandler.post { callback(result) }
         }
     }
+
+    /** Each new launcher query replaces the previous one, including an empty query. */
+    fun searchEverywhere(query: String, callback: (Result<DirectoryListing>) -> Unit) {
+        val signal = CancellationSignal()
+        activeSearch.getAndSet(signal)?.cancel()
+        val needle = query.trim().lowercase()
+        searchExecutor.execute {
+            if (signal.isCanceled) return@execute
+            val result = runCatching {
+                val matches = ArrayList<FileEntry>()
+                if (needle.isNotEmpty()) {
+                    if (documentsRoot.isDirectory) {
+                        matches += searchDirect(documentsRoot.path, needle, signal).entries
+                    }
+                    signal.throwIfCanceled()
+                    if (aswDriveRoot.isDirectory && aswDriveRoot.canRead()) {
+                        matches += searchDirect(aswDriveRoot.path, needle, signal).entries
+                    }
+                    signal.throwIfCanceled()
+                    val authorized = hasBroadStorageAccess()
+                    fileIndex.checkPermission(authorized)
+                    if (authorized && sharedRoot.isDirectory) {
+                        matches += searchDirect(sharedRoot.path, needle, signal).entries
+                    }
+                }
+                signal.throwIfCanceled()
+                val ranked = matches.sortedWith(compareBy<FileEntry> {
+                    val name = it.name.lowercase()
+                    when {
+                        name == needle -> 0
+                        name.startsWith(needle) -> 1
+                        else -> 2
+                    }
+                }.thenBy { it.name.length }.thenBy { it.path })
+                DirectoryListing("", null, ranked.take(MAX_SEARCH_RESULTS))
+            }
+            mainHandler.post {
+                if (activeSearch.compareAndSet(signal, null) && !disposed) {
+                    callback(result)
+                }
+            }
+        }
+    }
+
 
     fun search(path: String, query: String, sort: SortState = SortState(), callback: (Result<DirectoryListing>) -> Unit) {
         val trimmed = query.trim()
@@ -720,6 +775,7 @@ class AndroidFileManagerController(
     }
 
     fun refreshAccessState() {
+        fileIndex.requestRefresh()
         notifyAccess(restrictedAccessState())
     }
 
@@ -734,6 +790,9 @@ class AndroidFileManagerController(
         bindingRestrictedService = false
         failPendingRestricted("文件管理器已关闭")
         ioExecutor.shutdownNow()
+        activeSearch.getAndSet(null)?.cancel()
+        searchExecutor.shutdownNow()
+        fileIndex.close()
     }
 
     private fun listDirect(path: String): DirectoryListing {
@@ -758,12 +817,26 @@ class AndroidFileManagerController(
         return DirectoryListing(directory.absolutePath, parent, entries, applicationDocuments = isInsideDocumentsRoot(directory))
     }
 
-    private fun searchDirect(path: String, query: String): DirectoryListing {
+    private fun searchDirect(path: String, query: String, signal: CancellationSignal? = null): DirectoryListing {
         val root = safeDirectFile(path)
         if (isInsideSharedRoot(root) && !hasBroadStorageAccess() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            fileIndex.requestRefresh()
             throw SecurityException("需要授予全部文件访问权限后才能搜索共享存储")
         }
         if (!root.isDirectory) throw IOException(if (root.exists()) "不是目录: ${root.path}" else "目录不存在或无法访问: ${root.path}")
+        if (!root.canRead()) throw SecurityException("无法读取搜索目录: ${root.path}")
+        val started = if (io.github.androiddesktop.BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtime() else 0L
+        val indexed = try {
+            fileIndex.search(root, query, MAX_SEARCH_RESULTS, signal)
+        } catch (error: android.database.sqlite.SQLiteException) {
+            android.util.Log.w("FileSearchIndex", "索引不可用，改用实时搜索，${error.javaClass.simpleName}")
+            null
+        }
+        if (indexed != null) {
+            reportSearch(started, indexed.size, true)
+            val parent = root.parentFile?.canonicalFile?.takeIf { isInsideDirectRoot(it) }?.absolutePath
+            return DirectoryListing(root.absolutePath, parent, indexed.map(::directEntry), applicationDocuments = isInsideDocumentsRoot(root))
+        }
         val needle = query.lowercase()
         val queue = ArrayDeque<File>()
         val results = ArrayList<FileEntry>()
@@ -771,11 +844,13 @@ class AndroidFileManagerController(
         queue.add(root)
         var scanned = 0
         while (queue.isNotEmpty() && results.size < MAX_SEARCH_RESULTS && scanned < MAX_SEARCH_NODES) {
+            signal?.throwIfCanceled()
             val directory = queue.removeFirst()
             val children = directory.listFiles() ?: if (directory == root) {
                 throw SecurityException("无法读取搜索目录: ${directory.path}")
             } else continue
             for (child in children) {
+                signal?.throwIfCanceled()
                 if (++scanned > MAX_SEARCH_NODES) break
                 if (runCatching { child.canonicalPath }.getOrNull() == trashPath) continue
                 val safe = runCatching { child.canonicalFile }.getOrNull() ?: continue
@@ -786,8 +861,16 @@ class AndroidFileManagerController(
             }
         }
         val parent = root.parentFile?.canonicalFile?.takeIf { isInsideDirectRoot(it) }?.absolutePath
+        reportSearch(started, results.size, false)
         return DirectoryListing(root.absolutePath, parent, results.sortedWith(entryComparator), scanned,
             applicationDocuments = isInsideDocumentsRoot(root))
+    }
+
+    private fun reportSearch(started: Long, candidates: Int, indexed: Boolean) {
+        if (io.github.androiddesktop.BuildConfig.DEBUG) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+            android.util.Log.d("FileSearchIndex", "elapsedMs=$elapsed candidates=$candidates indexed=$indexed")
+        }
     }
 
     private fun directEntry(file: File): FileEntry = FileEntry(

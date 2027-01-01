@@ -1,4 +1,5 @@
 # JNI symbols are derived from these class and method names, so R8 must not rename them.
+-keep class io.github.androiddesktop.StageGeometry { native <methods>; }
 -keep class io.github.androiddesktop.DesktopCoreNative { *; }
 -keep class io.github.androiddesktop.RemotePairingNative { *; }
 -keep class io.github.androiddesktop.HegimiFileToolsNative { native <methods>; }

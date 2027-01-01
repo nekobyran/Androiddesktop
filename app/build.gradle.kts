@@ -12,6 +12,7 @@ android {
 
     buildFeatures {
         aidl = true
+        buildConfig = true
     }
 
     defaultConfig {
@@ -19,7 +20,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = rootProject.extra["desktopVersionCode"] as Int
-        versionName = "1.4.0"
+        versionName = "1.4.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -374,7 +375,6 @@ androidComponents {
 }
 
 dependencies {
-    implementation(project(":stage"))
     compileOnly(project(":hidden-api-stubs"))
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(files("libs/ainavol-embedded-agent-v1-api24.aar"))

@@ -125,7 +125,7 @@ internal class DockGallery(private val host: MainActivity.DesktopHost) {
         if (!from.isAttachedToWindow || ids.isEmpty()) return false
         val metrics = host.dockPreviewMetrics()
         val card = metrics[0].coerceIn(dp(128), dp(180))
-        val size = panel.attach(host.rootLayer, host.dockGlass, from, host.customization.dockDirection,
+        val size = panel.attach(host.rootLayer, host.dockGlass, from, host.customization.activeDockDirection,
             card * ids.size + dp(16), metrics[1] + dp(36),
             (host.dockGlass as DockMagnifyingSurface).expansionPx)
         if (size.first < dp(80) || size.second < dp(72)) return false

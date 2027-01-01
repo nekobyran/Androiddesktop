@@ -90,6 +90,12 @@ class TabbedFileManagerPanel(
         }
     }
     private val slots = mutableListOf<Slot>()
+    private var pageAlpha = 255
+
+    internal fun setPageBackgroundAlpha(alpha: Int) {
+        pageAlpha = alpha
+        slots.forEach { it.page.view.background?.alpha = alpha }
+    }
     private val closedDirectories = ArrayDeque<String>()
     private var activePage: TabPage? = null
     private val tabRow = FileTabStrip(activity) { addTab() }
@@ -161,6 +167,9 @@ class TabbedFileManagerPanel(
     }
 
     internal val activeDesktopFolderId get() = (activePage as? FolderTabPage)?.state?.source?.id
+
+    internal fun desktopFolderAt(x: Int, y: Int) = (activePage as? FolderTabPage)
+        ?.takeIf { it.panel.acceptsShortcutAt(x, y) }?.state?.source?.id
 
     internal fun folderChildAt(x: Int, y: Int) = (activePage as? FolderTabPage)?.panel?.childAtScreen(x, y)
 
@@ -239,6 +248,7 @@ class TabbedFileManagerPanel(
             }
         }
         tab.customView = chip
+        page.view.background?.alpha = pageAlpha
         slots += slot
         if (page is FilesTabPage) {
             page.panel.onOpenDirectoryTab = { path -> addTab(directory = path) }

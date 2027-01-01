@@ -30,6 +30,120 @@ class DisplayModeLifecycleRegressionTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun mobileDockPinsSurviveRecreationAndHomeRetainsTheApp() = withDesktop(DesktopDisplayMode.Android) {
+        val store = DesktopCustomizationStore(context)
+        store.save(store.load().copy(mobileDockEnabled = true, dockEnabled = false,
+            monochromeIcons = true, contentOnlyIcons = true,
+            dockDirection = DesktopBarDirection.Left, dockMinimizeAnimationEnabled = false))
+        val pins = context.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
+        val original = pins.getString("pinned_identities_v2", null)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        try {
+            assertTrue(pins.edit().putString("pinned_identities_v2", "").commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun tap(target: (MainActivity.DesktopHost) -> View) {
+                    val point = IntArray(2)
+                    scenario.onActivity { activity ->
+                        val view = target(readField(activity, "desktopHost"))
+                        assertTrue(view.isShown && view.width > 0 && view.height > 0)
+                        view.getLocationOnScreen(point)
+                        point[0] += view.width / 2
+                        point[1] += view.height / 2
+                    }
+                    val start = SystemClock.uptimeMillis()
+                    for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                        val event = android.view.MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                            point[0].toFloat(), point[1].toFloat(), 0)
+                        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                        instrumentation.sendPointerSync(event)
+                        event.recycle()
+                    }
+                    instrumentation.waitForIdleSync()
+                }
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    assertTrue(host.dockHolder.isShown)
+                    assertEquals(DesktopBarDirection.Bottom, host.customization.activeDockDirection)
+                    assertTrue(host.dockHolder.findViewWithTag<View>("mobile-dock-pin").isShown)
+                    val glyph = requireNotNull(host.dockLauncherIcon?.drawable)
+                    val raster = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+                    val originalBounds = glyph.copyBounds()
+                    glyph.setBounds(0, 0, 120, 120)
+                    glyph.draw(android.graphics.Canvas(raster))
+                    glyph.bounds = originalBounds
+                    assertEquals(0, android.graphics.Color.alpha(raster.getPixel(44, 60)))
+                    assertTrue(android.graphics.Color.alpha(raster.getPixel(60, 60)) > 0)
+                    raster.recycle()
+                    host.togglePinnedDockApp(host.settingsApp())
+                }
+                scenario.recreate()
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    assertTrue(MonochromeIconTint.contentOnlyEnabled)
+                    val dock = host.dockHolder
+                    val back = dock.findViewWithTag<View>("mobile-dock-back")
+                    val home = dock.findViewWithTag<View>("mobile-dock-home")
+                    val recent = dock.findViewWithTag<View>("mobile-dock-recents")
+                    assertTrue(back.isShown && home.isShown && recent.isShown)
+                    assertTrue(back.width > 0 && back.right <= home.left && home.right <= recent.left)
+                    assertTrue(host.desktopItemLayer.paddingBottom >= host.dockGlass.height)
+                    val app = host.settingsApp()
+                    val pin = host.pinnedDockViews.getValue(app.instanceKey)
+                    assertTrue(pin.isShown)
+                    val mandatory = androidx.core.view.ViewCompat.getRootWindowInsets(dock)!!
+                        .getInsets(androidx.core.view.WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
+                    assertTrue(dock.height - host.dockGlass.bottom >= mandatory)
+                }
+                tap { it.pinnedDockViews.getValue(it.settingsApp().instanceKey) }
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    assertTrue(host.dockHolder.isShown)
+                    assertTrue(host.windowApps.values.any { it.instanceKey == host.settingsApp().instanceKey })
+                }
+                tap { it.dockHolder.findViewWithTag<View>("mobile-dock-home") }
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    val id = host.windowApps.entries.first { it.value.instanceKey == host.settingsApp().instanceKey }.key
+                    assertTrue(id in host.minimizedWindowIds)
+                }
+                tap { it.pinnedDockViews.getValue(it.settingsApp().instanceKey) }
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    val id = host.windowApps.entries.first { it.value.instanceKey == host.settingsApp().instanceKey }.key
+                    assertFalse(id in host.minimizedWindowIds)
+                }
+            }
+        } finally {
+            assertTrue(pins.edit().putString("pinned_identities_v2", original).commit())
+        }
+    }
+
+    @Test
+    fun defaultHomeBackKeepsTheRootResumed() {
+        org.junit.Assume.assumeTrue(HomeRoleController.status(context).isDefaultHome)
+        for (mode in DesktopDisplayMode.entries) withDesktop(mode) {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                var paused = false
+                lateinit var first: MainActivity
+                scenario.onActivity { activity ->
+                    first = activity
+                    activity.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) paused = true
+                    })
+                }
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    assertSame(first, activity)
+                    assertFalse(paused || activity.isFinishing)
+                }
+            }
+        }
+    }
+
+    @Test
     fun promptsFollowTheActiveWindowMode() {
         for (mode in listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android)) withDesktop(mode) {
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->

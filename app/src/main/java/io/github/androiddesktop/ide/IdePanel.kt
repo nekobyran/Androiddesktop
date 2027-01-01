@@ -132,6 +132,16 @@ class IdePanel(
     private val outputTools = ideRow()
     private val outputText = TextView(context)
     private val terminalPane = FrameLayout(context)
+    private var terminalStyle = io.github.androiddesktop.TerminalAppearance()
+    private var windowBlur = false
+    private var bottomColor = Material3Tokens.SurfaceContainerLow
+
+    internal fun setWindowBackdrop(enabled: Boolean, appearance: io.github.androiddesktop.TerminalAppearance) {
+        windowBlur = enabled
+        terminalStyle = appearance
+        bottomPanel.setBackgroundColor(if (enabled) Color.TRANSPARENT else bottomColor)
+        (terminalPane.getChildAt(0) as? TerminalPanel)?.updateAppearance(appearance)
+    }
     private val progress = LinearProgressIndicator(context)
     private val bottomTabs = TabLayout(context)
     private val pages = listOf(buildPane, outputScroll, terminalPane)
@@ -333,7 +343,8 @@ class IdePanel(
         breadcrumb.minimumHeight = dp(22)
         breadcrumb.gravity = Gravity.CENTER_VERTICAL or Gravity.START
         breadcrumb.setPaddingRelative(dp(14), 0, dp(8), 0)
-        bottomPanel.setBackgroundColor(panelColor)
+        bottomColor = panelColor
+        bottomPanel.setBackgroundColor(if (windowBlur) Color.TRANSPARENT else bottomColor)
         bottomHeader.setBackgroundColor(theme?.get("panel.background") ?: Material3Tokens.SurfaceContainer)
         bottomTabs.setSelectedTabIndicatorColor(theme?.get("panelTitle.activeBorder") ?: Material3Tokens.Primary)
         bottomTabs.setTabTextColors(
@@ -1122,7 +1133,7 @@ class IdePanel(
             return
         }
         if (index == 2 && terminalPane.childCount == 0) {
-            terminalPane.addView(TerminalPanel(context, bus, onStatus = { status.text = it }), LayoutParams(-1, -1))
+            terminalPane.addView(TerminalPanel(context, bus, initialAppearance = terminalStyle, onStatus = { status.text = it }), LayoutParams(-1, -1))
             terminalPane.applyBuiltinDisplayMode(if (mobile) DesktopDisplayMode.Android else DesktopDisplayMode.Desktop)
         }
         if (index != bottomTab) {

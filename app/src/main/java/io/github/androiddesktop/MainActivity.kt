@@ -1068,24 +1068,28 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 if (desktopItemHost.endMobileSelection()) return
                 // 全屏前台时 Back 作为逃逸入口，先还原窗口而不是退出桌面。
                 val focusedId = niriManager.snapshot().focusedWindowId
-                if (usesDesktopWindows && windowApps[focusedId]?.packageName?.startsWith(internalDialogPackagePrefix) == true) {
-                    removeColumn(focusedId)
-                    return
+                if (focusedId !in minimizedWindowIds && focusedId !in closingWindowIds &&
+                    columnViews[focusedId]?.isShown == true) {
+                    if (usesDesktopWindows && windowApps[focusedId]?.packageName?.startsWith(internalDialogPackagePrefix) == true) {
+                        removeColumn(focusedId)
+                        return
+                    }
+                    if (webAppPanels[focusedId]?.handleBack() == true) return
+                    if (browserPanels[focusedId]?.handleBack() == true) return
+                    if (settingsPanels[focusedId]?.handleBack() == true) return
+                    if (customization.displayMode == DesktopDisplayMode.Android && focusedId in mobileHostedWasFullscreen) {
+                        if (columnViews[focusedId]?.consumeBuiltinBack() == true) return
+                        removeColumn(focusedId)
+                        return
+                    }
+                    val escapeFrame = columnViews[focusedId] as? BorderlessDesktopWindow
+                    if (escapeFrame?.fullscreen == true) {
+                        toggleFullscreenWindow(focusedId)
+                        return
+                    }
                 }
-                if (webAppPanels[focusedId]?.handleBack() == true) return
-                if (browserPanels[focusedId]?.handleBack() == true) return
-                if (settingsPanels[focusedId]?.handleBack() == true) return
-                if (customization.displayMode == DesktopDisplayMode.Android && focusedId in mobileHostedWasFullscreen) {
-                    if (columnViews[focusedId]?.consumeBuiltinBack() == true) return
-                    removeColumn(focusedId)
-                    return
-                }
-                val escapeFrame = columnViews[focusedId] as? BorderlessDesktopWindow
-                if (escapeFrame?.fullscreen == true && focusedId !in minimizedWindowIds &&
-                    focusedId !in closingWindowIds) {
-                    toggleFullscreenWindow(focusedId)
-                    return
-                }
+                // Falling through at HOME backgrounds our own launcher and immediately brings it back.
+                if (HomeRoleController.status(this@MainActivity).isDefaultHome) return
                 isEnabled = false
                 try {
                     this@MainActivity.onBackPressedDispatcher.onBackPressed()

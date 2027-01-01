@@ -21,6 +21,11 @@ import com.google.android.material.color.MaterialColors
 object Material3Tokens {
     var surfaces = PanelAppearance()
 
+    internal val ComposerGradient = intArrayOf(
+            0xff18b58b.toInt(), 0xff39c8ef.toInt(), 0xff8067ff.toInt(),
+            0xfff05baf.toInt(), 0xffffab45.toInt(), 0xff83d445.toInt(), 0xff18b58b.toInt(),
+        )
+
     fun stylePanel(drawable: GradientDrawable, style: PanelAppearance = surfaces) {
         val fill = if (style.contrast < 10) {
             ColorUtils.blendARGB(Surface, SurfaceContainer, style.contrast / 10f)
@@ -149,9 +154,17 @@ object Material3Tokens {
     }
 
     fun surface(color: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
-        cn.paperfly.workbench.WindowSurface(
-            density, if (radiusDp == 0) 0f else surfaces.roundness.coerceIn(0, 100) / 100f
-        ).apply {
+        object : GradientDrawable() {
+            private val factor = if (radiusDp == 0) 0f else surfaces.roundness.coerceIn(0, 100) / 100f
+            init { cornerRadius = 2 * Material3Tokens.density * factor }
+
+            override fun onBoundsChange(bounds: android.graphics.Rect) {
+                super.onBoundsChange(bounds)
+                val side = minOf(bounds.width(), bounds.height())
+                val unit = Material3Tokens.density
+                if (side > 0) cornerRadius = (if (side <= 64 * unit) side / 2f else 2 * unit) * factor
+            }
+        }.apply {
             setColor(color)
             if (color == SurfaceContainer) stylePanel(this)
             if (strokeColor != null) setStroke(strokeDp, strokeColor)

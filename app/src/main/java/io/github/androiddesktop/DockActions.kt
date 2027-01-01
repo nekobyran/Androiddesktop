@@ -134,6 +134,7 @@ private fun MainActivity.DesktopHost.members(key: String) =
 internal fun MainActivity.DesktopHost.collectDockItem(key: String, app: DesktopApp): Boolean {
     if (isDockCollection(app.instanceKey) || app.packageName == BIN) return false
     if (key.startsWith(FOLDER)) {
+        if (app.packageName == START) return false
         val folder = key.substringBeforeLast('@').removePrefix(FOLDER)
         val children = desktopItemStore.load().filter { it.parentFolderId == folder }
         if (app.packageName.startsWith(LINK)) {
@@ -328,7 +329,7 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
         }
         action("材质设置", R.drawable.ic_palette_24, children = looks)
         action("Dock 设置", R.drawable.ic_settings_24) { openSettingsPage("Dock") }
-        action("关闭 Dock", R.drawable.ic_close_24, destructive = true) { update(customization.copy(dockEnabled = false)) }
+        action("关闭 Dock", R.drawable.ic_close_24, destructive = true) { update(customization.withActiveDock(false)) }
     }
     showDockActions(anchor, items)
 }

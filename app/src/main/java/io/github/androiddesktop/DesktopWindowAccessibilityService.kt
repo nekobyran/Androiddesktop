@@ -41,6 +41,9 @@ class DesktopWindowAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile private var activeService: DesktopWindowAccessibilityService? = null
 
+        internal fun showRecentsFromDock(): Boolean =
+            activeService?.performGlobalAction(GLOBAL_ACTION_RECENTS) == true
+
         internal fun lockAvailable() = Build.VERSION.SDK_INT >= 28 && activeService != null
 
         /** Only called from the foreground lock activity after the user confirms. */

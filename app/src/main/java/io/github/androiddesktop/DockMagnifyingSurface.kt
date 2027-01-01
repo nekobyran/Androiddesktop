@@ -72,6 +72,35 @@ internal class DockMagnifyingSurface(
         return region.contains((x - location[0]).toInt(), (y - location[1]).toInt())
     }
 
+    private var slides: Map<View, DockSlide> = emptyMap()
+    private var fixedBar = false
+    private var minimized: View? = null
+
+    fun arrive(items: List<DockMagnificationItem>, offsets: Map<View, DockSlide>, mobile: Boolean, previews: View) {
+        val prior = movingItems
+        val previousSprings = springs
+        val oldSlides = slides.mapKeys { it.key.dockMotionKey() }
+        val oldIndices = prior.indices.associateBy { prior[it].container.dockMotionKey() }
+        for ((box, slide) in offsets) {
+            val current = oldSlides[box.dockMotionKey()] ?: continue
+            slide.dx.velocity = current.dx.velocity
+            slide.dy.velocity = current.dy.velocity
+        }
+        minimized = previews
+        animator?.cancel()
+        slides = offsets
+        fixedBar = mobile
+        val rest = FloatArray(items.size * 4) { if (it % 4 == 0) 1f else 0f }
+        move(items, rest, items.firstOrNull()?.icon?.width?.toFloat() ?: 0f, 85L)
+        if (animator?.isRunning != true) return
+        items.forEachIndexed { index, item ->
+            val old = oldIndices[item.container.dockMotionKey()] ?: return@forEachIndexed
+            for (k in 0..3) {
+                springs[index * 4 + k].velocity = previousSprings[old * 4 + k].velocity
+            }
+        }
+    }
+
     fun move(items: List<DockMagnificationItem>, target: FloatArray, cell: Float, durationMs: Long) {
         val continuing = animator?.isRunning == true && movingItems == items
         destination = target
@@ -80,6 +109,10 @@ internal class DockMagnifyingSurface(
         animator = null
         movingItems = items
         if (durationMs == 0L || AppMotion.reducedMotion(context)) {
+            slides = emptyMap()
+            movingItems = emptyList()
+            minimized?.translationX = 0f
+            minimized?.translationY = 0f
             render(items, target, cell, 0f)
             return
         }
@@ -94,6 +127,7 @@ internal class DockMagnifyingSurface(
         springs = Array(start.size) { SpringState(start[it]) }
         val speed = 85f / durationMs
         var previous = 0L
+        if (slides.isNotEmpty()) render(items, start, cell, .0005f)
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1000L
             repeatCount = ValueAnimator.INFINITE
@@ -118,6 +152,7 @@ internal class DockMagnifyingSurface(
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     movingItems = emptyList()
+                    slides = emptyMap()
                 }
             })
             start()
@@ -148,6 +183,17 @@ internal class DockMagnifyingSurface(
         super.onDetachedFromWindow()
     }
 
+    private fun shift(view: View, offset: Float, dt: Float): Boolean {
+        val slide = slides[view]
+        val x = if (vertical) 0f else offset
+        val y = if (vertical) offset else 0f
+        val movingX = slide?.dx?.advance(x, dt, 26f, .78f, .05f) == true
+        val movingY = slide?.dy?.advance(y, dt, 26f, .78f, .05f) == true
+        view.translationX = slide?.dx?.position ?: x
+        view.translationY = slide?.dy?.position ?: y
+        return movingX || movingY
+    }
+
     private fun render(items: List<DockMagnificationItem>, frame: FloatArray, cell: Float, dt: Float): Boolean {
         val reverse = direction == DesktopBarDirection.Bottom || direction == DesktopBarDirection.Right
         val z = (6 * resources.displayMetrics.density).roundToInt()
@@ -155,12 +201,12 @@ internal class DockMagnifyingSurface(
         for (i in items.indices) growth += (frame[i * 4] - 1f) * cell
         val host = parent as View
         val room = if (vertical) minOf(top, host.height - bottom) else minOf(left, host.width - right)
-        spread = minOf(growth / 2f, room.coerceAtLeast(0).toFloat())
+        spread = if (fixedBar) 0f else minOf(growth / 2f, room.coerceAtLeast(0).toFloat())
         if (dt == 0f) {
             anchor.position = -spread
             anchor.velocity = 0f
         }
-        val sliding = dt > 0f && anchor.advance(-spread, dt, 26f, 0.78f, 0.05f)
+        var sliding = dt > 0f && anchor.advance(-spread, dt, 26f, 0.78f, 0.05f)
         drift = (anchor.position + spread).coerceIn(-room.coerceAtLeast(0).toFloat() + spread,
             room.coerceAtLeast(0).toFloat() - spread)
         // Position icons and the rule from the same instantaneous widths, including on reversal.
@@ -174,13 +220,13 @@ internal class DockMagnifyingSurface(
             val offset = boundary + extra / 2f
             boundary += extra
             if (i + 1 == beforeRule) {
-                if (vertical) runningDivider.translationY = boundary else runningDivider.translationX = boundary
+                if (shift(runningDivider, boundary, dt)) sliding = true
             }
             val lift = frame[i * 4 + 2]
             val alpha = frame[i * 4 + 3].coerceIn(0f, 1f)
             val shift = if (reverse) -lift else lift
             val icon = item.icon
-            if (vertical) item.container.translationY = offset else item.container.translationX = offset
+            if (shift(item.container, offset, dt)) sliding = true
             icon.pivotX = if (!vertical) icon.width / 2f else if (reverse) icon.width.toFloat() else 0f
             icon.pivotY = if (vertical) icon.height / 2f else if (reverse) icon.height.toFloat() else 0f
             icon.scaleX = scale
@@ -198,6 +244,7 @@ internal class DockMagnifyingSurface(
             val extent = if (vertical) icon.width else icon.height
             peak = maxOf(peak, lift + (scale - 1f) * extent)
         }
+        minimized?.let { if (shift(it, boundary, dt)) sliding = true }
         region.setEmpty()
         if (spread != 0f || peak > 0f || drift != 0f) {
             val dx = if (vertical) 0f else spread

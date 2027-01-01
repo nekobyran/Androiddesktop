@@ -319,7 +319,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
             panel.addView(launcherPageIndicator, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
             if (mobileLauncher) panel.addView(
                 text(
-                    if (mobileLauncher) hostActivity.desktopText("点击打开 · 长按并拖到桌面") else hostActivity.desktopText("点击打开 · 长按：卸载 / 重命名 / 更换图标 / 添加到 Dock"),
+                    if (mobileLauncher) hostActivity.desktopText("点击打开 · 长按可添加到 Dock 或拖到桌面") else hostActivity.desktopText("点击打开 · 长按：卸载 / 重命名 / 更换图标 / 添加到 Dock"),
                     if (layoutMetrics.compactPhone) 9f else 10.5f,
                     color = Material3Tokens.OnSurfaceVariant,
                 ).apply { gravity = Gravity.CENTER },
@@ -672,7 +672,7 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                         touchActive = true
                         longPressReady = false
                         dragStarted = false
-                        if (!mobile && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+                        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE && event.isButtonPressed(MotionEvent.BUTTON_PRIMARY))
                             target.parent?.requestDisallowInterceptTouchEvent(true)
                         downRawX = event.rawX
                         downRawY = event.rawY
@@ -684,7 +684,8 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                             .setInterpolator(MotionTokens.EaseOut).start()
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if ((longPressReady || (!mobile && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)) && !dragStarted) {
+                        if ((longPressReady || (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE &&
+                                event.isButtonPressed(MotionEvent.BUTTON_PRIMARY))) && !dragStarted) {
                             val dx = event.rawX - downRawX
                             val dy = event.rawY - downRawY
                             if (dx * dx + dy * dy > touchSlop * touchSlop) {
@@ -764,13 +765,19 @@ private fun MainActivity.DesktopHost.startMobileDrawerDrag(
                 touch.set(dragTouchX, dragTouchY)
             }
         },
-        MobileDrawerDrag(app),
+        MobileDrawerDrag(app, launchAnchor.width * .5f - dragTouchX, launchAnchor.height * .5f - dragTouchY, launchAnchor.width),
         0,
     )
     if (started && isLauncherPanelInitialized) {
-        // 拖动期间先撤掉背景模糊，让桌面落点保持清晰；取消时再恢复。
-        if (customization.displayMode == DesktopDisplayMode.Android) disableMobileDrawerBlurForDrag()
-        else {
+        if (isLauncherSearchInputInitialized && launcherSearchInput.hasFocus()) {
+            hostActivity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(launcherSearchInput.windowToken, 0)
+            launcherSearchInput.clearFocus()
+        }
+        if (customization.displayMode == DesktopDisplayMode.Android) {
+            disableMobileDrawerBlurForDrag()
+            restoreDesktopChromeAfterLauncher()
+        } else {
             applyLauncherBlur(false, animate = false)
             restoreDesktopChromeAfterLauncher()
             dockState.edgeRevealed = true
@@ -779,6 +786,7 @@ private fun MainActivity.DesktopHost.startMobileDrawerDrag(
         // 拖拽源必须在整个拖拽期间保持 attached；只把抽屉淡到近乎透明，
         // 真正的关闭交给落点接收后的 ACTION_DRAG_ENDED。
         launcherPanel.animate().cancel()
+        AppMotion.cancel(launcherPanel)
         launcherPanel.animate().alpha(0f)
             .setDuration(AppMotion.duration(hostActivity, MotionTokens.PressMs)).start()
     }
@@ -796,6 +804,10 @@ private fun MainActivity.DesktopHost.showMobileLauncherItemMenu(app: DesktopApp,
         items += KotlinDesignActionMenu.Item(6, hostActivity.desktopText("添加到桌面"), iconRes = R.drawable.ic_desktop_24) {
             hideLauncher(onHidden = { addLauncherAppToDesktop(app) })
         }
+        val pinned = app.instanceKey in pinnedDockIdentities
+        items += KotlinDesignActionMenu.Item(24, if (pinned) hostActivity.desktopText("从 Dock 移除") else hostActivity.desktopText("添加到 Dock"), iconRes = R.drawable.ic_pin_24) {
+            togglePinnedDockApp(app)
+        }
         items += mobileLibrary.menuItems(app)
         val customize = buildList {
             if (builtIn && defaultBuiltinDesktopApps().any { it.instanceKey == app.instanceKey }) {
@@ -810,12 +822,8 @@ private fun MainActivity.DesktopHost.showMobileLauncherItemMenu(app: DesktopApp,
                     pickLauncherIcon(app)
                 })
             }
-            val pinned = app.instanceKey in pinnedDockIdentities
-            add(KotlinDesignActionMenu.Item(24, if (pinned) hostActivity.desktopText("从 Dock 移除") else hostActivity.desktopText("添加到 Dock"), iconRes = R.drawable.ic_pin_24) {
-                togglePinnedDockApp(app)
-            })
         }
-        items += KotlinDesignActionMenu.Item(20, hostActivity.desktopText("个性化"), iconRes = R.drawable.ic_edit_24, children = customize)
+        if (customize.isNotEmpty()) items += KotlinDesignActionMenu.Item(20, hostActivity.desktopText("个性化"), iconRes = R.drawable.ic_edit_24, children = customize)
         if (!builtIn && localApp) {
             items += KotlinDesignActionMenu.Item(8, hostActivity.desktopText("应用信息"), iconRes = R.drawable.ic_info_24) {
                 hideLauncher(onHidden = {
