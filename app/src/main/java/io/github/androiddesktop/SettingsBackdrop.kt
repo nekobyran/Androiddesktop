@@ -119,6 +119,13 @@ internal class SettingsBackdrop(
         }
     }
 
+    private fun owningWindow(): BorderlessDesktopWindow? {
+        if (surface is BorderlessDesktopWindow) return surface
+        var ancestor = surface.parent
+        while (ancestor != null && ancestor !is BorderlessDesktopWindow) ancestor = ancestor.parent
+        return ancestor as? BorderlessDesktopWindow
+    }
+
     // The recorded commands reference live nodes. Re-record only when composition changes.
     private fun belowUnchanged(): Boolean {
         val layer = blur ?: return false
@@ -127,7 +134,7 @@ internal class SettingsBackdrop(
             if (recordedIcons?.matches(icons, mapping, 0) != true) return false
         } else if (recordedIcons != null) return false
         if (wallpaperOnly) return true
-        val owner = surface as? BorderlessDesktopWindow ?: (surface.parent?.parent as? BorderlessDesktopWindow) ?: return false
+        val owner = owningWindow() ?: return false
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0) return false
         var count = 0
@@ -154,9 +161,7 @@ internal class SettingsBackdrop(
     private fun drawWindows(canvas: Canvas) {
         val layer = blur ?: return
         if (android.os.Build.VERSION.SDK_INT < 31 || !layer.isShown) return releaseSources()
-        var ancestor = surface as? BorderlessDesktopWindow ?: surface.parent
-        while (ancestor != null && ancestor !is BorderlessDesktopWindow) ancestor = ancestor.parent
-        val owner = ancestor as? BorderlessDesktopWindow ?: return
+        val owner = owningWindow() ?: return
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0 || owner.windowId != windowId) return
         recordedIcons = null
