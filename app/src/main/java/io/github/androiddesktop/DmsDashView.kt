@@ -1,5 +1,6 @@
 package io.github.androiddesktop
 
+import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -30,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.doOnPreDraw
 import com.google.android.material.button.MaterialButton
 import java.util.Locale
 import kotlin.math.max
@@ -213,26 +215,97 @@ internal class DmsDashView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        pageHost.doOnPreDraw {
+            if (tabBar.selectedIndex == 0 && !AppMotion.isRunning(pageHost)) {
+                showPage(0, initial = true)
+            }
+        }
         refreshPlatformState()
         handler.removeCallbacks(systemTicker)
         handler.postDelayed(systemTicker, 5_000L)
     }
 
     override fun onDetachedFromWindow() {
+        AppMotion.cancel(pageHost)
+        settlePage(tabBar.selectedIndex)
         handler.removeCallbacks(systemTicker)
         super.onDetachedFromWindow()
     }
 
     private fun selectPage(page: Page) {
-        tabBar.selectedIndex = when (page) {
-            Page.Overview -> 0
-            Page.Media -> 1
-            Page.Wallpaper -> 2
+        if (page.ordinal != tabBar.selectedIndex) showPage(page.ordinal)
+    }
+
+    private fun showPage(index: Int, initial: Boolean = false) {
+        val direction = index.compareTo(tabBar.selectedIndex)
+        AppMotion.cancel(pageHost)
+        tabBar.selectedIndex = index
+        if (AppMotion.reducedMotion(context) || pageHost.width == 0) {
+            settlePage(index)
+            return
         }
-        overview.visibility = if (page == Page.Overview) View.VISIBLE else View.GONE
-        mediaPage.visibility = if (page == Page.Media) View.VISIBLE else View.GONE
-        wallpaperPage.visibility = if (page == Page.Wallpaper) View.VISIBLE else View.GONE
-        pageHost.requestLayout()
+        val target = pageHost.getChildAt(index) as ViewGroup
+        val fresh = initial || target.visibility != VISIBLE
+        val distance = pageHost.width * 0.48f
+        if (fresh) {
+            target.alpha = 0f
+            target.translationX = direction * distance
+            target.visibility = VISIBLE
+        }
+        val startTab = tabBar.indicatorPosition
+        val pages = (0 until pageHost.childCount).map(pageHost::getChildAt).filter { it.visibility == VISIBLE }
+        val positions = pages.map { it.translationX }
+        val opacity = pages.map { it.alpha }
+        val parts = pageParts(target)
+        val rise = dmsDashDp(context, 24).toFloat()
+        val offsets = parts.map { if (fresh) rise else it.translationY }
+        fun drawFrame(t: Float) {
+            val slide = MotionTokens.Underdamped.getInterpolation(t * (0.65f + 0.35f * t))
+            val fade = slide.coerceAtMost(1f)
+            tabBar.indicatorPosition = startTab + (index - startTab) * slide
+            pages.forEachIndexed { i, view ->
+                val endX = if (view === target) 0f else -direction * distance
+                view.translationX = positions[i] + (endX - positions[i]) * slide
+                view.alpha = opacity[i] + ((if (view === target) 1f else 0f) - opacity[i]) * fade
+            }
+            parts.forEachIndexed { i, part ->
+                val phase = ((t - i * 0.065f) / 0.72f).coerceIn(0f, 1f)
+                val y = offsets[i] * (1f - MotionTokens.Underdamped.getInterpolation(phase))
+                part.translationY = y
+                part.scaleX = 1f - 0.08f * y / rise
+                part.scaleY = part.scaleX
+            }
+        }
+        drawFrame(0f)
+        AppMotion.start(pageHost, ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 440L
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                drawFrame(it.animatedFraction)
+                if (it.animatedFraction == 1f) settlePage(index)
+            }
+        })
+    }
+
+    private fun pageParts(page: ViewGroup): List<View> {
+        val items = (0 until page.childCount).map(page::getChildAt).filter { it.visibility == VISIBLE }
+        val single = items.singleOrNull() as? LinearLayout ?: return items
+        return (0 until single.childCount).map(single::getChildAt)
+    }
+
+    private fun settlePage(index: Int) {
+        tabBar.indicatorPosition = index.toFloat()
+        for (i in 0 until pageHost.childCount) {
+            val page = pageHost.getChildAt(i) as ViewGroup
+            page.visibility = if (i == index) VISIBLE else GONE
+            page.alpha = 1f
+            page.translationX = 0f
+            pageParts(page).forEach {
+                it.translationY = 0f
+                it.scaleX = 1f
+                it.scaleY = 1f
+            }
+        }
     }
 
     private fun bindStatus(status: DmsDashStatus) {
@@ -386,6 +459,9 @@ internal data class DmsDashMedia(
 )
 
 private class DmsDashPageHost(context: Context) : FrameLayout(context) {
+    override fun onInterceptTouchEvent(event: android.view.MotionEvent): Boolean =
+        AppMotion.isRunning(this) || super.onInterceptTouchEvent(event)
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val height = dmsDashDp(
@@ -430,6 +506,11 @@ private class DmsDashTabBar(context: Context) : ViewGroup(context) {
     private val indicatorWidth = dmsDashDp(context, 60)
     private val indicatorHeight = dmsDashDp(context, 3)
     private var pendingSelectedIndex = 0
+    var indicatorPosition = 0f
+        set(value) {
+            field = value
+            invalidate()
+        }
 
     var onSelected: ((Int) -> Unit)? = null
     var onAction: ((Int) -> Unit)? = null
@@ -456,10 +537,7 @@ private class DmsDashTabBar(context: Context) : ViewGroup(context) {
                 isFocusable = true
                 contentDescription = tab.label
                 setOnClickListener {
-                    if (tab.action) onAction?.invoke(index) else {
-                        selectedIndex = index
-                        onSelected?.invoke(index)
-                    }
+                    if (tab.action) onAction?.invoke(index) else onSelected?.invoke(index)
                 }
             }
             items += item
@@ -496,8 +574,8 @@ private class DmsDashTabBar(context: Context) : ViewGroup(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val item = items.getOrNull(pendingSelectedIndex) ?: return
-        val centerX = item.left + item.width / 2f
+        val item = items.firstOrNull() ?: return
+        val centerX = item.left + item.width / 2f + indicatorPosition * (item.width + itemSpacing)
         val left = (centerX - indicatorWidth / 2f).coerceIn(0f, max(0f, width - indicatorWidth.toFloat()))
         val top = height - indicatorHeight
         indicatorRect.set(left, top.toFloat(), left + indicatorWidth, height.toFloat())
