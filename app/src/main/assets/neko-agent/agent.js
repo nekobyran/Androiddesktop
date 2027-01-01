@@ -245,6 +245,7 @@ window.addEventListener("message", (event) => {
         }
         break;
       }
+      case "composer-voice": refreshShortcuts.voice(event); break;
       case "composer-result": refreshShortcuts.receive(event); break;
       case "workspace-browser-frame": {
         if (event.sessionId !== state?.sessionId) break;
