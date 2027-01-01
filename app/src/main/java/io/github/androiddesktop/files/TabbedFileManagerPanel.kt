@@ -167,6 +167,9 @@ class TabbedFileManagerPanel(
 
     internal val activeDesktopFolderId get() = (activePage as? FolderTabPage)?.state?.source?.id
 
+    internal fun desktopFolderAt(x: Int, y: Int) = (activePage as? FolderTabPage)
+        ?.takeIf { it.panel.acceptsShortcutAt(x, y) }?.state?.source?.id
+
     internal fun folderChildAt(x: Int, y: Int) = (activePage as? FolderTabPage)?.panel?.childAtScreen(x, y)
 
     internal fun refreshDesktopFolder() {

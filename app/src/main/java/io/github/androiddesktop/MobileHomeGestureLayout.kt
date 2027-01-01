@@ -9,7 +9,7 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 
 /** Home-to-all-apps gesture; long-pressed icons retain ownership of a drag. */
-internal data class MobileDrawerDrag(val app: DesktopApp)
+internal data class MobileDrawerDrag(val app: DesktopApp, val dx: Float, val dy: Float, val side: Int)
 
 internal class MobileHomeGestureLayout(
     context: Context,

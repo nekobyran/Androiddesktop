@@ -672,7 +672,7 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                         touchActive = true
                         longPressReady = false
                         dragStarted = false
-                        if (!mobile && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+                        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE && event.isButtonPressed(MotionEvent.BUTTON_PRIMARY))
                             target.parent?.requestDisallowInterceptTouchEvent(true)
                         downRawX = event.rawX
                         downRawY = event.rawY
@@ -684,7 +684,8 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
                             .setInterpolator(MotionTokens.EaseOut).start()
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if ((longPressReady || (!mobile && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)) && !dragStarted) {
+                        if ((longPressReady || (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE &&
+                                event.isButtonPressed(MotionEvent.BUTTON_PRIMARY))) && !dragStarted) {
                             val dx = event.rawX - downRawX
                             val dy = event.rawY - downRawY
                             if (dx * dx + dy * dy > touchSlop * touchSlop) {
@@ -764,14 +765,18 @@ private fun MainActivity.DesktopHost.startMobileDrawerDrag(
                 touch.set(dragTouchX, dragTouchY)
             }
         },
-        MobileDrawerDrag(app),
+        MobileDrawerDrag(app, launchAnchor.width * .5f - dragTouchX, launchAnchor.height * .5f - dragTouchY, launchAnchor.width),
         0,
     )
     if (started && isLauncherPanelInitialized) {
-        // 拖动期间先撤掉背景模糊，让桌面落点保持清晰；取消时再恢复。
+        if (isLauncherSearchInputInitialized && launcherSearchInput.hasFocus()) {
+            hostActivity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(launcherSearchInput.windowToken, 0)
+            launcherSearchInput.clearFocus()
+        }
         if (customization.displayMode == DesktopDisplayMode.Android) {
             disableMobileDrawerBlurForDrag()
-            if (customization.mobileDockActive) restoreDesktopChromeAfterLauncher()
+            restoreDesktopChromeAfterLauncher()
         } else {
             applyLauncherBlur(false, animate = false)
             restoreDesktopChromeAfterLauncher()
@@ -781,6 +786,7 @@ private fun MainActivity.DesktopHost.startMobileDrawerDrag(
         // 拖拽源必须在整个拖拽期间保持 attached；只把抽屉淡到近乎透明，
         // 真正的关闭交给落点接收后的 ACTION_DRAG_ENDED。
         launcherPanel.animate().cancel()
+        AppMotion.cancel(launcherPanel)
         launcherPanel.animate().alpha(0f)
             .setDuration(AppMotion.duration(hostActivity, MotionTokens.PressMs)).start()
     }
