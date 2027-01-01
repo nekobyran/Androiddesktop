@@ -1536,8 +1536,11 @@ class DesktopItemHost(
 
     private fun expandedPreview(folder: DesktopItemRecord, width: Int, height: Int, span: FolderSpan): View {
         val children = store.load().filter { it.parentFolderId == folder.id && visibleItem(it) }
-        val cols = if (span.large) span.width + 1 else 3
-        val rows = if (span.large) span.height + 1 else 3
+        val maxColumns = if (span.large) span.width + 1 else 3
+        val maxRows = if (span.large) span.height + 1 else 3
+        val count = children.size.coerceAtLeast(1)
+        val cols = if (span.large) min(maxColumns, count) else maxColumns
+        val rows = if (span.large) min(maxRows, (count + cols - 1) / cols) else maxRows
         val pane = FrameLayout(context).apply {
             background = Material3Tokens.surface(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 158),
                 min(min(width, height) / 4, dp(26)))
@@ -1547,18 +1550,20 @@ class DesktopItemHost(
         val overflow = children.size > capacity
         val cellWidth = width.toFloat() / cols
         val cellHeight = height.toFloat() / rows
-        val side = (min(cellWidth, cellHeight) * 0.78f).roundToInt().coerceAtLeast(1)
+        val side = (min(cellWidth, cellHeight) * 0.78f).roundToInt().coerceIn(1, dp(64))
         children.take(if (overflow) capacity + 3 else capacity).forEachIndexed { index, child ->
             val slot = min(index, capacity - 1)
             val sub = index - slot
             val grouped = overflow && slot == capacity - 1
             val size = if (grouped) max(1, side / 2) else side
+            val rowCount = min(cols, count - slot / cols * cols)
+            val offset = if (span.large) (cols - rowCount) * cellWidth / 2f else 0f
             val icon = buildLeafIcon(child)
             if (child.kind == DesktopItemKind.App && !store.hasIcon(child.id)) {
                 folderIconViews[icon] = instanceKeyFor(child.packageName, child.userId)
             }
             pane.addView(icon, FrameLayout.LayoutParams(size, size).apply {
-                leftMargin = ((slot % cols + 0.5f) * cellWidth - side / 2f).roundToInt() + sub % 2 * size
+                leftMargin = (offset + (slot % cols + 0.5f) * cellWidth - side / 2f).roundToInt() + sub % 2 * size
                 topMargin = ((slot / cols + 0.5f) * cellHeight - side / 2f).roundToInt() + sub / 2 * size
             })
             if (span.large && !grouped) icon.tag = child.id

@@ -34,7 +34,8 @@ internal class MobileFolderEditor(
     init {
         setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 46))
         setOnClickListener { dismiss() }
-        val location = IntArray(2).also(anchor::getLocationOnScreen)
+        val source = (anchor as android.view.ViewGroup).getChildAt(0)
+        val location = IntArray(2).also(source::getLocationOnScreen)
         val origin = IntArray(2).also(host::getLocationOnScreen)
         val x = location[0] - origin[0]
         val y = location[1] - origin[1]
@@ -61,8 +62,17 @@ internal class MobileFolderEditor(
         var span = initial
         fun showSize(next: FolderSpan) {
             span = next
-            val w = (next.width * pitchX - dp(8)).coerceIn(1, host.width)
-            val h = (next.height * pitchY - dp(20)).coerceIn(1, host.height)
+            val compact = minOf(pitchX, pitchY).coerceAtLeast(dp(28))
+            val w = when {
+                next == initial -> source.width
+                next.large -> next.width * pitchX - dp(8)
+                else -> compact
+            }.coerceIn(1, host.width)
+            val h = when {
+                next == initial -> source.height
+                next.large -> next.height * pitchY - dp(20)
+                else -> compact
+            }.coerceIn(1, host.height)
             val left = x.coerceIn(0, host.width - w)
             val top = y.coerceIn(0, host.height - h)
             focus.layoutParams = LayoutParams(w, h).apply {

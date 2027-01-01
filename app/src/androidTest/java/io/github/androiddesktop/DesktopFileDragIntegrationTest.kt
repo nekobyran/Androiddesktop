@@ -182,6 +182,8 @@ class DesktopFileDragIntegrationTest {
             drag(grip, end, mouse = true)
             await("folder larger than three cells") { store.folderSpan(folder).width > 3 }
             SystemClock.sleep(450)
+            val size = store.folderSpan(folder)
+            assertEquals(size, DesktopItemStore(context).folderSpan(folder))
             screenshot("folder-large.png")
             onMainAction { host.openFolderChild(folder, host.selectionViews().getValue(folder)) }
             SystemClock.sleep(950)
