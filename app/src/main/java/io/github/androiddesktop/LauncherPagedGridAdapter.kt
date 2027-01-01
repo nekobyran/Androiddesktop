@@ -130,11 +130,11 @@ class LauncherPagedGridAdapter(
                 val fill = when (surfaceStyle) {
                     DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 156)
                     DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 174)
-                    DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
+                    DesktopSurfaceStyle.Liquid, DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
                     DesktopSurfaceStyle.Solid -> Material3Tokens.SurfaceContainerLow
                 }
                 val stroke = when (surfaceStyle) {
-                    DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104)
+                    DesktopSurfaceStyle.Liquid, DesktopSurfaceStyle.Transparent -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 104)
                     else -> ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 62)
                 }
                 card.radius = (2 * card.resources.displayMetrics.density).roundToInt().toFloat()

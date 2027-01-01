@@ -234,36 +234,36 @@ class DesktopSystemUiController(
             contentDescription = activity.desktopText("Android 桌面系统栏")
         }
 
+        val style = config.finderSurfaceStyle
         val tripleSection = config.finderLayoutStyle == DesktopTopBarLayoutStyle.TripleSection
         val cornerDp = if (tripleSection) 32 else config.finderCornerRadiusDp
-        dmsBarColor = if (config.finderSurfaceStyle == DesktopSurfaceStyle.Transparent) Color.TRANSPARENT
-            else ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, config.surfaces.alpha(config.finderOpacityPercent))
-        // 同一份材质构造逻辑：全宽模式画一整条，三段式下复用到左/中/右三块。
+        val opacity = config.surfaces.alpha(config.finderOpacityPercent)
+        dmsBarColor = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, when (style) {
+            DesktopSurfaceStyle.Transparent -> 0
+            DesktopSurfaceStyle.Solid -> config.surfaces.alpha()
+            DesktopSurfaceStyle.Liquid -> opacity / 8
+            DesktopSurfaceStyle.Gaussian -> (opacity * 0.52f).toInt()
+            DesktopSurfaceStyle.Acrylic -> (opacity * 0.46f).toInt()
+        })
         val makeSurface = {
-            val view: FrameLayout = if (config.surfaces.blurEnabled && (config.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian ||
-                config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic)) {
-                val liquid = DesktopLiquidGlass.create(activity, cornerDp)
-                if (liquid != null) {
-                    (liquid as? com.example.liquidglass.LiquidGlassView)?.backdropSource = blurTarget
-                    FrameLayout(activity).apply {
-                        addView(liquid, FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                        ))
+            val corner = dp(cornerDp)
+            val view = if (config.surfaces.blurEnabled && style.blurred) {
+                BlurView(activity).apply {
+                    if (style == DesktopSurfaceStyle.Liquid) {
+                        lensRadius = corner.toFloat()
+                        glassScope = eightbitlab.com.blurview.GlassScope.TopBar
+                        studioOpacity = opacity / 255f
                     }
-                } else {
-                    BlurView(activity).apply {
-                        val radius = config.finderBlurRadiusDp * if (config.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
-                        setupWith(blurTarget).setOverlayColor(dmsBarColor).setBlurEnabled(true).setBlurRadius(radius)
-                    }
+                    val radius = dp(config.finderBlurRadiusDp) * if (style == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
+                    setupWith(blurTarget, 1f, style == DesktopSurfaceStyle.Acrylic)
+                        .setOverlayColor(dmsBarColor).setBlurRadius(radius)
                 }
             } else FrameLayout(activity)
             view.apply {
-                background = Material3Tokens.surface(if (this is BlurView) Color.TRANSPARENT else dmsBarColor, dp(cornerDp))
+                background = Material3Tokens.surface(if (this is BlurView) Color.TRANSPARENT else dmsBarColor, corner)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 clipToOutline = true
             }
-            view
         }
         // 全宽用带材质的整条面；三段式下整条面退化为透明几何锚点（避免整宽模糊/底色），
         // 视觉由下面三块独立材质承担。

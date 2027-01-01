@@ -212,6 +212,8 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockInter
     mut env: JNIEnv,
     _class: JClass,
     count: jint,
+    separator_index: jint,
+    separator_cells: jfloat,
     pointer_cell: jfloat,
     cell_size_px: jfloat,
     style: jint,
@@ -222,6 +224,8 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_dockInter
 ) -> jfloatArray {
     let values = match dock_interaction_layout(
         count.max(0) as usize,
+        separator_index as usize,
+        separator_cells,
         pointer_cell,
         cell_size_px,
         DockInteractionSpec {

@@ -32,7 +32,6 @@ internal class DesktopActivityDockState {
     lateinit var feedback: DockFeedback
     lateinit var dockAppsRow: LinearLayout
         lateinit var dockContentBar: LinearLayout
-    lateinit var dockPinnedDivider: View
     lateinit var dockRunningDivider: View
     lateinit var dockViewport: View
     lateinit var dockMinimizedRow: LinearLayout
@@ -112,15 +111,17 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             dockLauncherIcon = null
             val vertical = customization.dockDirection.vertical
             val scale = customization.dockSizePercent / 100f
-            fun scaled(value: Int): Int = dp((value * scale).toInt().coerceAtLeast(1))
+            val unit = resources.displayMetrics.density * scale
+            fun scaled(value: Int): Int = (value * unit).roundToInt()
             val style = customization.dockSurfaceStyle
             val effects = customization.surfaces
             val target = if (effects.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
-            val blurEnabled = effects.blurEnabled && (style == DesktopSurfaceStyle.Gaussian || style == DesktopSurfaceStyle.Acrylic)
+            val blurEnabled = effects.blurEnabled && style.blurred
             val requestedAlpha = effects.alpha(customization.dockOpacityPercent)
             val surfaceColor = when (style) {
                 DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
                 DesktopSurfaceStyle.Acrylic -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, (requestedAlpha * 0.46f).toInt().coerceIn(0, 255))
+                DesktopSurfaceStyle.Liquid -> ColorUtils.setAlphaComponent(Material3Tokens.Surface, requestedAlpha / 8)
                 DesktopSurfaceStyle.Transparent -> Color.TRANSPARENT
                 DesktopSurfaceStyle.Solid -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, effects.alpha())
             }
@@ -128,6 +129,38 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
 
             // 子视图会随磁吸动画切换 hover 目标；在 holder 层观察才能保持一次悬停连续。
             val holder = object : FrameLayout(this) {
+                private var pressedItem: View? = null
+                private val point = IntArray(2)
+                private var originX = 0f
+                private var originY = 0f
+
+                override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        pressedItem = if ((dockGlass as DockMagnifyingSurface).containsExpansion(event.rawX, event.rawY)) {
+                            dockMagnificationItems.firstOrNull { item ->
+                                val icon = item.icon
+                                icon.getLocationOnScreen(point)
+                                icon.isShown && event.rawX >= point[0] && event.rawY >= point[1] &&
+                                    event.rawX < point[0] + icon.width * icon.scaleX &&
+                                    event.rawY < point[1] + icon.height * icon.scaleY
+                            }?.container
+                        } else null
+                    }
+                    val target = pressedItem ?: return super.dispatchTouchEvent(event)
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        originX = event.x - target.width * 0.5f
+                        originY = event.y - target.height * 0.5f
+                    }
+                    val local = MotionEvent.obtain(event)
+                    local.offsetLocation(-originX, -originY)
+                    val handled = target.dispatchTouchEvent(local)
+                    local.recycle()
+                    if (!handled || event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_UP) {
+                        pressedItem = null
+                    }
+                    return handled || super.dispatchTouchEvent(event)
+                }
+
                 override fun dispatchHoverEvent(event: MotionEvent): Boolean {
                     handleDockMagnificationHover(event)
                     return super.dispatchHoverEvent(event) || dockHoverActive
@@ -147,7 +180,8 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 gravity = Gravity.CENTER
                 clipChildren = false
                 clipToPadding = false
-                setPadding(scaled(4), scaled(3), scaled(4), scaled(3))
+                val gutter = (scaled(24) - dockGeometry().iconSpacingPx / 2).coerceAtLeast(0)
+                if (vertical) setPadding(0, gutter, 0, gutter) else setPadding(gutter, 0, gutter, 0)
             }
 
             dockContentBar.addView(
@@ -159,36 +193,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 ) { toggleLauncher() },
             )
 
-                    fun divider(): View = View(this).apply {
-                val alpha = (255 * customization.dockSeparatorOpacityPercent / 100).coerceIn(0, 255)
-                setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, alpha))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                visibility = View.GONE
-            }
-
-            fun dividerParams(): LinearLayout.LayoutParams {
-                val thickness = dp(customization.dockSeparatorThicknessDp)
-                val length = scaled((layoutMetrics.dockHeightDp * customization.dockSeparatorLengthPercent / 100f).roundToInt())
-                val margin = scaled(customization.dockSeparatorMarginDp)
-                return if (vertical) {
-                    LinearLayout.LayoutParams(length, thickness).apply {
-                        gravity = Gravity.CENTER_HORIZONTAL
-                        topMargin = margin
-                        bottomMargin = margin
-                    }
-                } else {
-                    LinearLayout.LayoutParams(thickness, length).apply {
-                        gravity = Gravity.CENTER_VERTICAL
-                        leftMargin = margin
-                        rightMargin = margin
-                    }
-                }
-            }
-
-
-            dockPinnedDivider = divider()
-            dockContentBar.addView(dockPinnedDivider, dividerParams())
-                    pinnedDockAppsRow = LinearLayout(this).apply {
+            pinnedDockAppsRow = LinearLayout(this).apply {
                 orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
                 clipChildren = false
@@ -206,8 +211,30 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 },
             )
 
-            dockRunningDivider = divider()
-            dockContentBar.addView(dockRunningDivider, dividerParams())
+            // Lume reserves one logical unit but draws a two-unit flat stroke about its midpoint.
+            val slot = scaled(1).coerceAtLeast(1)
+            val rule = customization.dockSeparatorThicknessDp * unit / slot
+            val length = scaled(customization.dockSeparatorLengthPercent)
+            val margin = scaled(customization.dockSeparatorMarginDp)
+            dockRunningDivider = View(this).apply {
+                val opacity = (255f * customization.dockSeparatorOpacityPercent / 100f).roundToInt()
+                setBackgroundColor(ColorUtils.setAlphaComponent(Color.WHITE, opacity))
+                if (vertical) scaleY = rule else scaleX = rule
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = View.GONE
+            }
+            val dividerParams = if (vertical) {
+                LinearLayout.LayoutParams(length, slot).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setMargins(0, margin, 0, margin)
+                }
+            } else {
+                LinearLayout.LayoutParams(slot, length).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setMargins(margin, 0, margin, 0)
+                }
+            }
+            dockContentBar.addView(dockRunningDivider, dividerParams)
                     dockAppsRow = LinearLayout(this).apply {
                 orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
@@ -274,59 +301,37 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 }
             }
 
-            val radius = dockSurfaceThicknessPx() / 2
+            val radius = dockSurfaceThicknessPx() / 2f
             val borderColor = ColorUtils.setAlphaComponent(
                 Material3Tokens.OutlineVariant,
                 (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
             )
-            var effectiveSurfaceColor = surfaceColor
-            val liquid = if (blurEnabled) DesktopLiquidGlass.create(this)?.apply {
-                cornerRadius = radius.toFloat()
-            } else null
-            val dockSurface: FrameLayout = if (liquid != null) {
-                FrameLayout(this).apply {
-                    liquid.backdropSource = target
-                    addView(liquid, FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                    ))
-                }
-            } else if (blurEnabled) {
-                try {
-                    BlurView(this).apply {
-                        setupWith(target)
-                            .setOverlayColor(surfaceColor)
-                            .setBlurEnabled(true)
-                            .setBlurRadius(customization.dockBlurRadiusDp.toFloat())
+            val dockSurface = if (blurEnabled) {
+                BlurView(this).apply {
+                    if (style == DesktopSurfaceStyle.Liquid) {
+                        lensRadius = radius
+                        shadowOutside = true
+                        studioOpacity = requestedAlpha / 255f
                     }
-                } catch (error: RuntimeException) {
-                    Log.w("AndroiddesktopDock", "BlurView unavailable; using Material Dock fallback", error)
-                    effectiveSurfaceColor = ColorUtils.setAlphaComponent(
-                        Material3Tokens.SurfaceContainerHigh,
-                        requestedAlpha,
-                    )
-                    FrameLayout(this)
+                    val blur = dp(customization.dockBlurRadiusDp) * if (style == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
+                    setupWith(target, 1f, style == DesktopSurfaceStyle.Acrylic)
+                        .setOverlayColor(surfaceColor).setBlurRadius(blur)
                 }
-            } else {
-                FrameLayout(this)
-            }
-            dockSurface.apply {
-                background = Material3Tokens.surface(
-                    if (this is BlurView) Color.TRANSPARENT else effectiveSurfaceColor,
-                    0,
-                )
+            } else FrameLayout(this).apply {
+                background = Material3Tokens.surface(surfaceColor, 0)
             }
             dockGlass = DockMagnifyingSurface(
-                dockSurface, customization.dockDirection, radius.toFloat(), borderColor,
-                dockPinnedDivider, dockRunningDivider, pinnedDockAppsRow,
+                dockSurface, customization.dockDirection, radius, borderColor,
+                dockRunningDivider, pinnedDockAppsRow,
             ).apply {
-                elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
+                elevation = if (style == DesktopSurfaceStyle.Liquid && blurEnabled) 0f
+                    else dp(Material3Tokens.ElevationLevel4Dp).toFloat()
             }
             dockViewport = viewport
             dockViewport.elevation = dockGlass.elevation + dp(1)
 
 
-            val minimumMain = scaled(layoutMetrics.dockHeightDp + 12)
+            val minimumMain = scaled(48 + customization.dockIconSizeDp)
             val thickness = dockSurfaceThicknessPx()
             val dockParams = FrameLayout.LayoutParams(
                 if (vertical) thickness else minimumMain,
@@ -345,7 +350,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                     refreshPinnedDockApps()
             refreshDockLayout()
             dockGlass.post {
-                dockGlass.post { refreshDockLauncherContentColor(effectiveSurfaceColor) }
+                dockGlass.post { refreshDockLauncherContentColor(surfaceColor) }
             }
             return holder
         }
@@ -425,13 +430,11 @@ internal fun MainActivity.DesktopHost.refreshDockLayout() {
             val minimizedVisibility = if (hasMinimized) View.VISIBLE else View.GONE
             val dividerVisibility = if (hasRunning || hasMinimized) View.VISIBLE else View.GONE
             val changed = pinnedDockAppsRow.visibility != pinnedVisibility ||
-                dockPinnedDivider.visibility != pinnedVisibility ||
                 dockAppsRow.visibility != runningVisibility ||
                 dockMinimizedRow.visibility != minimizedVisibility ||
                 dockRunningDivider.visibility != dividerVisibility
             if (changed) {
                 pinnedDockAppsRow.visibility = pinnedVisibility
-                dockPinnedDivider.visibility = pinnedVisibility
                 dockAppsRow.visibility = runningVisibility
                 dockMinimizedRow.visibility = minimizedVisibility
                 dockRunningDivider.visibility = dividerVisibility
@@ -441,7 +444,7 @@ internal fun MainActivity.DesktopHost.refreshDockLayout() {
                 if (!isDockGlassInitialized) return@post
                 val vertical = customization.dockDirection.vertical
                 val scale = customization.dockSizePercent / 100f
-                val minimumMain = dp(((layoutMetrics.dockButtonWidthDp + 12) * scale).toInt().coerceAtLeast(1))
+                val minimumMain = dp(((48 + customization.dockIconSizeDp) * scale).roundToInt())
                 val edgeBudget = dp(if (layoutMetrics.compactPhone) 20 else 42)
                             val params = dockGlass.layoutParams as? FrameLayout.LayoutParams ?: return@post
                 val viewportParams = dockViewport.layoutParams as? FrameLayout.LayoutParams ?: return@post
@@ -550,33 +553,9 @@ private fun MainActivity.DesktopHost.updateDockTarget(view: View, id: Int, label
                 view.background = if (focusSwitch) null else Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
             }
             val indicator = view.findViewWithTag<View>("dock-running-indicator")
-            val focusedIdentity = niriManager.focusedId
-                .takeIf { it >= 0 }?.let { windowApps[it]?.instanceKey }
-            val focusIdentity = dockMagnificationItems.firstOrNull { it.container === view }
-                ?.let { windowApps[it.windowId]?.instanceKey }
-            val focused = focusIdentity != null && focusIdentity == focusedIdentity
             val desiredVisibility = if (id >= 0) View.VISIBLE else View.INVISIBLE
             if (indicator != null && indicator.visibility != desiredVisibility) {
                 indicator.visibility = desiredVisibility
-            }
-            if (indicator != null) {
-                val focusChanged = indicator.isSelected != focused
-                if (focusChanged) {
-                    indicator.isSelected = focused
-                    (indicator.background as? GradientDrawable)?.let { drawable ->
-                        drawable.cornerRadius = dp(2).toFloat()
-                        drawable.setColor(
-                            if (focused) Material3Tokens.Primary
-                            else ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 150),
-                        )
-                    }
-                }
-                // Scale within a fixed slot. Changing LayoutParams here used to
-                // trigger LayoutTransition on the whole row on every focus switch.
-                val vertical = customization.dockDirection.vertical
-                val length = if (focused) 1f else 6f / 16f
-                indicator.scaleX = if (vertical) 1f else length
-                indicator.scaleY = if (vertical) length else 1f
             }
         }
     }
@@ -615,7 +594,7 @@ private fun MainActivity.DesktopHost.showDockWindowMenu(anchor: View, app: Deskt
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     -2 -> {
-                        dockState.feedback.bounce(anchor)
+                        dockState.feedback.hide()
                         openAppFromChrome(app, anchor)
                     }
                     -1 -> togglePinnedDockApp(app)
@@ -837,9 +816,11 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
             },
         )
         dockMinimizedThumbs[id] = thumb
-        val spacing = dockGeometry().iconSpacingPx.coerceAtLeast(dp(2))
+        val spacing = dockGeometry().iconSpacingPx
         holder.layoutParams = LinearLayout.LayoutParams(thumbWidth, thumbHeight).apply {
-            if (customization.dockDirection.vertical) bottomMargin = spacing else marginEnd = spacing
+            if (customization.dockDirection.vertical) {
+                setMargins(0, spacing / 2, 0, spacing - spacing / 2)
+            } else setMargins(spacing / 2, 0, spacing - spacing / 2, 0)
         }
         if (!AppMotion.reducedMotion(this)) {
             holder.alpha = 0f
@@ -1222,21 +1203,33 @@ private class DockGeometry(
         val hasReflection: Boolean = reflectionSizePx > 0 && reflectionAlpha > 0f
     }
 
+private fun DockGeometry.slot(vertical: Boolean): LinearLayout.LayoutParams {
+    val before = iconSpacingPx / 2
+    val after = iconSpacingPx - before
+    return if (vertical) LinearLayout.LayoutParams(itemSizePx, iconSizePx).apply {
+        topMargin = before
+        bottomMargin = after
+    } else LinearLayout.LayoutParams(iconSizePx, itemSizePx).apply {
+        leftMargin = before
+        rightMargin = after
+    }
+}
+
 private fun MainActivity.DesktopHost.dockGeometry(): DockGeometry {
     with(hostActivity) {
         val scale = customization.dockSizePercent / 100f
-        val dockHeightDp = ((layoutMetrics.dockHeightDp * scale).roundToInt()).coerceIn(36, 120)
+        val dockHeightDp = 100
         val values = DesktopCoreNative.dockMetricLayout(
             dockHeightDp,
             customization.dockIconSizeDp,
             customization.dockIconScaledSizeDp,
             customization.dockIconSpacingDp,
-            resources.displayMetrics.density,
+            resources.displayMetrics.density * scale,
         )
-        val itemSizePx = values[0].roundToInt().coerceAtLeast(1)
+        val itemSizePx = dockSurfaceThicknessPx()
         val iconSizePx = values[1].roundToInt().coerceAtLeast(1)
         val iconSpacingPx = values[3].roundToInt().coerceAtLeast(0)
-        val iconInsetPx = dp(3)
+        val iconInsetPx = (itemSizePx - iconSizePx) / 2
         var reflectionGapPx = 0
         var reflectionSizePx = 0
         var reflectionAlpha = 0f
@@ -1268,7 +1261,7 @@ private fun MainActivity.DesktopHost.dockGeometry(): DockGeometry {
 internal fun MainActivity.DesktopHost.dockSurfaceThicknessPx(): Int {
     with(hostActivity) {
         val scale = customization.dockSizePercent / 100f
-        return dp(((layoutMetrics.dockHeightDp + 6) * scale).toInt().coerceAtLeast(1))
+        return (100f * scale * resources.displayMetrics.density).roundToInt()
     }
 }
 
@@ -1362,7 +1355,6 @@ private fun MainActivity.DesktopHost.appDockButton(
     with(hostActivity) {
         val geometry = dockGeometry()
         val density = resources.displayMetrics.density
-        val itemSize = geometry.itemSizePx
         val iconSizeDp = (geometry.iconSizePx / density).roundToInt().coerceAtLeast(1)
         val isRunning = windowApps.values.any { it.instanceKey == app.instanceKey }
                 val box = FrameLayout(this).apply {
@@ -1373,7 +1365,7 @@ private fun MainActivity.DesktopHost.appDockButton(
 
             AppMotion.installPressFeedback(this)
             setOnClickListener {
-                if (it.isActivated) dockState.feedback.hide() else dockState.feedback.bounce(it)
+                dockState.feedback.hide()
                 onClick()
             }
             if (onLongClick != null) {
@@ -1411,8 +1403,6 @@ private fun MainActivity.DesktopHost.appDockButton(
                 dockItemInset(this, geometry.iconInsetPx)
             },
         )
-        // 任务指示：运行中 = 细胶囊；当前焦点 = 加宽高对比胶囊（Material Primary）。
-        // 与 dash-to-dock 的 “running / focused” 区分一致，但绘制完全由本项目承担。
         run {
             val indicatorGravity = when (customization.dockDirection) {
                 DesktopBarDirection.Bottom -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -1420,49 +1410,49 @@ private fun MainActivity.DesktopHost.appDockButton(
                 DesktopBarDirection.Left -> Gravity.START or Gravity.CENTER_VERTICAL
                 DesktopBarDirection.Right -> Gravity.END or Gravity.CENTER_VERTICAL
             }
-            val verticalBar = customization.dockDirection.vertical
+            val scale = customization.dockSizePercent / 100f
+            val dot = (dp(4) * scale).roundToInt()
+            val inset = geometry.iconInsetPx - (dp(6) * scale).roundToInt() - dot
             val indicator = View(this).apply {
                 tag = "dock-running-indicator"
                 visibility = if (isRunning) View.VISIBLE else View.INVISIBLE
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(2).toFloat()
-                    setColor(ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 150))
+                    cornerRadius = dot / 2f
+                    setColor(ColorUtils.setAlphaComponent(Color.WHITE, 217))
                 }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             box.addView(
                 indicator,
-                FrameLayout.LayoutParams(
-                    if (verticalBar) dp(3) else dp(16),
-                    if (verticalBar) dp(16) else dp(3),
-                    indicatorGravity,
-                ).apply {
+                FrameLayout.LayoutParams(dot, dot, indicatorGravity).apply {
                     when (customization.dockDirection) {
-                        DesktopBarDirection.Bottom -> bottomMargin = dp(1)
-                        DesktopBarDirection.Top -> topMargin = dp(1)
-                        DesktopBarDirection.Left -> leftMargin = dp(1)
-                        DesktopBarDirection.Right -> rightMargin = dp(1)
+                        DesktopBarDirection.Bottom -> bottomMargin = inset
+                        DesktopBarDirection.Top -> topMargin = inset
+                        DesktopBarDirection.Left -> leftMargin = inset
+                        DesktopBarDirection.Right -> rightMargin = inset
                     }
                 },
             )
         }
-        box.layoutParams = LinearLayout.LayoutParams(itemSize, itemSize).apply {
-            val gap = geometry.iconSpacingPx.coerceAtLeast(dp(2))
-            if (customization.dockDirection.vertical) bottomMargin = gap else rightMargin = gap
-        }
+        box.layoutParams = geometry.slot(customization.dockDirection.vertical)
         registerDockMagnificationItem(box, icon, glow, windowId, app.label)
-        box.alpha = 0f
-        box.scaleX = 0.88f
-        box.scaleY = 0.88f
-        box.postOnAnimation {
-            if (box.isAttachedToWindow) {
-                box.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(180L)
-                    .setInterpolator(MotionTokens.EaseOut)
-                    .start()
+        if (!AppMotion.reducedMotion(this)) {
+            box.scaleX = 0.3f
+            box.scaleY = 0.3f
+            val pop = SpringState(0.3f)
+            var previous = 0L
+            android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 650L
+                addUpdateListener {
+                    val time = it.currentPlayTime
+                    val step = ((time - previous) * 0.001f).coerceIn(0.0005f, 0.05f)
+                    previous = time
+                    val moving = pop.advance(1f, step, 24f, 0.68f, 0.0005f)
+                    box.scaleX = if (it.animatedFraction == 1f) 1f else pop.position
+                    box.scaleY = box.scaleX
+                    if (!moving) it.cancel()
+                }
+                start()
             }
         }
         return box
@@ -1480,7 +1470,6 @@ private fun MainActivity.DesktopHost.dockButton(
     with(hostActivity) {
         val geometry = dockGeometry()
         val density = resources.displayMetrics.density
-        val itemSize = geometry.itemSizePx
         val iconSizeDp = (geometry.iconSizePx / density).roundToInt().coerceAtLeast(1)
                 val box = FrameLayout(this).apply {
             background = Material3Tokens.ripple(Color.TRANSPARENT, dp(14))
@@ -1490,7 +1479,7 @@ private fun MainActivity.DesktopHost.dockButton(
 
             AppMotion.installPressFeedback(this)
             setOnClickListener {
-                dockState.feedback.bounce(it)
+                dockState.feedback.hide()
                 onClick()
             }
         }
@@ -1524,10 +1513,7 @@ private fun MainActivity.DesktopHost.dockButton(
             },
         )
         // 启动台/设置/桌面这类系统入口不再画倒影，避免 Dock 底部出现一条深色竖条。
-        box.layoutParams = LinearLayout.LayoutParams(itemSize, itemSize).apply {
-            val gap = geometry.iconSpacingPx.coerceAtLeast(dp(2))
-            if (customization.dockDirection.vertical) bottomMargin = gap else rightMargin = gap
-        }
+        box.layoutParams = geometry.slot(customization.dockDirection.vertical)
                 registerDockMagnificationItem(box, icon, glow, if (packageName.isEmpty()) -1 else dockWindowIdFor(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000)), label)
         return box
     }
@@ -1670,13 +1656,14 @@ private fun MainActivity.DesktopHost.handleDockMagnificationHover(event: MotionE
                     if (customization.dockHoverStyle != DesktopDockHoverStyle.Disabled) {
                         applyDockMagnification(
                             items = items,
-                            pointerCell = pointerCell,
+                            pointerCell = pointerCell.position,
+                            mappedFromScreen = true,
                             animate = true,
                         )
                     }
                     // 悬停预览加短延迟：指针在多个图标上快速扫动时不建预览，
                     // 停留后才弹出，避免扫动期间的截图与弹窗开销。
-                    val hoveredIndex = floor(pointerCell).toInt().coerceIn(0, items.lastIndex)
+                    val hoveredIndex = pointerCell.slot
                     val hovered = items[hoveredIndex]
                     val id = hovered.windowId
                     if (id >= 0 && (!niriManager.isFocused(id) || id in minimizedWindowIds)) {
@@ -1743,43 +1730,36 @@ private fun MainActivity.DesktopHost.dockViewContains(view: View, rawX: Float, r
     }
 }
 
+private data class DockHit(val slot: Int, val position: Float)
+
 private fun MainActivity.DesktopHost.dockPointerCell(
     items: List<DockMagnificationItem>,
     rawX: Float,
     rawY: Float,
-): Float? {
-    with(hostActivity) {
-        if (items.isEmpty() || !isDockGlassInitialized || !dockViewContains(dockGlass, rawX, rawY)) return null
-        val vertical = customization.dockDirection.vertical
-        val pointer = if (vertical) rawY else rawX
-        val location = IntArray(2)
-        val centers = FloatArray(items.size)
-        var hitsItem = (dockGlass as DockMagnifyingSurface).containsExpansion(rawX, rawY)
-        items.forEachIndexed { index, item ->
-            item.container.getLocationOnScreen(location)
-            val visualStart = if (vertical) location[1].toFloat() else location[0].toFloat()
-            val translation = if (vertical) item.container.translationY else item.container.translationX
-            val extent = if (vertical) item.container.height else item.container.width
-            if (extent <= 0) return null
-            val start = visualStart - translation
-            centers[index] = start + extent * 0.5f
-            if (pointer >= start && pointer < start + extent) hitsItem = true
-        }
-        if (!hitsItem && pointer !in centers.first()..centers.last()) return null
-        if (centers.size == 1) return 0.5f
-        if (pointer <= centers.first()) return 0.5f
-        if (pointer >= centers.last()) return centers.lastIndex + 0.5f
-        for (index in 0 until centers.lastIndex) {
-            val start = centers[index]
-            val end = centers[index + 1]
-            if (pointer <= end) {
-                val span = (end - start).coerceAtLeast(1f)
-                val fraction = ((pointer - start) / span).coerceIn(0f, 1f)
-                return index + 0.5f + fraction
-            }
-        }
-        return centers.lastIndex + 0.5f
+): DockHit? = with(hostActivity) {
+    if (items.isEmpty() || !isDockGlassInitialized || !dockViewContains(dockGlass, rawX, rawY)) return null
+    val vertical = customization.dockDirection.vertical
+    val pointer = if (vertical) rawY else rawX
+    val gap = dockGeometry().iconSpacingPx
+    val location = IntArray(2)
+    var origin = 0f
+    for ((index, item) in items.withIndex()) {
+        val view = item.container
+        val size = if (vertical) view.height else view.width
+        if (size == 0) return null
+        view.getLocationOnScreen(location)
+        val movement = if (vertical) view.translationY else view.translationX
+        val middle = (if (vertical) location[1] else location[0]) + size * .5f
+        if (index == 0) origin = middle - movement
+        val visibleSize = size * item.icon.scaleX
+        val offset = pointer - middle + visibleSize * .5f
+        if (offset > visibleSize + gap && index != items.lastIndex) continue
+        val pitch = (size + gap).toFloat()
+        val rest = if (offset < 0f) offset else offset * pitch / (visibleSize + gap)
+        val position = .5f + (middle - movement - origin + rest - size * .5f) / pitch
+        return DockHit(index, position)
     }
+    null
 }
 
 private fun MainActivity.DesktopHost.currentDockMagnificationItems(): List<DockMagnificationItem> {
@@ -1802,6 +1782,7 @@ private fun MainActivity.DesktopHost.applyDockMagnification(
     items: List<DockMagnificationItem>,
     pointerCell: Float,
     animate: Boolean,
+    mappedFromScreen: Boolean = false,
 ) {
     with(dockState) {
         with(hostActivity) {
@@ -1815,10 +1796,16 @@ private fun MainActivity.DesktopHost.applyDockMagnification(
             } else {
                 customization.dockHoverScalePercent
             }
+            val glass = dockGlass as DockMagnifyingSurface
+            val pitch = baseExtent + dockGeometry().iconSpacingPx
+            val divider = glass.ruleExtent / pitch.toFloat()
+            val center = if (!mappedFromScreen && pointerCell >= glass.beforeRule) pointerCell + divider else pointerCell
             val layout = DesktopCoreNative.dockInteractionLayout(
                 count = items.size,
-                pointerCell = pointerCell,
-                cellSizePx = (baseExtent + dp(4)).toFloat(),
+                separatorIndex = glass.beforeRule,
+                separatorCells = divider,
+                pointerCell = center,
+                cellSizePx = baseExtent.toFloat(),
                 style = customization.dockHoverStyle.ordinal,
                 maxScalePercent = customization.dockHoverScalePercent.coerceAtMost(scaledCapPercent),
                 radiusPercent = customization.dockHoverRadiusPercent,
@@ -1827,7 +1814,7 @@ private fun MainActivity.DesktopHost.applyDockMagnification(
             )
             require(layout.size == items.size * 4) { "Rust dock interaction returned ${layout.size} values for ${items.size} items" }
             val duration = if (animate) customization.dockHoverAnimationMs.toLong() else 0L
-            (dockGlass as DockMagnifyingSurface).move(items, layout, (baseExtent + dp(4)).toFloat(), duration)
+            glass.move(items, layout, baseExtent.toFloat(), duration)
         }
     }
 }
@@ -1842,7 +1829,7 @@ private fun MainActivity.DesktopHost.resetDockMagnification() {
             val extent = if (customization.dockDirection.vertical) first?.height else first?.width
             val rest = FloatArray(items.size * 4) { if (it % 4 == 0) 1f else 0f }
             (dockGlass as DockMagnifyingSurface).move(
-                items, rest, ((extent ?: 0) + dp(4)).toFloat(), customization.dockHoverAnimationMs.toLong(),
+                items, rest, (extent ?: 0).toFloat(), customization.dockHoverAnimationMs.toLong(),
             )
         }
     }
