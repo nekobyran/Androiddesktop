@@ -361,31 +361,49 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                 val sx = event.x + dragOrigin[0]
                 val sy = event.y + dragOrigin[1]
                 if (dockDrag.overBar(sx, sy)) {
+                    if (appDrag != null) desktopItemHost.highlightDrawerTarget(null)
                     val commit = event.action == android.view.DragEvent.ACTION_DROP
                     if (fileDrag != null && handleDockFileTarget(fileDrag, sx, sy, commit)) {
                         return@setOnDragListener !commit || fileDrag.desktopRecordId != null
                     }
                     val entry = appDrag?.app ?: fileDrag?.let { dockFile(it.path, it.title, commit) }
-                    if (entry != null) return@setOnDragListener dockDrag.external(entry.instanceKey, sx, sy, commit, entry)
+                    if (entry != null) return@setOnDragListener dockDrag.external(entry.instanceKey, sx, sy, commit, entry, appDrag)
                 } else dockDrag.endExternal()
             }
             if (appDrag != null) {
                 return@setOnDragListener when (event.action) {
                     android.view.DragEvent.ACTION_DRAG_STARTED -> {
+                        desktopItemHost.beginDrawerDrop()
                         target.post { target.bringToFront() }
                         true
                     }
-                    android.view.DragEvent.ACTION_DROP -> {
-                        target.getLocationOnScreen(dragOrigin)
+                    android.view.DragEvent.ACTION_DRAG_EXITED -> {
+                        desktopItemHost.highlightDrawerTarget(null)
+                        true
+                    }
+                    android.view.DragEvent.ACTION_DRAG_LOCATION, android.view.DragEvent.ACTION_DROP -> {
                         desktopItemLayer.getLocationOnScreen(desktopOrigin)
-                        val x = event.x + dragOrigin[0] - desktopOrigin[0]
-                        val y = event.y + dragOrigin[1] - desktopOrigin[1]
-                        if (x < 0 || y < 0 || x >= desktopItemLayer.width || y >= desktopItemLayer.height) {
-                            return@setOnDragListener false
+                        val sx = event.x + dragOrigin[0]
+                        val sy = event.y + dragOrigin[1]
+                        val x = sx - desktopOrigin[0]
+                        val y = sy - desktopOrigin[1]
+                        val window = windowAt(sx.roundToInt(), sy.roundToInt())
+                        val folder = window?.let { fileManagerPanels[it.key]?.desktopFolderAt(sx.roundToInt(), sy.roundToInt()) }
+                        val inside = x >= desktopItemLayer.paddingLeft && y >= desktopItemLayer.paddingTop &&
+                            x < desktopItemLayer.width - desktopItemLayer.paddingRight &&
+                            y < desktopItemLayer.height - desktopItemLayer.paddingBottom
+                        if (event.action == android.view.DragEvent.ACTION_DRAG_LOCATION) {
+                            if (window == null && inside) desktopItemHost.previewDrawerDrop(appDrag.app, x, y)
+                            else desktopItemHost.highlightDrawerTarget(null)
+                            return@setOnDragListener true
                         }
-                        desktopItemHost.acceptAppDrop(appDrag.app, x, y)
+                        desktopItemHost.highlightDrawerTarget(null)
+                        if (folder == null && (window != null || !inside)) return@setOnDragListener false
+                        desktopItemHost.acceptAppDrop(appDrag.app, x, y, folder, fromDrawer = true)
+                            .also { if (it && folder != null) refreshFolders() }
                     }
                     android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                        desktopItemHost.endDrawerDrop()
                         launcherPanel.animate().cancel()
                         if (customization.displayMode == DesktopDisplayMode.Desktop) {
                             dockState.edgeRevealed = false
@@ -401,7 +419,7 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                         } else {
                             launcherPanel.alpha = 1f
                             if (launcherPanel.isShown) {
-                                if (customization.mobileDockActive) {
+                                if (customization.displayMode == DesktopDisplayMode.Android && launcherIsFullscreen()) {
                                     launcherChromeSuppressed = true
                                     setDesktopChromeSuppressed(true)
                                 }
