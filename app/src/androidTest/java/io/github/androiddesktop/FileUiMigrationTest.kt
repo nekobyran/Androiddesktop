@@ -259,10 +259,16 @@ class FileUiMigrationTest {
                         val location = IntArray(2).also(panel::getLocationInWindow)
                         val origin = IntArray(2).also(host.rootLayer::getLocationInWindow)
                         val inset = frame.contentTopInsetPx()
-                        origin[1] += inset
-                        frame.fullscreen && !frame.isLayoutRequested &&
-                            host.fullscreenFront && location.contentEquals(origin) &&
-                            panel.width == host.rootLayer.width && panel.height == host.rootLayer.height - inset
+                        val safe = if (host.customization.displayMode == DesktopDisplayMode.Android) {
+                            host.mobileContentInsets()
+                        } else android.graphics.Rect()
+                        origin[0] += safe.left
+                        origin[1] += safe.top + inset
+                        frame.fullscreen && !frame.isLayoutRequested && host.fullscreenFront &&
+                            frame.width == host.rootLayer.width && frame.height == host.rootLayer.height &&
+                            location.contentEquals(origin) &&
+                            panel.width == frame.width - safe.left - safe.right &&
+                            panel.height == frame.height - safe.top - safe.bottom - inset
                     }
                     main {
                         assertEquals(0f, frame.visibleCornerRadius(), 0f)
@@ -289,11 +295,11 @@ class FileUiMigrationTest {
                     checkFullscreen("files-ui-desktop-full.png")
                     main {
                         val handle = frame.javaClass.getDeclaredField("handle").apply { isAccessible = true }.get(frame) as View
-                        val bar = find(frame, "androiddesktop-window-titlebar") as View
+                        val bar = find(frame, "androiddesktop-window-titlebar")
                         assertTrue(bar.isShown)
                         assertEquals(bar.height, frame.contentTopInsetPx())
                         assertEquals(View.GONE, handle.visibility)
-                        val exit = find(frame, activity.desktopText("退出全屏")) as View
+                        val exit = find(bar, activity.desktopText("退出全屏"))
                         assertTrue(exit.isShown)
                         assertTrue(exit.performClick())
                     }
