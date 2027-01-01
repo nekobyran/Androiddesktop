@@ -9,7 +9,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Wire format: https://github.com/openai/codex/blob/main/codex-rs/protocol/src/request_user_input.rs */
 internal class HegimiQuestions(private val changed: () -> Unit) {
-    private class Request(val questions: JSONArray) {
+    private companion object {
+        const val OTHER = "None of the above"
+        const val NOTE = "user_note: "
+    }
+
+    private class Request(val questions: JSONArray, val isBlocking: Boolean) {
         val id = UUID.randomUUID().toString()
         val result = CompletableFuture<String>()
     }
@@ -25,17 +30,19 @@ internal class HegimiQuestions(private val changed: () -> Unit) {
         fun array(items: JSONObject) = JSONObject().put("type", "array").put("items", items)
 
         val option = record(JSONObject()
-            .put("label", text("选项名称"))
-            .put("description", text("选择该项的影响")), "label", "description")
+            .put("label", text("简短的选项名称，使用 1 至 5 个词"))
+            .put("description", text("用一句话说明选择该项的影响或取舍")), "label", "description")
         val question = record(JSONObject()
-            .put("id", text("本次提问内唯一的标识"))
-            .put("header", text("简短标题"))
-            .put("question", text("需要用户回答的问题"))
-            .put("options", array(option).put("description", "可省略以仅使用自由输入。界面自动提供其他输入方式。")),
-            "id", "header", "question")
-        val parameters = record(JSONObject().put("questions", array(question).put("minItems", 1)), "questions")
+            .put("id", text("使用 snake_case，标识在本次提问内唯一且稳定"))
+            .put("header", text("不超过 12 个字符的标题"))
+            .put("question", text("用一句话提出问题"))
+            .put("options", array(option).put("description",
+                "选择题必须给出 2 至 3 个互斥选项，推荐项放在首位。界面允许自定义输入。仅当确实无法列举答案时传空数组。")),
+            "id", "header", "question", "options")
+        val parameters = record(JSONObject().put("questions", array(question).put("minItems", 1)
+            .put("description", "优先一次只问一题，最多三题。")), "questions")
         val function = JSONObject().put("name", "request_user_input")
-            .put("description", "一次提出一个或多个问题，等待用户选择、输入或取消。不要索取密码或密钥。")
+            .put("description", "一次提出 1 至 3 个简短问题，等待用户选择、输入或取消。不要索取密码或密钥。")
             .put("parameters", parameters)
         all.put(JSONObject().put("type", "function").put("function", function))
     }
@@ -57,26 +64,28 @@ internal class HegimiQuestions(private val changed: () -> Unit) {
             require(ids.add(id)) { "问题标识不能重复" }
             require(!question.optBoolean("isSecret")) { "不支持收集保密信息" }
             val options = JSONArray()
-            if (!question.isNull("options")) {
-                val choices = requireNotNull(question.optJSONArray("options")) { "options 必须是数组" }
-                for (j in 0 until choices.length()) {
-                    val item = requireNotNull(choices.optJSONObject(j)) { "选项格式无效" }
-                    options.put(JSONObject().put("label", item.requiredText("label"))
-                        .put("description", item.optString("description")))
-                }
+            val choices = if (question.isNull("options")) JSONArray()
+                else requireNotNull(question.optJSONArray("options")) { "options 必须是数组" }
+            for (j in 0 until choices.length()) {
+                val item = requireNotNull(choices.optJSONObject(j)) { "选项格式无效" }
+                val description = item.opt("description")
+                require(description is String) { "选项 description 必须是字符串" }
+                options.put(JSONObject().put("label", item.requiredText("label"))
+                    .put("description", description))
             }
             questions.put(JSONObject().put("id", id).put("header", question.requiredText("header"))
-                .put("question", question.requiredText("question")).put("options", options).put("isOther", true))
+                .put("question", question.requiredText("question")).put("options", options)
+                .put("isOther", options.length() == 0 || question.optBoolean("isOther", true)).put("isSecret", false))
         }
         return questions
     }
 
-    fun invoke(sessionId: String, args: JSONObject): String {
+    fun invoke(sessionId: String, args: JSONObject, isBlocking: Boolean = true): String {
         if (Looper.myLooper() == Looper.getMainLooper()) return "错误：提问必须在工作线程执行"
         if (sessionId.isBlank()) return "错误：缺少提问会话"
         if (Thread.currentThread().isInterrupted) throw InterruptedException()
         val request = try {
-            Request(parse(args))
+            Request(parse(args), isBlocking)
         } catch (error: IllegalArgumentException) {
             return "错误：${error.message}"
         }
@@ -94,33 +103,54 @@ internal class HegimiQuestions(private val changed: () -> Unit) {
         val request = pending[sessionId] ?: return null
         if (request.result.isDone) return null
         return JSONObject().put("sessionId", sessionId).put("requestId", request.id)
+            .put("isBlocking", request.isBlocking).put("otherLabel", OTHER)
             .put("questions", JSONArray(request.questions.toString()))
     }
 
-    fun answer(sessionId: String, args: JSONObject) {
-        val request = pending[sessionId] ?: return
-        if (args.optString("requestId") != request.id || request.result.isDone) return
+    // Returning a message lets the panel keep an invalid submission open for correction.
+    fun answer(sessionId: String, args: JSONObject): String? {
+        val request = pending[sessionId] ?: return null
+        if (args.optString("requestId") != request.id || request.result.isDone) return null
         if (args.optBoolean("cancelled")) {
             finishCancelled(request)
-            return
+            return null
         }
-        val input = args.optJSONObject("answers") ?: return
+        val input = args.optJSONObject("answers") ?: return "缺少 answers 对象"
         val answers = JSONObject()
         for (i in 0 until request.questions.length()) {
-            val id = request.questions.getJSONObject(i).getString("id")
-            val values = input.optJSONObject(id)?.optJSONArray("answers") ?: return
-            if (values.length() == 0) return
-            for (j in 0 until values.length()) {
-                val value = values.opt(j)
-                if (value !is String || value.isBlank()) return
+            val question = request.questions.getJSONObject(i)
+            val id = question.getString("id")
+            val values = input.optJSONObject(id)?.optJSONArray("answers") ?: return "缺少问题 $id 的回答数组"
+            val normalized = JSONArray()
+            if (values.length() > 0) {
+                val first = values.opt(0)
+                if (first !is String || first.isBlank()) return "问题 $id 的回答不能为空白"
+                val options = question.getJSONArray("options")
+                val custom = question.getBoolean("isOther")
+                val selected = (custom && first == OTHER) || (0 until options.length()).any {
+                    options.getJSONObject(it).getString("label") == first
+                }
+                if (selected) normalized.put(first)
+                else if (custom && values.length() == 1) {
+                    // Legacy clients send the custom answer as a single untagged string.
+                    normalized.put(OTHER).put(NOTE + first.trim())
+                } else return "问题 $id 的选项无效"
+                if (values.length() > 1) {
+                    val note = values.opt(1)
+                    if (values.length() != 2 || note !is String || !note.startsWith(NOTE))
+                        return "问题 $id 只能选择一项并附加一条备注"
+                    val text = note.removePrefix(NOTE).trim()
+                    if (text.isNotEmpty()) normalized.put(NOTE + text)
+                }
             }
-            answers.put(id, JSONObject().put("answers", values))
+            answers.put(id, JSONObject().put("answers", normalized))
         }
         request.result.complete(JSONObject().put("answers", answers).toString())
+        return null
     }
 
     private fun finishCancelled(request: Request) {
-        request.result.complete(JSONObject().put("cancelled", true).put("answers", JSONObject()).toString())
+        request.result.complete("错误：request_user_input 在收到回答前已取消。")
     }
 
     fun cancel(sessionId: String) {

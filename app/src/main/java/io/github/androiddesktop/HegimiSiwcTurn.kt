@@ -37,14 +37,14 @@ internal class HegimiSiwcTurn(
         }
         input.put(message("user", userMessage, images))
         // Both text and multimodal turns use the account's own tool dialect.
-        val tools = if (imageInspection) JSONArray() else toolDefinitions()
-        val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
         val completedCalls = HashSet<String>()
         try {
             var round = 0
             while (maxRounds == 0 || round < maxRounds) {
                 round++
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val tools = if (imageInspection) JSONArray() else toolDefinitions()
+                val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
                 val request = JSONObject().put("model", config.model).put("instructions", instructions)
                     .put("input", input).put("store", responseSpec.getBoolean("store"))
                     .put("stream", responseSpec.getBoolean("stream"))
@@ -57,7 +57,7 @@ internal class HegimiSiwcTurn(
                     .put("type", "namespace").put("name", namespace)
                     .put("description", responseSpec.getJSONObject("namespace").getString("description"))
                     .put("tools", tools)))
-                val response = execute(request)
+                val response = HegimiRetry.request(emit) { forward -> execute(request, forward) }
                 if (imageInspection) record(AgentEngine.Step("image_views", "查看了 ${images.size} 张图片", images = images))
                 account.clearResponseError()
                 response.optJSONObject("usage")?.let { usage ->
@@ -100,12 +100,13 @@ internal class HegimiSiwcTurn(
                     HegimiParallelTools.Call(callId, name, arguments, args)
                 }
                 val completed = HegimiParallelTools.run(batch, bus, extensions, start = { call ->
-                    record(AgentEngine.Step("tool", "调用 " + call.name, call.name, call.raw.takeUnless { call.name == "view_image" }))
+                    record(AgentEngine.Step("tool", "调用 " + call.name, call.name,
+                        call.raw.takeUnless { call.name == "view_image" }, callId = call.id))
                 }, serial = { call ->
                     if (call.args == null) "错误：工具参数格式无效"
-                    else invoke(call.name, call.args, call.images)
+                    else invoke(call.name, call.args, call.images, call.id)
                 }, finish = { call, value ->
-                    record(AgentEngine.Step("tool_result", value, call.name))
+                    record(AgentEngine.Step("tool_result", value, call.name, callId = call.id))
                     input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace.takeUnless { codex })
                         .put("call_id", call.id).put("output", value))
                     if (call.images.isNotEmpty()) {
@@ -145,7 +146,8 @@ internal class HegimiSiwcTurn(
                 result.put(JSONObject().put("type", "function").put("name", tool.name)
                     .put("description", tool.description).put("parameters", tool.parameters).put("strict", false))
         }
-        extensions?.definitions()?.let { items ->
+        extensions?.definitions()?.let { definitions ->
+            val items = extensions.toolSearch()?.visible(definitions) ?: definitions
             for (i in 0 until items.length()) {
                 val function = items.optJSONObject(i)?.optJSONObject("function") ?: continue
                 result.put(JSONObject().put("type", "function").put("name", function.getString("name"))
@@ -156,7 +158,7 @@ internal class HegimiSiwcTurn(
         return result
     }
 
-    private fun invoke(name: String, args: JSONObject, viewed: MutableList<AgentEngine.ImageView>): String {
+    private fun invoke(name: String, args: JSONObject, viewed: MutableList<AgentEngine.ImageView>, callId: String): String {
         if (AgentToolBridge.findTool(name) != null && extensions?.nativeEnabled(name) == false)
             return "错误：所属官方插件已停用"
         if (AgentEngine.isImageTool(name)) {
@@ -174,11 +176,11 @@ internal class HegimiSiwcTurn(
         }
         if (!AgentEngine.permitted(extensions, name, args)) return AgentEngine.DENIED
         return if (AgentToolBridge.findTool(name) != null) AgentToolBridge.invoke(bus, name, args) { progress ->
-            record(AgentEngine.Step("tool", progress, name))
+            record(AgentEngine.Step("tool", progress, name, callId = callId))
         } else extensions?.invoke(name, args) ?: "错误：未知工具 " + name
     }
 
-    private fun execute(body: JSONObject): JSONObject {
+    private fun execute(body: JSONObject, forward: (AgentEngine.Step) -> Unit): JSONObject {
         val conn = URL(if (codex) HegimiSiwcAccount.CODEX_RESPONSES else spec.getString("responses_endpoint")).openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects = false
@@ -189,6 +191,7 @@ internal class HegimiSiwcTurn(
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val status = conn.responseCode
             account.updateUsageWindows(conn)
+            HegimiRetry.checkStatus(conn, status)
             val requestId = conn.getHeaderField("x-request-id").orEmpty()
             if (status !in 200..299) {
                 val raw = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText().take(16_384) }.orEmpty()
@@ -212,7 +215,7 @@ internal class HegimiSiwcTurn(
                 when (event.optString("type")) {
                     "response.output_text.delta" -> {
                         val delta = event.getString("delta")
-                        if (delta.isNotEmpty()) emit(AgentEngine.Step("assistant_delta", delta))
+                        if (delta.isNotEmpty()) forward(AgentEngine.Step("assistant_delta", delta))
                     }
                     "response.output_item.done" -> if (codex) finishedItems.put(event.getJSONObject("item"))
                     "response.completed" -> {

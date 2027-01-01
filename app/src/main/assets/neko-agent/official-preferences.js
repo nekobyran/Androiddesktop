@@ -144,6 +144,25 @@ export function preferencePage(page, ui) {
     return () => {};
   }
   const pane = group(page==="appearance"?"阅读与显示":"输入与反馈");
+  if (page==="general") {
+    const runtime = getState().runtimeSettings;
+    const options = group("任务运行");
+    for (const [key,title,description] of [
+      ["background","后台运行","切换到其他应用后继续当前任务。可在通知中停止。"],
+      ["resume","恢复上次未完成的对话","重新打开工作台时，使用原账号和模型继续最近一次中断的任务。"]
+    ]) {
+      const control=button("",()=>{
+        const enabled=control.getAttribute("aria-checked")!=="true";
+        control.setAttribute("aria-checked",String(enabled));
+        send("runtime-setting",{key,enabled});
+      },"pref-switch");
+      control.setAttribute("role","switch");
+      control.setAttribute("aria-label",title);
+      control.setAttribute("aria-checked",String(runtime?.[key] ?? (key==="background")));
+      options.append(row(title,description,control));
+    }
+    body.append(options);
+  }
   for (const [name,title,description,choices] of names[page]) {
     const control=choices===toggle ? button("",()=>{
       control.value=control.value==="on"?"off":"on";

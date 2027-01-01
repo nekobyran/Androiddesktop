@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -20,6 +21,18 @@ internal class HegimiProjects(
     private val root = Environment.getExternalStorageDirectory().absolutePath
     private val desktop = java.io.File(context.filesDir.canonicalFile, "documents/桌面").path
     private val folders = mutableSetOf<String>()
+    private val ideBase = HegimiIdeTools.BASE
+    private val ideFolders = mutableSetOf<String>()
+
+    private fun isIde(path: String) = path == ideBase || path.startsWith("$ideBase/")
+
+    private fun validIde(path: String): Boolean {
+        if (!path.startsWith("$ideBase/")) return false
+        val name = path.removePrefix("$ideBase/")
+        if ('/' in name) return false
+        val base = HegimiIdeTools.workspace(bus)
+        return HegimiIdeTools.validProject(base, File(base, name))
+    }
 
     fun list(): JSONArray = JSONArray(prefs.getString("projects", null) ?:
         """[{"id":"default","name":"Androiddesktop","folders":[]}]""")
@@ -29,7 +42,13 @@ internal class HegimiProjects(
 
     fun roots(id: String): List<String> {
         val selected = find(list(), id)?.optJSONArray("folders") ?: return emptyList()
-        return List(selected.length()) { selected.getString(it) }
+        return List(selected.length()) { selected.getString(it) }.filterNot(::isIde)
+    }
+
+    /** Fresh grants for IDE calls only. Do not pass ASL paths to file-manager tools. */
+    fun ideRoots(id: String): List<String> {
+        val selected = find(list(), id)?.optJSONArray("folders") ?: return emptyList()
+        return List(selected.length()) { selected.getString(it) }.filter { isIde(it) && validIde(it) }
     }
 
     fun instructions(id: String): String? {
@@ -53,8 +72,13 @@ internal class HegimiProjects(
                 val paths = message.getJSONArray("folders")
                 val prior = existing?.getJSONArray("folders") ?: JSONArray()
                 val allowed = folders + (0 until prior.length()).map { prior.getString(it) }
-                if ((0 until paths.length()).any { paths.getString(it) !in allowed })
-                    return report("请重新选择源文件夹", true)
+                for (i in 0 until paths.length()) {
+                    val path = paths.getString(i)
+                    if (isIde(path)) {
+                        if ((path !in ideFolders && path !in allowed) || !validIde(path))
+                            return report("请重新选择有效的 IDE 工程", true)
+                    } else if (path !in allowed) return report("请重新选择源文件夹", true)
+                }
                 val project = existing ?: JSONObject().put("id", UUID.randomUUID().toString())
                 project.put("name", name).put("folders", paths)
                 if (existing == null) items.put(project)
@@ -72,7 +96,44 @@ internal class HegimiProjects(
             for ((title, target) in listOf("桌面文件" to desktop, "手机共享存储" to root)) {
                 children.put(JSONObject().put("name", title).put("path", target).put("directory", true))
             }
+            if (!files) children.put(JSONObject().put("name", "内置 IDE 工程").put("path", ideBase)
+                .put("directory", true).put("selectable", false))
             post(response.put("path", "").put("children", children))
+            return
+        }
+        if (isIde(path)) {
+            if (files || path != ideBase && path !in ideFolders) {
+                post(response.put("error", "请从项目设置选择 IDE 工程"))
+                return
+            }
+            thread(name = "hegimi-ide-projects", isDaemon = true) {
+                val result = runCatching {
+                    val children = JSONArray()
+                    if (path == ideBase) {
+                        val base = HegimiIdeTools.workspace(bus)
+                        if (base.exists()) {
+                            check(base.canonicalFile == base) { "IDE 工作区路径无效" }
+                            val entries = checkNotNull(base.listFiles()) { "无法读取 IDE 工程列表" }
+                            for (project in entries.sortedBy { it.name }) {
+                                if (!HegimiIdeTools.validProject(base, project)) continue
+                                children.put(JSONObject().put("name", project.name).put("path", "$ideBase/${project.name}")
+                                    .put("directory", true).put("ideProject", true))
+                            }
+                        }
+                    } else check(validIde(path)) { "该 IDE 工程已不可用" }
+                    response.put("path", path).put("selectable", path != ideBase).put("children", children)
+                    children
+                }
+                Handler(Looper.getMainLooper()).post {
+                    result.onSuccess { children ->
+                        if (path == ideBase) {
+                            ideFolders.clear()
+                            for (i in 0 until children.length()) ideFolders.add(children.getJSONObject(i).getString("path"))
+                        }
+                    }.onFailure { response.put("error", it.message ?: "无法读取 IDE 工程") }
+                    post(response)
+                }
+            }
             return
         }
         if (path != root && path != desktop && path !in folders) {

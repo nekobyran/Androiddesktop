@@ -101,8 +101,8 @@ internal object HegimiCompatibleTurn {
                 batch.add(HegimiParallelTools.Call(id, name, argsRaw, argsObj))
             }
             val completed = HegimiParallelTools.run(batch, request.bus, request.extensionTools, start = { call ->
-                val step = if (call.name == "view_image") Step("tool", "调用 view_image", call.name)
-                    else Step("tool", "调用 ${call.name} ${call.raw}", call.name, call.raw)
+                val step = if (call.name == "view_image") Step("tool", "调用 view_image", call.name, callId = call.id)
+                    else Step("tool", "调用 ${call.name} ${call.raw}", call.name, call.raw, callId = call.id)
                 steps.add(step)
                 request.emit(step)
             }, serial = { call ->
@@ -140,14 +140,14 @@ internal object HegimiCompatibleTurn {
                     AgentEngine.DENIED
                 } else if (AgentToolBridge.findTool(name) != null) {
                     AgentToolBridge.invoke(request.bus, name, argsObj) { progress ->
-                        val s = Step("tool", progress, name)
+                        val s = Step("tool", progress, name, callId = call.id)
                         steps.add(s); request.emit(s)
                     }
                 } else {
                     request.extensionTools?.invoke(name, argsObj) ?: "错误：未知工具 $name"
                 }
             }, finish = { call, output ->
-                val step = Step("tool_result", output, call.name)
+                val step = Step("tool_result", output, call.name, callId = call.id)
                 steps.add(step)
                 request.emit(step)
                 messages.put(JSONObject().put("role", "tool")
@@ -210,7 +210,8 @@ internal object HegimiCompatibleTurn {
                 val name = item.getJSONObject("function").getString("name")
                 if (AgentEngine.toolEnabled(name, config, extensionTools)) tools.put(item)
             }
-            extensionTools?.definitions()?.let { extra ->
+            extensionTools?.definitions()?.let { definitions ->
+                val extra = extensionTools.toolSearch()?.visible(definitions) ?: definitions
                 for (i in 0 until extra.length()) {
                     extra.optJSONObject(i)?.let { tools.put(it) }
                 }

@@ -92,7 +92,7 @@ export const chatLayout = {
     compact.addEventListener("change", refresh);
     return {
       refresh,
-      dock:inspector.dock, preview:inspector.preview, reopen:inspector.reopen,
+    dock:inspector.dock, preview:inspector.preview, reopen:inspector.reopen, manage:inspector.manage,
       get drawer() { return drawer; },
       get singlePage() { return mode === "Android"; },
       dispose() {
@@ -232,7 +232,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
     if (tab?.kind === "background") snapshot(tab);
     else if (tab?.kind === "terminal") terminal();
     else if (tab?.kind && !mounted) {
-      restoringFile = !!tab.file;
+      restoringFile = true;
       try { workspace.open(tab.kind); } finally { restoringFile = false; }
       if (tab.file) {
         const file = getState().workspace.artifacts.find(x=>x.id===tab.file);
@@ -249,6 +249,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
   runtimeButton.append(icon("hegimi"), runtimeName);
   const add = control("plus", "新建标签页", () => newTab());
   strip.append(runtimeButton, add);
+  const names = {browser:"浏览器",agents:"侧边聊天",files:"文件",terminal:"终端",objects:"会话活动",goals:"目标与计划",windows:"窗口",notes:"批注",journal:"执行记录",references:"会话资料"};
   function dock(kind, file) {
     if (restoringFile) return;
     const key = kind + (file?.id || "");
@@ -257,22 +258,22 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
       if (existing !== active || kind==="terminal") select(existing, kind!=="terminal");
       return;
     }
-    const names = {browser:"浏览器",agents:"侧边聊天",files:"文件",terminal:"终端",objects:"会话活动",goals:"目标与计划",windows:"窗口",notes:"批注",journal:"执行记录",references:"会话资料"};
     newTab({kind,key,file:file?.id,title:file?.title || names[kind] || kind},kind!=="terminal");
   }
   function newTab(options = {}, mounted = false) {
-    const tab = { query: "", ...options, node: make("div", "ins-tab") };
+    const tab = { id:String(++serial), query: "", ...options, node: make("div", "ins-tab") };
     tab.label = make("span", "", tab.title || "新标签页");
     const pick = button("", () => select(tab), "ins-pick");
     pick.append(icon(({browser:"browser",files:"folder",terminal:"term",background:"side",agents:"compose"})[tab.kind] || "plus"), tab.label);
-    tab.node.append(pick, control("close", "关闭标签页", () => {
+    tab.close = () => {
       const index = tabs.indexOf(tab);
       if (tab.kind==="background") dismissed.add(tab.key);
       tabs.splice(index, 1);
       tab.node.remove();
       if (!tabs.length) newTab();
       else if (active === tab) select(tabs[index] || tabs.at(-1));
-    }));
+    };
+    tab.node.append(pick, control("close", "关闭标签页", tab.close));
     tabs.push(tab);
     add.before(tab.node);
     if (tab.kind==="background") return;
@@ -375,7 +376,35 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
     if (event.key==="Enter" && !event.isComposing) { event.preventDefault(); field.requestSubmit(); }
   };
   newTab();
+  function requireTabPlugin(kind) {
+    const plugin = {terminal:"official-terminal", agents:"official-codex-agents",background:"official-background-windows"}[kind];
+    if (plugin && !getState().plugins.some(p=>p.official && p.enabled && p.id===plugin))
+      throw new Error("此标签对应的插件已停用");
+    if (kind && !workspace.enabled(kind)) throw new Error("此标签对应的插件已停用");
+  }
+  function manage({action, kind = "blank", tab_id, title}, reveal) {
+    const tab = tabs.find(item => item.id === tab_id);
+    if (action === "select" || action === "close") {
+      if (!tab) throw new Error("当前会话中没有该标签页");
+      if (action === "close") {
+        if (tab.command?.trim() || tab.query?.trim()) throw new Error("标签页有未提交内容，请手动关闭");
+        tab.close();
+      } else {
+        requireTabPlugin(tab.kind);
+        reveal();
+        select(tab);
+      }
+    } else if (action === "create") {
+      if (kind !== "blank" && !Object.hasOwn(names, kind)) throw new Error("未知标签类型");
+      requireTabPlugin(kind);
+      reveal();
+      newTab({kind:kind === "blank" ? "" : kind, title:title?.trim() || names[kind] || "新标签页"});
+    }
+    return tabs.map(item => ({tab_id:item.id, kind:item.kind || "blank",
+      title:item.label.textContent, selected:item === active}));
+  }
   return { refresh, dock,
+    manage,
     preview(event) { if (event.sessionId===sessionId) active?.receive?.(event); },
     reopen() { if (active?.kind) select(active); },
     dispose() {

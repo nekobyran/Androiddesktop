@@ -201,6 +201,11 @@ private fun MainActivity.DesktopHost.attachKeymapOverlay(surface: FrameLayout, w
     }
 }
 
+internal fun MainActivity.DesktopHost.notifyHegimiSettingsChanged(updated: DesktopCustomization) {
+    applyDesktopCustomization(updated)
+    settingsPanels.values.toList().forEach { it.refreshFromStore() }
+}
+
 private fun MainActivity.DesktopHost.buildColumnView(
     window: DesktopWindow,
     initialDocument: DesktopDocumentRequest?,
@@ -441,6 +446,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
             // 需求 18：进入终端窗口时就按当前外观决定底板是否透明。
             panel.applyWindowChrome(surface)
         } else if (isAgentApp(window.app)) {
+            HegimiDesktopSettings.attach(this@buildColumnView)
             // 需求 19：NEKO AGENT 智能体应用（工具链复用终端命令总线）。
             val panel = NekoAgentPanel(
                 context = this,

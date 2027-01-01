@@ -169,6 +169,7 @@ class DesktopSettingsPanel(
     // listener before rendering, so it cannot describe the page that is still visible.
     private var renderedCategory = Category.Account
     private var renderedPage: ScrollView? = null
+    internal fun currentSettingsContent() = renderedPage?.takeIf { renderedCategory == selectedCategory && it.isShown }
     private val contentHost = FrameLayout(context)
     private val pageBody = SettingsPageHost(context)
     private val searchReveal = SettingsReveal()
@@ -691,6 +692,7 @@ class DesktopSettingsPanel(
 
     private fun visibleCategories(): List<Category> =
         Category.entries.filter { it != Category.MobileApps || state.displayMode == DesktopDisplayMode.Android }
+    internal fun mobileAppsVisible() = Category.MobileApps in visibleCategories()
 
     private fun navItems(categories: List<Category>): List<DesktopNavList.Item> =
         categories.map { DesktopNavList.Item(it.menuId, ui(it.label), categoryIcon(it), ui(it.subtitle), it.group) }
@@ -1041,6 +1043,7 @@ class DesktopSettingsPanel(
                 commit { copy(wallpaperOnly = enabled) }
             })
         }
+        addStudioSettings(parent, "Global")
         addView(sectionHeader(ui("形状与表面")))
         addView(sliderRow(ui("前景层对比度"), style.contrast, 5, 100, "%", defaults.contrast, step = 5,
             preview = { preview(state.surfaces.copy(contrast = it)) }
@@ -1936,6 +1939,7 @@ class DesktopSettingsPanel(
             update { copy(launcherSurfaceStyle = style) }
             renderCategory(Category.Launcher, animate = false)
         })
+        if (state.launcherSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "Dock")
         addView(choiceRow(ui("显示方式"), DesktopLauncherPresentation.entries, state.launcherPresentation, ::launcherPresentationLabel, default = DesktopCustomization.Default.launcherPresentation) {
             update { copy(launcherPresentation = it) }
         })
@@ -1943,13 +1947,14 @@ class DesktopSettingsPanel(
             update { copy(launcherLayoutMode = it) }
         })
         val blurRadiusRow = sliderRow(ui("模糊半径"), state.launcherBlurRadiusDp, 8, 40, " dp", default = DesktopCustomization.Default.launcherBlurRadiusDp) { update { copy(launcherBlurRadiusDp = it) } }.apply {
-            visibility = if (state.launcherSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.launcherSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.launcherSurfaceStyle.blurred && state.launcherSurfaceStyle != DesktopSurfaceStyle.Liquid) View.VISIBLE else View.GONE
         }
         addView(blurRadiusRow)
         addView(sliderRow(ui("每行图标"), state.launcherColumns, 3, 12, "", default = DesktopCustomization.Default.launcherColumns) { update { copy(launcherColumns = it) } })
         addView(sliderRow(ui("每页行数"), state.launcherRows, 2, 8, "", default = DesktopCustomization.Default.launcherRows) { update { copy(launcherRows = it) } })
         addView(sliderRow(ui("图标大小"), state.launcherIconSizeDp, 40, 124, " dp", default = DesktopCustomization.Default.launcherIconSizeDp) { update { copy(launcherIconSizeDp = it) } })
         addView(toggleRow(ui("显示名称"), ui("关闭后启动台只显示应用图标"), state.launcherShowLabels, default = DesktopCustomization.Default.launcherShowLabels) { update { copy(launcherShowLabels = it) } })
+        addView(toggleRow(ui("滚动时暂停背景模糊"), ui("启动台滑动时暂时关闭整屏模糊采样，停止滑动后恢复，降低每帧的合成开销。"), state.launcherScrollBlurSuspensionEnabled, default = DesktopCustomization.Default.launcherScrollBlurSuspensionEnabled) { update { copy(launcherScrollBlurSuspensionEnabled = it) } })
         addView(infoRow(ui("默认分页"), "${state.launcherColumns} × ${state.launcherRows} = ${state.launcherColumns * state.launcherRows}" + ui(" 个应用/页；左右滑动换页")))
     }
 
@@ -2118,6 +2123,7 @@ class DesktopSettingsPanel(
             update { copy(dockSurfaceStyle = style) }
             renderCategory(Category.Dock, animate = false)
         })
+        if (state.dockSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "Dock")
         addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
         addView(sliderRow(ui("大小"), state.dockSizePercent, 70, 150, "%", default = DesktopCustomization.Default.dockSizePercent) { update { copy(dockSizePercent = it) } })
         val opacityRow = sliderRow(ui("透明度"), state.dockOpacityPercent, 12, 100, "%", default = DesktopCustomization.Default.dockOpacityPercent) { update { copy(dockOpacityPercent = it) } }.apply {
@@ -2125,7 +2131,7 @@ class DesktopSettingsPanel(
         }
         addView(opacityRow)
         addView(sliderRow(ui("模糊半径"), state.dockBlurRadiusDp, 4, 40, " dp", default = DesktopCustomization.Default.dockBlurRadiusDp) { update { copy(dockBlurRadiusDp = it) } }.apply {
-            visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.dockSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.dockSurfaceStyle.blurred && state.dockSurfaceStyle != DesktopSurfaceStyle.Liquid) View.VISIBLE else View.GONE
         })
         addView(sliderRow(ui("偏移距离"), state.dockOffsetDp, 0, 48, " dp", default = DesktopCustomization.Default.dockOffsetDp) { update { copy(dockOffsetDp = it) } })
         addView(choiceRow(ui("鼠标聚焦预设"), DesktopDockHoverStyle.entries, state.dockHoverStyle, ::dockHoverStyleLabel, default = DesktopCustomization.Default.dockHoverStyle) { update { copy(dockHoverStyle = it) } })
@@ -2190,6 +2196,7 @@ class DesktopSettingsPanel(
             update { copy(finderSurfaceStyle = style) }
             renderCategory(Category.TopBar, animate = false)
         })
+        if (state.finderSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "TopBar")
         addView(choiceRow(ui("布局模式"), DesktopTopBarLayoutStyle.entries, state.finderLayoutStyle, ::topBarLayoutLabel, default = DesktopCustomization.Default.finderLayoutStyle) { style ->
             update { copy(finderLayoutStyle = style) }
             renderCategory(Category.TopBar, animate = false)
@@ -2209,7 +2216,7 @@ class DesktopSettingsPanel(
         }
         addView(infoRow(ui("背景"), ui("三段胶囊卡片支持高斯、亚克力、透明与 Material 不透明层级色")))
         val blurRadiusRow = sliderRow(ui("模糊半径"), state.finderBlurRadiusDp, 4, 40, " dp", default = DesktopCustomization.Default.finderBlurRadiusDp) { update { copy(finderBlurRadiusDp = it) } }.apply {
-            visibility = if (state.finderSurfaceStyle == DesktopSurfaceStyle.Gaussian || state.finderSurfaceStyle == DesktopSurfaceStyle.Acrylic) View.VISIBLE else View.GONE
+            visibility = if (state.finderSurfaceStyle.blurred && state.finderSurfaceStyle != DesktopSurfaceStyle.Liquid) View.VISIBLE else View.GONE
         }
         addView(blurRadiusRow)
         addView(toggleRow(ui("显示日期"), null, state.finderShowDate, default = DesktopCustomization.Default.finderShowDate) { update { copy(finderShowDate = it) } })
@@ -2496,6 +2503,7 @@ class DesktopSettingsPanel(
             update { copy(bottomBarSurfaceStyle = style) }
             renderCategory(Category.BottomBar, animate = false)
         })
+        if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "BottomBar")
         addView(toggleRow(ui("启用底栏"), ui("类 Windows 11 的居中任务栏"), state.bottomBarEnabled, default = DesktopCustomization.Default.bottomBarEnabled) { update { copy(bottomBarEnabled = it) } })
         addView(toggleRow(context.getString(R.string.bottom_bar_show_clock), context.getString(R.string.bottom_bar_show_clock_description), state.bottomBarShowClock, default = DesktopCustomization.Default.bottomBarShowClock) { update { copy(bottomBarShowClock = it) } })
         addView(toggleRow(context.getString(R.string.bottom_bar_show_system), context.getString(R.string.bottom_bar_show_system_description), state.bottomBarShowSystemInfo, default = DesktopCustomization.Default.bottomBarShowSystemInfo) { update { copy(bottomBarShowSystemInfo = it) } })
@@ -2684,7 +2692,7 @@ class DesktopSettingsPanel(
         ::resetControl, name, values, selected, labeler, default, icon, description, searchable, onSelected,
     )
 
-    private fun resetControl(name: String, modified: Boolean, reset: () -> Unit): View =
+    internal fun resetControl(name: String, modified: Boolean, reset: () -> Unit): View =
         ImageView(context).apply {
             contentDescription = ui("恢复默认值，%s").format(name)
             imageTintList = ColorStateList.valueOf(onSurfaceVariant())
@@ -2710,6 +2718,7 @@ class DesktopSettingsPanel(
         step: Int = 1,
         zeroLabel: String? = null,
         preview: ((Int) -> Unit)? = null,
+        formatValue: ((Int) -> String)? = null,
         onValueCommitted: (Int) -> Unit,
     ): View = preferenceRow().apply {
         orientation = VERTICAL
@@ -2719,7 +2728,7 @@ class DesktopSettingsPanel(
                 control.select(initial)
             }
         }
-        fun display(v: Int) = if (v == 0 && zeroLabel != null) zeroLabel else "$v$suffix"
+        fun display(v: Int) = formatValue?.invoke(v) ?: if (v == 0 && zeroLabel != null) zeroLabel else "$v$suffix"
         val valueText = label(display(value), 14f, false, Material3Tokens.Outline)
         DesktopTypography.bind(valueText, DesktopFontRole.Numeric)
         addView(LinearLayout(context).apply {
@@ -2933,6 +2942,7 @@ class DesktopSettingsPanel(
         private fun surfaceLabel(value: DesktopSurfaceStyle): String = when (value) {
         DesktopSurfaceStyle.Gaussian -> ui("高斯模糊")
         DesktopSurfaceStyle.Acrylic -> ui("亚克力")
+        DesktopSurfaceStyle.Liquid -> ui("液态玻璃")
         DesktopSurfaceStyle.Transparent -> ui("透明")
         DesktopSurfaceStyle.Solid -> ui("不透明")
     }
