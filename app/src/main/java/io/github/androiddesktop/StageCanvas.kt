@@ -21,6 +21,8 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
     private var touched: StagePane? = null
     private val slop = ViewConfiguration.get(host).scaledTouchSlop
     private var scrolling = false
+    private var railDrag = emptyList<StagePane>()
+    private val dragRect = Rect()
 
     init { isClickable = true }
 
@@ -80,7 +82,27 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                 val dx = x - lastX
                 val dy = y - lastY
                 if (!scrolling && !multi && maxOf(abs(x - downX), abs(y - downY)) <= slop) return true
+                if (!scrolling && mode == StageMode.Stage) {
+                    val horizontal = workHeight > width && width / host.density < 600
+                    val cross = if (horizontal) abs(y - downY) else abs(x - downX)
+                    val along = if (horizontal) abs(x - downX) else abs(y - downY)
+                    val source = touched
+                    if (cross > along && source != null && !board.sameGroup(source.app.instanceKey,
+                            host.focused?.app?.instanceKey.orEmpty())) {
+                        railDrag = host.panes.filter { board.sameGroup(source.app.instanceKey, it.app.instanceKey) }
+                        railDrag.forEach { it.translationZ = host.dp(44).toFloat() }
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                }
                 scrolling = true
+                if (railDrag.isNotEmpty()) {
+                    for (pane in railDrag) {
+                        dragRect.set(pane.bounds)
+                        dragRect.offset((x - downX).roundToInt(), (y - downY).roundToInt())
+                        pane.motion.place(dragRect, 0f, 0f, animate = false, interactive = true)
+                    }
+                    return true
+                }
                 when (mode) {
                     StageMode.Infinite -> {
                         prepareCamera()
@@ -113,6 +135,22 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val hit = touched
+                val dragged = railDrag
+                railDrag = emptyList()
+                dragged.forEach { it.translationZ = 0f }
+                if (event.actionMasked == MotionEvent.ACTION_UP && dragged.isNotEmpty() && hit != null) {
+                    val target = host.panes.firstOrNull {
+                        it.isShown && it !in dragged && it.bounds.contains(event.x.toInt(), event.y.toInt())
+                    }
+                    val main = host.focused
+                    if (target != null && main != null && !board.sameGroup(target.app.instanceKey, main.app.instanceKey)) {
+                        host.panes.removeAll(dragged.toSet())
+                        val destination = host.panes.indexOfFirst { board.sameGroup(target.app.instanceKey, it.app.instanceKey) }
+                        host.panes.addAll(destination, dragged)
+                        host.choose(host.panes.indexOf(main), center = false)
+                        return true
+                    }
+                }
                 if (event.actionMasked == MotionEvent.ACTION_UP && scrolling && hit != null && hit != host.focused) {
                     if (mode == StageMode.Stage && host.panes.any {
                             host.board.sameGroup(it.app.instanceKey, host.focused?.app?.instanceKey.orEmpty()) &&
@@ -126,7 +164,10 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                         return true
                     }
                 }
-                if (scrolling) host.arrange(false)
+                if (scrolling) {
+                    host.arrange(animate = dragged.isNotEmpty())
+                    host.save()
+                }
                 scrolling = false
                 touched = null
             }

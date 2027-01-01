@@ -47,6 +47,11 @@ class StageActivity : AppCompatActivity() {
     private lateinit var image: ImageView
     private var revision = -1L
     private var restoring = true
+    private class Handoff {
+        val surfaces = mutableMapOf<String, RestoredSurface>()
+    }
+    private var handoff = Handoff()
+    private var savedDisplays = Bundle()
     private val appearance by lazy { WindowAppearanceStore(this) }
     internal val focused get() = panes.getOrNull(focus)
 
@@ -127,6 +132,9 @@ class StageActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         save()
         val displays = Bundle()
+        for (key in handoff.surfaces.keys) {
+            displays.putBundle(key, savedDisplays.getBundle(key))
+        }
         for (pane in panes) {
             val info = pane.session.retainedSurface() ?: continue
             displays.putBundle(pane.app.instanceKey, Bundle().apply {
@@ -137,15 +145,44 @@ class StageActivity : AppCompatActivity() {
         }
         outState.putInt("stage.pid", android.os.Process.myPid())
         outState.putBundle("stage.displays", displays)
+        savedDisplays = displays
     }
 
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onRetainCustomNonConfigurationInstance(): Any? {
+        if (!isChangingConfigurations || isFinishing) return null
+        for (pane in panes) {
+            val key = pane.app.instanceKey
+            val row = savedDisplays.getBundle(key) ?: continue
+            val surface = pane.session.handOffSurface(row.getInt("display"), row.getLong("instance")) ?: continue
+            handoff.surfaces[key] = surface
+        }
+        return handoff.also { handoff = Handoff() }
+    }
+
+    private fun releaseUnclaimed() {
+        if (handoff.surfaces.isEmpty()) return
+        val client = PrivilegedCoreClient(applicationContext)
+        val pending = handoff.surfaces.values.toList()
+        handoff.surfaces.clear()
+        CoreIoDispatcher.executeDisplay {
+            for (surface in pending) {
+                val result = client.releaseTrustedDisplay(surface.info.displayId)
+                if (!result.success) android.util.Log.w("AndroiddesktopRecovery", result.response)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun restore(state: Bundle?) {
-        val displays = state?.takeIf { it.getInt("stage.pid") != android.os.Process.myPid() }
-            ?.getBundle("stage.displays")
+        handoff = lastCustomNonConfigurationInstance as? Handoff ?: Handoff()
+        val sameProcess = state?.getInt("stage.pid") == android.os.Process.myPid()
+        val displays = state?.getBundle("stage.displays")
+        savedDisplays = displays ?: Bundle()
         val handles = displays?.let { data ->
             data.keySet().associateWith { checkNotNull(data.getBundle(it)) }
         }.orEmpty()
-        if (handles.isNotEmpty()) PrivilegedCoreClient.reserveSurfaces(handles.values.map {
+        if (!sameProcess && handles.isNotEmpty()) PrivilegedCoreClient.reserveSurfaces(handles.values.map {
             "${it.getInt("display")}:${it.getLong("instance")}"
         })
         val saved = prefs.getString("apps", "").orEmpty().split('|').filter(String::isNotBlank)
@@ -155,7 +192,7 @@ class StageActivity : AppCompatActivity() {
             val catalog = (if (saved.any { key -> snapshot.apps.none { it.instanceKey == key } })
                 repository.reconcileAll(snapshot.records).apps else snapshot.apps).associateBy { it.instanceKey }
             val apps = saved.mapNotNull { catalog[it] }
-            val owned = if (handles.isEmpty()) emptyMap()
+            val owned = if (sameProcess || handles.isEmpty()) emptyMap()
                 else PrivilegedCoreClient(applicationContext).retainedSurfaces().orEmpty()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -170,6 +207,7 @@ class StageActivity : AppCompatActivity() {
                     }
                     add(app, refresh = false, restored = restored)
                 }
+                releaseUnclaimed()
                 board.restoreState(panes.map { it.app.instanceKey }, prefs.getString("viewport", null))
                 val pinned = prefs.getStringSet("pinned", emptySet()).orEmpty()
                 panes.forEach { it.pinned = it.app.instanceKey in pinned }
@@ -209,7 +247,13 @@ class StageActivity : AppCompatActivity() {
         }
         val pane = StagePane(this, app, GlobalUiScale.profile(base, DesktopDisplayMode.Android))
         pane.visibility = View.INVISIBLE
-        if (restored != null) pane.session.adoptSurface(restored.info, restored.portrait)
+        val transfer = handoff.surfaces[app.instanceKey]?.takeIf {
+            val row = savedDisplays.getBundle(app.instanceKey)
+            row != null && it.info.displayId == row.getInt("display") &&
+                it.info.instanceNanos == row.getLong("instance")
+        }
+        (transfer ?: restored)?.let { pane.session.adoptSurface(it.info, it.portrait) }
+        if (transfer != null) handoff.surfaces.remove(app.instanceKey)
         panes.add(pane)
         scene.addView(pane, FrameLayout.LayoutParams(1, 1))
         if (refresh) {
@@ -252,11 +296,16 @@ class StageActivity : AppCompatActivity() {
     internal fun attachToPrimary(pane: StagePane) {
         val main = focused ?: return
         if (pane == main || board.sameGroup(main.app.instanceKey, pane.app.instanceKey)) return
-        if (!board.join(main.app.instanceKey, pane.app.instanceKey)) {
+        val primary = panes.filter { board.sameGroup(main.app.instanceKey, it.app.instanceKey) }
+        val incoming = panes.filter { board.sameGroup(pane.app.instanceKey, it.app.instanceKey) }
+        if (primary.size + incoming.size > 4) {
             DesktopFeedback.show(root, "每组最多四个窗口")
             return
         }
-        choose(focus)
+        incoming.forEach { check(board.join(main.app.instanceKey, it.app.instanceKey)) }
+        panes.removeAll(incoming)
+        panes.addAll(panes.indexOf(primary.last()) + 1, incoming)
+        choose(panes.indexOf(main))
     }
 
     internal fun changeMode(next: StageMode) {
@@ -345,6 +394,7 @@ class StageActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        releaseUnclaimed()
         panes.forEach { it.motion.stop(); it.session.releaseSession() }
         wallpaper.dispose()
         super.onDestroy()
