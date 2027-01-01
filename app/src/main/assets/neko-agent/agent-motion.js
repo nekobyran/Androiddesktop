@@ -17,7 +17,7 @@ export function cancelPageFade(page) {
 
 function runningFade(page, from, to, duration, easing, finish, lock = false) {
   cancelPageFade(page);
-  if (reducedMotion.matches || document.documentElement.hasAttribute("data-reduced-motion")) return false;
+  if (reducedMotion.matches || document.documentElement.dataset.prefMotion==="reduce" || document.documentElement.hasAttribute("data-reduced-motion")) return false;
   if (typeof page?.animate !== "function" || !page.getClientRects().length) return false;
   if (lock) {
     page.dataset.fadePointerEvents = page.style.pointerEvents || "";

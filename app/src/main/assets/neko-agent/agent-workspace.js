@@ -23,10 +23,6 @@ import { installWorkbench } from "./official-workbench.js";
 
   function create({ send, icon, notice, connect, switchConversation, fill, spawn, imageViewsNode, sidebarToggle, isSidebarOpen = () => false, onOpenChange = () => {} }) {
     const workspace = document.querySelector(".workspace");
-    const header = workspace.querySelector(".workspace-header");
-    const toggle = button("工作区", () => setOpen(!opened), "aw-toggle");
-    toggle.setAttribute("aria-expanded", "false");
-    header.append(toggle);
     const panel = el("aside", "agent-workspace");
     panel.setAttribute("aria-label", "工作区");
     panel.hidden = true;
@@ -60,9 +56,8 @@ import { installWorkbench } from "./official-workbench.js";
     function setOpen(value) {
       opened = value;
       panel.hidden = !value;
-      workspace.classList.toggle("agent-workspace-open", value);
-      toggle.setAttribute("aria-expanded", String(value));
-      onOpenChange(value);
+      workspace.classList.toggle("agent-workspace-open", value && panel.parentNode === workspace);
+      onOpenChange(value, section);
       if (value) render();
       else { plugins.mounted(null); plugins.update(""); }
     }
@@ -428,7 +423,7 @@ import { installWorkbench } from "./official-workbench.js";
         previews.set(id, { pageUrl: previews.get(id)?.pageUrl, image: event.image || "", error: event.error || "" });
         render();
       },
-      open, close() { setOpen(false); }, toggle() { setOpen(!opened); },
+      panel, choose, open, close() { setOpen(false); }, toggle() { setOpen(!opened); },
     };
   }
   window.NekoWorkspace = { create };

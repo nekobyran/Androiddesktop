@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -23,18 +24,18 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
         name == "update_plan" -> "plan"
         name.startsWith("browser_") || name == "web_app_action" -> "browser"
         name.startsWith("app_") || name.startsWith("window_") || name.startsWith("computer_") -> "desktop"
-        name.startsWith("files_") || name in setOf("view_images", "office_info", "media_info") -> "files"
-        name.startsWith("mcp_") -> "mcp"
+        name in HegimiCodexFiles.names || name.startsWith("files_") || name in setOf("view_image", "view_images", "office_info", "media_info") -> "files"
+        name in HegimiMcpResources.names || name.startsWith("mcp_") -> "mcp"
         name.startsWith("plugin_") -> "plugins"
         name.startsWith("agent_skill_") || name.startsWith("agent_plugin_") || name.startsWith("agent_mcp_") -> "management"
         name.contains("shell") || name.startsWith("adb_") || name.startsWith("asl_") ||
             name.startsWith("linux_") || name.startsWith("agent_") || name.startsWith("opencode_") ||
-            name.startsWith("asw_") || name in setOf("terminal_run", "ide", "open_pcl2") -> "terminal"
+            name.startsWith("asw_") || name in setOf("exec_command", "write_stdin", "terminal_run", "ide", "open_pcl2") -> "terminal"
         else -> "system"
     }
 
     fun rule(name: String): String =
-        prefs.getString("tool:$name", null) ?: prefs.getString("group:" + group(name), null) ?: "allow"
+        prefs.getString("tool:" + (if (name == "view_image") "view_images" else name), null) ?: prefs.getString("group:" + group(name), null) ?: if (name == "apply_patch") "ask" else "allow"
 
     fun save(key: String, value: String) {
         require(key.matches(Regex("(group|tool):[A-Za-z0-9_.-]{1,190}"))) { "工具标识无效" }
@@ -44,13 +45,17 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
         pending.values.forEach { it.result.complete(false) }
     }
 
-    fun state(session: String): JSONObject {
+    fun state(session: String, children: List<String> = emptyList()): JSONObject {
         val result = JSONObject().put("rules", JSONObject(prefs.all))
-        pending[session]?.let { approval ->
-            result.put("approval", JSONObject().put("id", approval.id).put("name", approval.name)
-                .put("arguments", approval.arguments))
+        val approvals = JSONArray()
+        for (owner in (listOf(session) + children).distinct()) {
+            val approval = pending[owner] ?: continue
+            if (approval.result.isDone) continue
+            approvals.put(JSONObject().put("id", approval.id).put("name", approval.name)
+                .put("arguments", approval.arguments).put("sessionId", owner))
         }
-        return result
+        if (approvals.length() > 0) result.put("approval", approvals.getJSONObject(0))
+        return result.put("approvals", approvals)
     }
 
     fun authorize(session: String, name: String, args: JSONObject): Boolean {
@@ -71,10 +76,12 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
         }
     }
 
-    fun decide(session: String, request: JSONObject) {
-        val approval = pending[session] ?: return
+    fun decide(session: String, request: JSONObject, children: List<String> = emptyList()) {
+        val owner = request.optString("targetSessionId", session)
+        require(owner == session || owner in children) { "只能审核当前会话及其直属子代理的请求" }
+        val approval = pending[owner] ?: return
         if (approval.id == request.optString("requestId")) {
-            approval.result.complete(request.optBoolean("allow", false))
+            approval.result.complete(request.opt("allow") == true)
         }
     }
 

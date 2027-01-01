@@ -73,7 +73,11 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
         val withTools = !request.imageInspection && allowsTools(request.images.isNotEmpty())
         val profile = request.profileInstructions
         val skill = request.skill
-        if (withTools) append(AgentEngine.SYSTEM_PROMPT) else append("请直接回答用户，不要声称执行了设备操作。")
+        when {
+            withTools -> append(AgentEngine.SYSTEM_PROMPT).append(HegimiParallelTools.INSTRUCTIONS)
+            request.images.isEmpty() -> append("只处理输入文本，不调用工具。")
+            else -> append("请直接回答用户，不要声称执行了设备操作。")
+        }
         if (withTools && !account.isCodex()) append("\n请使用 " + account.config().getJSONObject("responses").getJSONObject("namespace").getString("name") +
             " 命名空间中的工具操作 Android 桌面。")
         if (!profile.isNullOrBlank()) append("\n\n").append(profile)
@@ -97,7 +101,7 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
             account = account,
             bus = request.bus,
             extensions = request.extensionTools,
-            readImage = request.engine::readImage,
+            readImage = { path -> request.engine.toolImage(path, request.extensionTools) },
             config = request.config,
             onUsage = request.onUsage,
             emit = request.emit,

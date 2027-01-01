@@ -29,7 +29,27 @@ internal class HegimiBackgroundWindows(context: Context) {
     private val owners = mutableMapOf<String, Owner>()
     private var disposed = false
     private val operations = Any()
-    private val windows = mutableMapOf<Int, Window>()
+    private val windows = java.util.concurrent.ConcurrentHashMap<Int, Window>()
+
+    fun tabs(session: String): org.json.JSONArray {
+        val owner = synchronized(owners) { owners[session] }
+        return org.json.JSONArray(windows.values.filter { it.owner === owner && !it.owner.cancelled }.map { it.json() })
+    }
+
+    fun preview(session: String, displayId: Int): android.graphics.Bitmap = synchronized(operations) {
+        val owner = synchronized(owners) { owners[session] } ?: error("后台会话已关闭")
+        val window = windows[displayId]?.takeIf { it.owner === owner } ?: error("后台窗口已关闭")
+        checkTarget(window)
+        val capture = core.captureDisplay(displayId)
+        val bitmap = capture.bitmap ?: error(capture.response)
+        try {
+            checkTarget(window)
+            bitmap
+        } catch (error: Exception) {
+            bitmap.recycle()
+            throw error
+        }
+    }
 
     fun invoke(session: String, name: String, args: JSONObject): JSONObject {
         if (session.isBlank()) return failure("缺少会话")

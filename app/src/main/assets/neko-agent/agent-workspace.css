@@ -74,10 +74,6 @@
 
 /* Shared workbench frame. Adapt to the remaining window, not the device class. */
 .workspace { container: work-area / inline-size; }
-.workspace-link { color: var(--muted); min-height: 36px; font-size: 13px; }
-.workspace-link small { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-.workspace-link[aria-current="true"] { color: var(--accent); background: var(--active); border-radius: 18px; }
-#workspace-tools { display: grid; gap: 2px; margin: 5px 0 11px; padding-block: 7px; border-block: 1px solid var(--border); }
 .aw-top { gap: 6px; padding-inline: 10px; }
 .aw-tabs { position: relative; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .aw-tabs::-webkit-scrollbar { display: none; }

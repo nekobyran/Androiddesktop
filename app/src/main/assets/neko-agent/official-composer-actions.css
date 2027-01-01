@@ -1,0 +1,134 @@
+.ca-panel, .ca-running {
+  position: absolute;
+  z-index: 12;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: min(100%, 680px);
+  max-height: min(54dvh, 480px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  padding: 10px 11px 11px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  box-shadow: 0 12px 36px #0002;
+  -webkit-backdrop-filter: var(--hegimi-glass);
+  backdrop-filter: var(--hegimi-glass);
+  font: 12px/1.45 system-ui, sans-serif;
+}
+.task-plan-panel-head, .task-plan-panel-options, .task-plan-panel-actions,
+.task-plan-panel-options label, .cluster-target, .cluster-list, .cluster-mode-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.task-plan-panel-head { margin-bottom: 7px; }
+.task-plan-panel-head strong { font-size: 13px; }
+.task-plan-panel-head small, .ca-status, .cluster-count { color: var(--muted); font-size: 11px; }
+.task-plan-panel-head .ca-icon, .ca-running button { margin-left: auto; }
+.ca-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 8px;
+}
+.ca-icon:hover, .ca-panel .small:not(.primary):hover { background: var(--active); }
+.ca-icon svg { width: 16px; height: 16px; }
+.task-plan-panel-list {
+  display: grid;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 2px;
+  margin-top: 7px;
+}
+.task-plan-draft-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 26px;
+  align-items: start;
+  gap: 5px;
+}
+.task-plan-draft-item > span { padding-top: 7px; text-align: center; color: var(--muted); }
+.composer .task-plan-draft-item textarea, textarea.ca-result {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  max-height: 110px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--text);
+  resize: vertical;
+  font: inherit;
+}
+.composer textarea.ca-result, #dialog textarea.ca-result {
+  min-height: min(146px, 24dvh);
+  max-height: 36dvh;
+  font-size: 14px;
+}
+.composer .ca-panel textarea:focus { border-color: var(--accent); }
+.task-plan-panel-options, .task-plan-panel-actions { flex-wrap: wrap; margin-top: 8px; }
+.ca-panel select, .ca-panel input:not([type=checkbox]) {
+  flex: 1 1 104px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--hover);
+  color: inherit;
+  font: inherit;
+}
+.ca-panel option { background: var(--panel); }
+.ca-panel input[type=checkbox] { margin: 0; accent-color: var(--accent); }
+.task-plan-panel-options label { max-width: 100%; font-size: 11px; }
+.task-plan-panel-options label span { flex: none; }
+.task-plan-panel-options label:nth-child(2) { flex: 1 1 200px; }
+.task-plan-panel-actions .small { min-height: 28px; padding: 4px 9px; border-radius: 8px; }
+.ca-status:not(:empty) { display: block; margin-top: 6px; }
+.cluster-mode-bar {
+  width: 100%;
+  height: 38px;
+  padding: 5px 6px;
+  border-radius: 13px;
+  gap: 5px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cluster-send {
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.cluster-list { flex: 1; overflow-x: auto; scrollbar-width: none; }
+.cluster-target {
+  flex: none;
+  max-width: 180px;
+  border-radius: 8px;
+  padding: 0 7px;
+  height: 26px;
+  cursor: pointer;
+  background: var(--hover);
+}
+.cluster-target span { overflow: hidden; text-overflow: ellipsis; }
+.cluster-target:has(:checked), .cluster-new-slot { background: color-mix(in srgb,var(--accent) 18%,transparent); }
+.cluster-target:has(:disabled) { opacity: .55; }
+.cluster-new-slot .ca-icon { width: 18px; }
+.composer-shortcuts button[aria-busy=true] { color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-pref-motion=reduce]):not([data-reduced-motion]) .ca-panel { animation: appear 200ms ease-out; }
+  .ca-panel button { transition: transform 120ms ease-out; }
+  .ca-panel button:active { transform: scale(.97); }
+}

@@ -154,6 +154,7 @@ internal class HegimiWorkspacePlugins(
             BROWSER -> when (op) {
                 "layout" -> position(message)
                 "hide" -> hideBrowser()
+                "frame" -> mirrorBrowser(id)
                 "capture" -> if (enabled(NOTES)) capture(id)
                 "share" -> browser?.shareActivePage { error -> if (error != null) notice(error, true) }
                 "snapshot" -> if (workspace.hasSnapshot(id, ref)) readSnapshot(id, ref)
@@ -235,6 +236,32 @@ internal class HegimiWorkspacePlugins(
         browser?.let {
             it.visibility = View.GONE
             it.setForeground(false)
+        }
+    }
+
+    private fun mirrorBrowser(id: String) {
+        val panel = browser?.takeIf { it.isShown } ?: return notice("浏览器尚未显示", true)
+        val page = panel.agentWorkspacePage()
+        val event = JSONObject().put("event", "workspace-browser-frame").put("sessionId", id).put("title", page.first)
+        panel.captureAgentPreview({ ready -> DesktopWindowAutomation.captureLocal(panel, ready) }) { frame ->
+            if (frame == null) {
+                if (live(id, BROWSER)) emit(event.put("error", "未能读取网页，请稍后重试"))
+                return@captureAgentPreview
+            }
+            kotlin.concurrent.thread(name = "hegimi-browser-frame") {
+                try {
+                    val out = java.io.ByteArrayOutputStream()
+                    check(frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 84, out)) { "网页画面编码失败" }
+                    event.put("image", "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
+                } catch (error: Exception) {
+                    event.put("error", error.message ?: "无法读取网页")
+                } finally {
+                    frame.recycle()
+                    host.post {
+                        if (browser === panel && live(id, BROWSER) && panel.agentWorkspacePage() == page) emit(event)
+                    }
+                }
+            }
         }
     }
 

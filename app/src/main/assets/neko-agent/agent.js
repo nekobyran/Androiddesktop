@@ -1,15 +1,19 @@
+import { installAdd, installQuestions } from "./official-add.js";
+import { installQuota } from "./official-model-controls.js";
+import { installProjects } from "./official-projects.js";
+import { skillsPage } from "./official-skills.js";
 import { createApproval, toolLibrary } from "./official-permissions.js";
-import { installEffort } from "./official-model-controls.js";
+import { installEffort, installContextBubble } from "./official-model-controls.js";
 import { installPreferences } from "./official-preferences.js";
 import { installAgentProfiles } from "./agent-profiles.js";
-import { contextUsageText, installAgentSettings } from "./agent-settings.js";
+import { installAgentSettings } from "./agent-settings.js";
 import { installModelPicker, officialModelProvider } from "./official-model-provider.js";
 import { cancelPageFade, changePage, revealPage } from "./agent-motion.js";
 import "./agent-workspace.js";
 import { chatLayout } from "./official-chat-layout.js";
 import commands, { commandChoices, commandMenu } from "./official-commands.js";
 import sessionTools from "./official-session-tools.js";
-import { renderReply } from "./official-replies.js";
+import { renderReply, streamReply } from "./official-replies.js";
 
 const $ = (id) => document.getElementById(id);
 const narrow = window.matchMedia("(max-width: 720px)");
@@ -124,6 +128,20 @@ window.addEventListener("message", (event) => {
   native.onmessage = ({ data }) => {
     const event = JSON.parse(data);
     switch (event.event) {
+      case "backdrop-preview":
+        document.getElementById("window-preview")?.remove();
+        if (event.image) {
+          const preview=make("img");
+          preview.id="window-preview";
+          preview.hidden=true;
+          preview.src=event.image;
+          document.body.append(preview);
+        }
+        break;
+      case "project-saved":
+      case "project-folders":
+        projectList.receive(event);
+        break;
       case "state":
         update(event);
         break;
@@ -215,6 +233,32 @@ window.addEventListener("message", (event) => {
       case "goal-saved":
         agentWorkspace.event(event);
         break;
+      case "task-submitted": {
+        const task = scheduledTasks.get(event.requestId);
+        if (task) {
+          scheduledTasks.delete(event.requestId);
+          if (event.error) task.reject(new Error(event.error));
+          else task.resolve(event.targetId);
+        }
+        break;
+      }
+      case "composer-result": refreshShortcuts.receive(event); break;
+      case "workspace-browser-frame": {
+        if (event.sessionId !== state?.sessionId) break;
+        const slot = document.querySelector(".aw-browser-surface");
+        if (!slot) break;
+        if (event.error) slot.textContent = event.error;
+        else {
+          const page = make("img");
+          page.alt = event.title || "手机浏览器画面";
+          page.src = event.image;
+          slot.replaceChildren(page);
+        }
+        break;
+      }
+      case "inspector-preview":
+        layoutPlugin?.preview(event);
+        break;
       case "workspace-preview":
         agentWorkspace.preview(event);
         break;
@@ -254,7 +298,6 @@ function applyLayout() {
   $("sidebar-scrim").hidden = !sidebarOpen || !drawerMode();
   $("history-button").setAttribute("aria-pressed", String(sidebarOpen));
   $("history-button").setAttribute("aria-expanded", String(sidebarOpen));
-  $("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen));
   document.querySelector(".aw-chat-toggle")?.setAttribute("aria-expanded", String(sidebarOpen));
   const inspector = $("inspector");
   if (!detailsOpen) cancelPageFade(inspector);
@@ -276,9 +319,9 @@ function toggleSidebar() {
 }
 
 function toggleDetails() {
-  agentWorkspace.close();
   detailsOpen = !detailsOpen;
-  if (detailsOpen) selectPanel("");
+  if (!detailsOpen) agentWorkspace.close();
+  if (detailsOpen) { selectPanel(""); layoutPlugin?.reopen(); }
   else applyLayout();
 }
 
@@ -287,7 +330,7 @@ function showDialog(kind, title, ...content) {
   dialogKind = kind;
   const dialog = $("dialog");
   dialog.classList.remove("viewed-image-dialog");
-  dialog.classList.toggle("settings-dialog", kind === "settings");
+  dialog.classList.toggle("skill-dialog", kind === "skills");
   $("dialog-title").textContent = title;
   $("dialog-content").replaceChildren(...content);
   if (dialog.open) return;
@@ -312,7 +355,8 @@ function messageNode(message) {
       plan: agentWorkspace.enabled("goals") ? agentWorkspace.plan : null,
     });
   }
-  const article = make("article", `message message-${role}`, text);
+  const article = make("article", `message message-${role}`, role==="assistant"?"":text);
+  if(role==="assistant")article.append(make("span","reply-plain",text));
   if (role === "user" && message.attachments?.length) article.append(imageViewsNode(message, renderedSession, "附带"));
   return article;
 }
@@ -488,6 +532,8 @@ function renderMessages(session) {
     const item = items[index];
     const node = item.kind === "tool" ? toolActivityNode(item, nextId) : messageNode(item.messages[0]);
     if (openActivities.has(node.dataset.activityId)) node.open = true;
+    if(!switched && node.classList.contains("message-assistant") && !$("turn-progress").querySelector(".reply-stream"))
+      node.classList.add("reply-enter");
     container.append(node);
     if (focusedActivity && focusedActivity === node.dataset.activityId) {
       node.querySelector("summary").focus({ preventScroll: true });
@@ -496,7 +542,11 @@ function renderMessages(session) {
   }
   $("welcome").hidden = !state || messages.length !== 0;
   if ((switched || (atBottom && preferences.follow())) && shared < keys.length) transcript.scrollTop = transcript.scrollHeight;
-  if (animateSwitch) revealPage($("message-column"));
+  if (animateSwitch) {
+    leaving?.cancel();
+    leaving=null;
+    revealPage($("message-column"));
+  }
 }
 
 function renderTurn(session) {
@@ -506,29 +556,40 @@ function renderTurn(session) {
   const text = session?.partial || "";
   progress.hidden = !session?.busy;
   progress.classList.toggle("turn-waiting", !text);
-  progress.textContent = !session?.busy ? "" : text || "正在处理…";
+  streamReply(progress,session);
   if (pinned && session?.busy) transcript.scrollTop = transcript.scrollHeight;
 }
 
+let leaving;
 function switchConversation(id) {
+  if (agentSettings.visible) agentSettings.close();
   if (layoutPlugin?.singlePage || document.querySelector(".workspace").clientWidth < 755) agentWorkspace.close();
   const transcript = $("transcript");
   if (id && id === String(state?.sessionId)) {
     cancelPageFade(transcript);
     return;
   }
-  changePage(transcript, () => {
-    if (id) send("select-session", { id });
-    else send("new-session");
-  });
+  leaving?.cancel();
+  const root=document.documentElement;
+  if (root.dataset.prefMotion!=="reduce" && !root.hasAttribute("data-reduced-motion") &&
+      !matchMedia("(prefers-reduced-motion:reduce)").matches) {
+    leaving=$("message-column").animate([{opacity:1},{opacity:.15,offset:.40},{opacity:1}],{duration:210});
+  }
+  if (id) send("select-session", { id });
+  else send("new-session");
 }
+
+const projectList = installProjects({ confirmAction,renderSessions,$,button,icon,make,send,getState:()=>state,
+  closeSidebar:()=>{ if (drawerMode() && sidebarOpen) toggleSidebar(); }
+});
 
 function renderSessions() {
   const search = $("search").value.toLocaleLowerCase().trim();
   const sessionList = $("session-list");
   const entries = (state?.sessions || []).filter((session) => session.title.toLocaleLowerCase().includes(search));
   const currentId = String(state?.sessionId ?? "");
-  const key = JSON.stringify([currentId, search, entries.map(({ id, title, subagent, busy }) => [id, title, subagent, busy])]);
+  sessionList.dataset.active = currentId;
+  const key = JSON.stringify([currentId, search, state?.projects, !!layoutPlugin, entries.map(({ id, title, subagent, busy }) => [id, title, subagent, busy])]);
   if (sessionList.dataset.rendered === key) return;
   sessionList.dataset.rendered = key;
   const rows = entries.map((session) => {
@@ -547,9 +608,9 @@ function renderSessions() {
     }
     return row;
   });
+  if (layoutPlugin && state?.projects) return projectList.render(entries,rows,search);
   if (search && !rows.length) rows.push(make("div", "session-empty", "没有匹配的会话"));
   sessionList.replaceChildren(...rows);
-  layoutPlugin?.filterRows();
 }
 
 function modelConnected(snapshot) {
@@ -566,9 +627,6 @@ function updateComposer() {
     || (!pending.length && !$("input").value.trim()) || (pending.length > 0 && !imagesAllowed);
   $("send").hidden = busy;
   $("stop").hidden = !busy;
-  $("image-attach").hidden = !state || typeof state.config.imageInput !== "boolean";
-  $("image-attach").disabled = !imagesAllowed || busy || !!session?.pendingImageLoading || pending.length >= 4;
-  $("image-attach").title = !imagesAllowed ? "在模型设置里配置支持图片输入的模型" : pending.length >= 4 ? "每次可附带 4 张图片" : "添加图片";
 
   const attachments = $("composer-attachments");
   const key = JSON.stringify([sessionId, pending]);
@@ -586,18 +644,7 @@ function updateComposer() {
   }));
 }
 
-function updateContextRing(usage) {
-  const ring = $("context-ring");
-  const used = usage?.used;
-  const limit = usage?.limit;
-  const hasRatio = Number.isFinite(used) && used > 0 && limit > 0;
-  const text = `上下文用量 · ${contextUsageText(usage)}`;
-  const fill = $("context-ring-use");
-  fill.toggleAttribute("hidden", !hasRatio);
-  if (hasRatio) fill.setAttribute("stroke-dasharray", `${Math.min(100, 100 * used / limit)} 100`);
-  ring.title = text;
-  ring.setAttribute("aria-label", text);
-}
+const updateContextRing = installContextBubble(make);
 
 function update(next) {
   const prev = state;
@@ -606,8 +653,11 @@ function update(next) {
     $("input").value = drafts.get(String(next.sessionId)) || "";
   }
   state = next;
+  refreshQuota();
+  refreshShortcuts();
   preferences.update(next, prev);
   approval(next);
+  questions(next);
   effort.update(next,prev);
   refreshLayoutPlugin();
   pageUpdate?.("state");
@@ -628,8 +678,7 @@ function update(next) {
     if (dialogKind === "session") showSessionMenu();
   }
   publishOfficialStates();
-  if (dialogKind === "settings") agentSettings.update(next, prev);
-  if (dialogKind === "skills" && JSON.stringify(next.skills) !== JSON.stringify(prev?.skills)) showSkills();
+  if (agentSettings.visible) agentSettings.update(next, prev);
   if (dialogKind === "mcp" && JSON.stringify(next.mcp) !== JSON.stringify(prev?.mcp)) showMcp();
   if (dialogKind === "market" && (JSON.stringify(next.marketPlugins) !== JSON.stringify(prev?.marketPlugins) || next.marketStatus !== prev?.marketStatus)) showPluginMarket(false);
 }
@@ -643,54 +692,35 @@ function rowTitle(title, subtitle, handler) {
 
 function showSkills() {
   if (!state) return;
-  const search = inputField("", "search");
-  search.placeholder = "搜索技能名称、用途或 ID";
-  search.setAttribute("aria-label",search.placeholder);
-  search.className = "act-field";
-  const list = make("div","list pref-skills");
-  function render() {
-    const term = search.value.trim().toLowerCase();
-    list.replaceChildren();
-    for (const item of state.skills) {
-      if (![item.title, item.description, item.id].join(" ").toLowerCase().includes(term)) continue;
-      const row = make("div","list-item");
-      const badge = item.id === "androiddesktop" ? "默认加载" : item.official ? "内置" : "我的技能";
-      row.append(rowTitle(item.title, badge+" · "+item.description,()=>showSkill(item)));
-      list.append(row);
-    }
-    if (!list.children.length) list.append(make("p","pref-muted","没有匹配的技能。"));
-  }
-  search.oninput=render;
-  render();
-  showDialog("skills","技能库",make("p","pref-muted","新对话自动加载桌面技能。其他技能由助手根据任务读取，无需手动选用。"),search,list,
-    controls(button("创建技能",()=>editSkill(),"small primary")));
+  if (!pagePluginEnabled({id:"official-skills"})) return notice("请在插件管理中启用技能库",true);
+  pageUpdate = renderSkills();
 }
 
-function showSkill(skill) {
-  const text = make("pre", "detail-code", skill.instructions);
-  const items = [button("返回技能库", showSkills)];
-  if (!skill.official) {
-    items.push(button("编辑", () => editSkill(skill)), button("删除", () => {
-      confirmAction("删除技能", `删除「${skill.title}」？`, () => send("delete-skill", { id: skill.id }));
-    }, "small danger"));
+function renderSkills(body) {
+  if (!pagePluginEnabled({id:"official-skills"})) {
+    body.append(make("p","muted","请在插件管理中启用技能库"));
+    return ()=>{};
   }
-  showDialog("skill", skill.title, make("p", "muted", skill.description), text, controls(...items));
+  return skillsPage({make,button,icon,send,getState:()=>state,showDialog,showPlugins,
+    showTools,showPlugin,editMcp,openSettings:id=>agentSettings.open(id),showMcp,showPluginMarket,editSkill,confirmAction,fill,body,backToChat:()=>agentSettings.close()});
 }
 
 function editSkill(skill) {
+  const back=agentSettings.visible && document.querySelector(".settings-page .skill-center")
+    ? ()=>$("dialog").close() : showSkills;
   const title = inputField(skill?.title);
   const description = inputField(skill?.description);
   const instructions = make("textarea");
   instructions.value = skill?.instructions || "";
   showDialog("edit-skill", skill ? "编辑技能" : "创建技能", field("名称", title), field("简介", description), field("使用说明", instructions), controls(
-    button("返回技能库", showSkills),
+    button("返回技能库", back),
     button("保存技能", () => {
       if (!title.value.trim() || !instructions.value.trim()) {
         notice("填写技能名称和使用说明。", true);
         return;
       }
       send("save-skill", { id: skill?.id || "", title: title.value.trim(), description: description.value.trim(), instructions: instructions.value.trim() });
-      showSkills();
+      back();
     }, "small primary"),
   ));
 }
@@ -1312,7 +1342,6 @@ document.addEventListener("click", (event) => {
 
 $("home").addEventListener("click", () => { openPanel(""); $("input").focus(); });
 $("history-button").addEventListener("click", toggleSidebar);
-$("sidebar-toggle").addEventListener("click", toggleSidebar);
 $("sidebar-scrim").addEventListener("click", toggleSidebar);
 $("workspace-scrim").addEventListener("click", toggleDetails);
 $("details-toggle").addEventListener("click", toggleDetails);
@@ -1324,8 +1353,24 @@ $("inspector-close").addEventListener("click", () => {
   if (activePlugin) openPanel("");
   else toggleDetails();
 });
-$("session-menu").addEventListener("click", showSessionMenu);
-$("quick-actions").addEventListener("click", showQuickActions);
+const scheduledTasks = new Map();
+function submitTask({signal,...task}) {
+  return new Promise((resolve,reject)=>{
+    const requestId = String(++sendSequence);
+    const cancel = () => {
+      if (scheduledTasks.delete(requestId)) reject(new Error("已停止后续分派"));
+    };
+    if (signal.aborted) return reject(new Error("已取消"));
+    signal.addEventListener("abort",cancel,{once:true});
+    scheduledTasks.set(requestId,{resolve,reject});
+    send("submit-task",{...task,requestId});
+  });
+}
+const refreshShortcuts = installAdd({submitTask,getDraft:id=>drafts.get(id),make,icon,button,send,showDialog,getState:()=>state,openAction,pluginDestination,showPlugin,fill,notice,spawn:()=>agentProfiles.showSpawn(),workspace:()=>agentWorkspace,
+  showCommands:showQuickActions,pickFiles:()=>projectList.pick(paths=>{
+    fill([$("input").value,...paths].filter(Boolean).join("\n"));
+    $("input").focus();
+  })});
 document.addEventListener("keydown", event => {
   if (preferences.enabled() || event.isComposing || !state || $("dialog").open || !pagePluginEnabled(commands)) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -1334,7 +1379,6 @@ document.addEventListener("keydown", event => {
     document.querySelector(".command-destinations input")?.focus();
   }
 });
-$("image-attach").addEventListener("click", () => send("pick-user-image", { sessionId: String(state.sessionId) }));
 $("dialog-close").addEventListener("click", () => $("dialog").close());
 $("dialog").addEventListener("close", () => {
   // A close event is queued and can arrive after another plugin has opened this dialog.
@@ -1342,7 +1386,7 @@ $("dialog").addEventListener("close", () => {
   dialogKind = "";
   if ($("notice").parentNode === $("dialog")) document.body.append($("notice"));
   pageUpdate = null;
-  $("dialog").classList.remove("viewed-image-dialog", "settings-dialog");
+  $("dialog").classList.remove("viewed-image-dialog", "skill-dialog");
   lastFocus?.focus();
 });
 $("search-button").addEventListener("click", () => {
@@ -1374,8 +1418,10 @@ $("composer").addEventListener("submit", (event) => {
   send("send", { text: prompt, sessionId, requestId, mode: state.actions?.mode, provider: state.config.providerId, model: state.config.model });
   updateComposer();
 });
-const agentProfiles = installAgentProfiles({ $, make, button, controls, send, showDialog, getState: () => state, activeSession });
+const refreshQuota = installQuota({$,make,button,send,getState:()=>state});
+const agentProfiles = installAgentProfiles({ openSettings:id=>agentSettings.open(id), $, make, button, controls, send, showDialog, getState: () => state, activeSession });
 const agentSettings = installAgentSettings({ make, icon, button, field, inputField, showDialog, notice, send, getState: () => state, actions: {
+  confirmAction,profilePage:agentProfiles.settingsPage, archivePage:projectList.archivePage,
   openChatgptAccount: () => {
     const instance = frames.get(OFFICIAL_CHATGPT_PANEL_ID);
     if (!instance?.ready) { notice("OpenAI 供应商未启用或尚未就绪", true); return; }
@@ -1383,13 +1429,15 @@ const agentSettings = installAgentSettings({ make, icon, button, field, inputFie
     instance.frame.focus();
     return true;
   },
-  windows: () => { $("dialog").close(); agentWorkspace.open("windows"); },
+  windows: () => { agentSettings.close(); agentWorkspace.open("windows"); },
   tools: showTools,
   profiles: agentProfiles.showSettings,
   skills: showSkills,
+  renderSkills,
   plugins: showPlugins,
   mcp: showMcp,
 } });
+const questions = installQuestions({make,button,send});
 const approval = createApproval({ make,button,send });
 const effort = installEffort({ make,button,send,getState:()=>state,openSettings:id=>agentSettings.open(id) });
 const preferences = installPreferences({ make, button, send, notice, getState:()=>state, input:$("input"),
@@ -1439,10 +1487,11 @@ const agentWorkspace = window.NekoWorkspace.create({
     if (focus) input.focus();
     updateComposer();
   },
-  onOpenChange: (open) => {
+  onOpenChange: (open, section) => {
     if (open) {
       $("input").blur();
-      detailsOpen = false;
+      detailsOpen = !!layoutPlugin;
+      if (layoutPlugin) { selectPanel(""); layoutPlugin.dock(section); }
       if (drawerMode()) sidebarOpen = false;
       applyLayout();
     }
@@ -1455,7 +1504,8 @@ function drawerMode() {
 function refreshLayoutPlugin() {
   const enabled = pagePluginEnabled(chatLayout);
   if (enabled && !layoutPlugin) {
-    layoutPlugin = chatLayout.install({ $, make, icon, button, toggleSidebar,
+    layoutPlugin = chatLayout.install({ $, make, icon, button, toggleSidebar, getState:()=>state,
+      workspace:agentWorkspace,openAction,fill,showSessionMenu,switchConversation,send,
       sidebarVisible: () => sidebarOpen,
       setSidebar(open) { sidebarOpen = open; applyLayout(); },
     });

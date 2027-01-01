@@ -12,7 +12,6 @@ export function installWorkbench(ui) {
   const { el, button, icon, send, getState, choose, fill, open, notice, context } = ui;
   const goals = createGoals(ui);
   const actions = createActions(ui);
-  const nav = document.getElementById("workspace-tools");
   const enabled = key => {
     const mod = modules.find(x => x.key === key);
     return !mod || !!getState()?.plugins.some(x => x.id === mod.id && x.official && x.enabled);
@@ -20,46 +19,11 @@ export function installWorkbench(ui) {
   const invoke = (mod, operation, data = {}) => send("workspace-plugin", {
     plugin: mod.id, operation, sessionId: getState().sessionId, ...data,
   });
-  const welcome = document.getElementById("welcome-tools");
-  let navKey;
-  let welcomeKey;
-  function update(section) {
+  function update() {
     const state = getState();
     if (!state) return;
     goals.update(state, enabled("goals"));
     actions.update(state);
-    const shown = modules.filter(x => enabled(x.key));
-    const connect = !state.config.connected;
-    const connected = state.models.providers.some(p => p.enabled && p.connected);
-    const welcomeState = JSON.stringify([connect, connected, !!state.goals?.goal, shown.map(x => x.key)]);
-    if (welcomeKey !== welcomeState) {
-      welcomeKey = welcomeState;
-      welcome.replaceChildren();
-      if (connect) welcome.append(control(connected ? "选择模型" : "连接供应商", "plugin", () => {
-        if (connected) document.getElementById("model-picker-trigger").click();
-        else ui.connect();
-      }, true));
-      for (const mod of [goalPlugin, files, browser]) {
-        if (!enabled(mod.key)) continue;
-        const label = mod === goalPlugin ? (state.goals?.goal ? "查看计划" : "制定计划") : mod.title;
-        welcome.append(control(label, mod.icon, () => open(mod.key)));
-      }
-    }
-    const key = JSON.stringify(shown.map(x => [x.key, x.count?.(state), section === x.key]));
-    if (key === navKey) return;
-    navKey = key;
-    nav.hidden = !shown.length;
-    nav.replaceChildren(...shown.map(mod => {
-      const item = button("", () => open(mod.key), "sidebar-action workspace-link");
-      item.dataset.workspace = mod.key;
-      item.setAttribute("aria-current", String(section === mod.key));
-      const count = mod.count?.(state);
-      item.title = mod.title;
-      item.setAttribute("aria-label", count ? mod.title + " " + count : mod.title);
-      item.append(icon(mod.icon), el("span", "", count ? mod.short : mod.title));
-      if (count) item.append(el("small", "", String(count)));
-      return item;
-    }));
   }
 
   // Native browser content is a sibling of the trusted shell. Hide it whenever
@@ -118,6 +82,7 @@ export function installWorkbench(ui) {
   function renderBrowser(container) {
     container.classList.add("aw-browser-pane");
     const actions = el("div", "aw-browser-actions");
+    actions.append(control("同步画面", "browser", () => invoke(browser, "frame")));
     actions.append(control("引用网页", "compose", () => invoke(browser, "share")));
     if (enabled("notes")) actions.append(control("批注当前画面", "notes", () => invoke(browser, "capture"), true));
     const slot = el("div", "aw-browser-surface");

@@ -21,6 +21,8 @@ mod dock_windows;
 mod editor_search;
 mod file_signature;
 mod hegimi_actions;
+mod hegimi_memory;
+mod hegimi_codex_files;
 mod hegimi_goals;
 mod hegimi_markdown;
 mod niri;

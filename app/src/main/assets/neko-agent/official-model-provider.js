@@ -152,6 +152,19 @@ function connectionPage(ui) {
   }
 
   function connection(p) {
+    if (p.codexCli && p.enabled) {
+      const account = getState().codexCli;
+      const act = operation => ui.send("codex-account",{operation});
+      const controls = [];
+      if (account.userCode) {
+        const code = make("code","private-device-code",account.userCode);
+        controls.push(code,button("打开验证页",()=>act("verify")),button("取消",()=>act("cancel")));
+      } else if (account.connected) {
+        controls.push(button("管理模型",()=>selectPage("models",p.id)),button("刷新额度",()=>act("refresh")),
+          button("退出登录",()=>actions.confirmAction("退出 Codex CLI","仅退出独立的 CLI 账号。",()=>act("logout"))));
+      } else if (!account.busy) controls.push(button("连接 Codex CLI",()=>act("login"),"small primary"));
+      return row(p.name,p.error || account.message, ...controls);
+    }
     const count = p.items.filter(item => item.enabled).length;
     const description = !p.enabled ? "插件已停用" : p.loading ? "正在获取模型…" :
       p.error || (p.connected ? `${count} 个模型已启用` : p.endpoint);
@@ -200,11 +213,12 @@ function connectionPage(ui) {
   else if (ui.provider === "official-openai") search.input.value = "OpenAI";
   else if (ui.provider) {
     const selected = providers(getState()).find(p => p.id === ui.provider);
-    if (selected?.enabled && !selected.chatgpt) edit(selected);
+    if (selected?.codexCli) search.input.value="Codex CLI";
+    else if (selected?.enabled && !selected.chatgpt) edit(selected);
   }
   search.input.addEventListener("input", () => render(getState()));
   return state => {
-    const key = JSON.stringify(state.models);
+    const key = JSON.stringify([state.models,state.codexCli]);
     if (key !== previous || pending) render(state);
     previous = key;
   };

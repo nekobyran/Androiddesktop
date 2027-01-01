@@ -15,6 +15,16 @@ internal class HegimiHiddenBrowser(
 ) {
     private val panels = mutableMapOf<String, AndroidDesktopBrowserPanel>()
 
+    fun title(session: String) = panels[session]?.agentWorkspacePage()?.first
+
+    fun preview(session: String): android.graphics.Bitmap {
+        val browser = panels[session] ?: error("后台浏览器已关闭")
+        check(browser.width > 0 && browser.height > 0) { "网页仍在加载" }
+        val bitmap = android.graphics.Bitmap.createBitmap(browser.width, browser.height, android.graphics.Bitmap.Config.ARGB_8888)
+        browser.draw(android.graphics.Canvas(bitmap))
+        return bitmap
+    }
+
     fun exists(session: String) = session in panels
 
     fun perform(session: String, args: JSONObject): CompletableFuture<JSONObject> {

@@ -27,8 +27,14 @@ internal class NekoAgentSkillLibrary(context: Context) {
 
     fun builtIn(): NekoAgentSkill = official.getValue("androiddesktop")
 
+    fun enabled(id: String) = prefs.getBoolean("enabled.$id", true)
+
+    fun setEnabled(id: String, value: Boolean) {
+        if (list().any { it.id == id }) prefs.edit().putBoolean("enabled.$id", value).apply()
+    }
+
     fun catalog(): JSONArray = JSONArray().apply {
-        list().forEach { skill ->
+        list().filter { enabled(it.id) }.forEach { skill ->
             put(JSONObject().put("id", skill.id).put("title", skill.title)
                 .put("description", skill.description.ifBlank { skill.title }))
         }
@@ -46,6 +52,7 @@ internal class NekoAgentSkillLibrary(context: Context) {
     fun delete(id: String) {
         if (id in official) return
         writeCustom(readCustom().filterNot { it.id == id })
+        prefs.edit().remove("enabled.$id").apply()
     }
 
     fun newId(): String = UUID.randomUUID().toString()

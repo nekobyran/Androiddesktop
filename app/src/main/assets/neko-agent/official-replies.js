@@ -95,3 +95,69 @@ export function renderReply(message, { make, button, icon, notice, visit, plan }
   root.append(body, footer);
   return root;
 }
+
+// CodexMax control-center.js uses grapheme clusters, a 48-glyph tail and eight 24 ms steps.
+const segmenter=typeof Intl.Segmenter==="function" ? new Intl.Segmenter(undefined,{granularity:"grapheme"}) : null;
+const sparks=["#ff5368","#ff9c43","#f5d343","#65cf80","#42c8d6","#7885f5","#cf73e7"];
+let lastBurst=0;
+function burst(el) {
+  const now=performance.now();
+  if(now-lastBurst<50 || document.hidden || !el.isConnected)return;
+  lastBurst=now;
+  const rect=el.getBoundingClientRect();
+  if(!rect.width || rect.bottom<0 || rect.top>innerHeight)return;
+  for(const color of sparks){
+    const piece=document.createElement("i");
+    piece.setAttribute("aria-hidden","true");
+    piece.className="reply-spark";
+    piece.style.cssText="position:fixed;left:"+(rect.left+rect.width/2)+"px;top:"+(rect.top+rect.height/2)+"px;width:4px;height:7px;pointer-events:none;z-index:2147483647;border-radius:1px;background:"+color;
+    document.body.append(piece);
+    const angle=Math.random()*Math.PI*2, distance=14+Math.random()*22;
+    const animation=piece.animate([{transform:"translate(-50%,-50%) rotate(0deg)",opacity:1},
+      {transform:"translate("+Math.cos(angle)*distance+"px,"+(Math.sin(angle)*distance+18)+"px) rotate("+(Math.random()*420-210)+"deg)",opacity:0}],
+      {duration:550+Math.random()*250,easing:"ease-out"});
+    animation.onfinish=()=>piece.remove();
+  }
+}
+export function streamReply(progress,session) {
+  const text=session?.busy ? session.partial || "" : "";
+  if(!text){
+    const status=session?.busy?"正在处理…":"";
+    if(progress.textContent!==status || progress.firstElementChild) progress.textContent=status;
+    return;
+  }
+  let line=progress.firstElementChild;
+  if(!line || line.dataset.session!==String(session.id)){
+    line=document.createElement("span");
+    line.className="reply-stream";
+    line.dataset.session=String(session.id);
+    progress.replaceChildren(line);
+  }
+  const old=line.textContent;
+  if(old===text)return;
+  const chunk=text.slice(old.length);
+  if(!text.startsWith(old) || chunk.length>512 || text.length>16384 || document.hidden ||
+    document.documentElement.matches('[data-reduced-motion],[data-pref-motion=reduce]') ||
+    matchMedia('(prefers-reduced-motion:reduce)').matches){
+    line.textContent=text;
+    return;
+  }
+  const parts=segmenter ? Array.from(segmenter.segment(chunk),s=>s.segment) : Array.from(chunk);
+  if(parts.length>48)line.append(parts.splice(0,parts.length-48).join(""));
+  const interval=960/(30+(text.length>4096?text.length:text.replace(/\s/gu,"").length));
+  let index=0;
+  for(const part of parts){
+    if(!part.trim()){line.append(part);continue;}
+    const el=document.createElement("span");
+    el.className="reply-glyph";
+    el.textContent=part;
+    el.style.setProperty("--glyph-delay",Math.round(index++*interval)+"ms");
+    el.onanimationstart=()=>burst(el);
+    el.onanimationend=()=>{
+      if(el.previousSibling?.nodeType===3){el.previousSibling.appendData(part);el.remove();}
+      else el.replaceWith(part);
+    };
+    line.append(el);
+  }
+  while(line.childElementCount>48)line.firstElementChild.replaceWith(line.firstElementChild.textContent);
+}

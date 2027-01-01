@@ -23,7 +23,11 @@ internal object HegimiCompatibleTurn {
 
         val steps = ArrayList<Step>()
         val messages = JSONArray()
-        val prompt = if (request.imageInspection) "只描述图片中能看到的内容，不要调用工具。" else AgentEngine.SYSTEM_PROMPT
+        val prompt = when {
+            !request.imageInspection -> AgentEngine.SYSTEM_PROMPT + HegimiParallelTools.INSTRUCTIONS
+            request.images.isEmpty() -> "只处理输入文本，不调用工具。"
+            else -> "只描述图片中能看到的内容，不要调用工具。"
+        }
         messages.put(JSONObject().put("role", "system").put("content", prompt))
         val profileInstructions = request.profileInstructions
         if (!profileInstructions.isNullOrBlank()) {
@@ -47,7 +51,7 @@ internal object HegimiCompatibleTurn {
 
         var round = 0
         var pendingImages = if (request.imageInspection) request.images else emptyList()
-        while (round < request.maxRounds) {
+        while (request.maxRounds == 0 || round < request.maxRounds) {
             round++
             val response = runCatching { postChat(messages, request, toolsEnabled = !request.imageInspection) }
                 .getOrElse { return Result("", steps, "请求失败：${it.message}") }
@@ -78,27 +82,42 @@ internal object HegimiCompatibleTurn {
                 }
                 return Result(content, steps)
             }
+            if (request.imageInspection) return Result(content, steps, AgentEngine.DENIED)
             messages.put(message)
             val imagesForNextRound = ArrayList<ImageView>()
+            val batch = ArrayList<HegimiParallelTools.Call>()
+            val ids = HashSet<String>()
             for (i in 0 until toolCalls.length()) {
                 checkActive()
                 val call = toolCalls.optJSONObject(i) ?: continue
                 val id = call.optString("id")
+                if (id.isBlank() || !ids.add(id)) return Result("", steps, "工具调用标识重复或为空。")
                 val fn = call.optJSONObject("function") ?: continue
                 val name = fn.optString("name")
                 val argsRaw = fn.optString("arguments", "{}")
                 val argsObj = try { JSONObject(argsRaw) } catch (_: org.json.JSONException) {
                     return Result("", steps, "工具参数不完整，已停止执行。")
                 }
-                steps.add(Step("tool", "调用 $name $argsRaw", name, argsRaw)); request.emit(steps.last())
-                val output = if (AgentToolBridge.findTool(name) != null && request.extensionTools?.nativeEnabled(name) == false) {
+                batch.add(HegimiParallelTools.Call(id, name, argsRaw, argsObj))
+            }
+            val completed = HegimiParallelTools.run(batch, request.bus, request.extensionTools, start = { call ->
+                val step = if (call.name == "view_image") Step("tool", "调用 view_image", call.name)
+                    else Step("tool", "调用 ${call.name} ${call.raw}", call.name, call.raw)
+                steps.add(step)
+                request.emit(step)
+            }, serial = { call ->
+                val name = call.name
+                val argsObj = checkNotNull(call.args)
+                if (AgentToolBridge.findTool(name) != null && request.extensionTools?.nativeEnabled(name) == false) {
                     "错误：所属官方插件已停用"
-                } else if (name == "view_images" && !config.imageInput) {
+                } else if (AgentEngine.isImageTool(name) && !config.imageInput) {
                     "错误：当前模型未启用图片输入"
-                } else if (name == "view_images") {
-                    val paths = argsObj.optJSONArray("paths")
+                } else if (AgentEngine.isImageTool(name)) {
+                    val paths = AgentEngine.imagePaths(name, argsObj)
                     if (paths == null || !AgentEngine.validPaths(paths)) {
-                        "错误：paths 必须包含 1 至 4 个图片路径"
+                        AgentEngine.imagePathError(name)
+                    } else if (!AgentEngine.toolEnabled(name, config, request.extensionTools)) {
+                        AgentEngine.DENIED
                     } else if (imagesForNextRound.size >= 4) {
                         "最多同时查看 4 张图片"
                     } else if (!AgentEngine.permitted(request.extensionTools, name, argsObj)) {
@@ -109,7 +128,7 @@ internal object HegimiCompatibleTurn {
                         for (j in 0 until paths.length()) {
                             val path = paths.optString(j)
                             if (imagesForNextRound.size >= 4) { failures.add("最多同时查看 4 张图片"); break }
-                            val image = runCatching { request.engine.readImage(path) }.getOrElse {
+                            val image = runCatching { request.engine.toolImage(path, request.extensionTools) }.getOrElse {
                                 failures.add("${File(path).name}: ${it.message}"); null
                             }
                             if (image != null) imagesForNextRound.add(image)
@@ -127,16 +146,14 @@ internal object HegimiCompatibleTurn {
                 } else {
                     request.extensionTools?.invoke(name, argsObj) ?: "错误：未知工具 $name"
                 }
-                android.util.Log.i("NekoAgent", "tool=$name out=${output.length}")
-                steps.add(Step("tool_result", output, name)); request.emit(steps.last())
-                if (output == AgentEngine.DENIED) return Result("", steps)
-                messages.put(
-                    JSONObject()
-                        .put("role", "tool")
-                        .put("tool_call_id", id)
-                        .put("content", output),
-                )
-            }
+            }, finish = { call, output ->
+                val step = Step("tool_result", output, call.name)
+                steps.add(step)
+                request.emit(step)
+                messages.put(JSONObject().put("role", "tool")
+                    .put("tool_call_id", call.id).put("content", output))
+            })
+            if (!completed) return Result("", steps)
             if (imagesForNextRound.isNotEmpty()) {
                 val content = JSONArray().put(JSONObject().put("type", "text").put("text", "以下是刚才请求查看的图片。"))
                 imagesForNextRound.forEach { image ->
@@ -191,14 +208,14 @@ internal object HegimiCompatibleTurn {
             for (i in 0 until native.length()) {
                 val item = native.getJSONObject(i)
                 val name = item.getJSONObject("function").getString("name")
-                if ((config.imageInput || name != "view_images") && extensionTools?.nativeEnabled(name) != false) tools.put(item)
+                if (AgentEngine.toolEnabled(name, config, extensionTools)) tools.put(item)
             }
             extensionTools?.definitions()?.let { extra ->
                 for (i in 0 until extra.length()) {
                     extra.optJSONObject(i)?.let { tools.put(it) }
                 }
             }
-            if (tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto")
+            if (tools.length() > 0) body.put("tools", tools).put("tool_choice", "auto").put("parallel_tool_calls", true)
         }
         val response = HegimiChatTransport.post(config, body, request.emit)
         checkActive()

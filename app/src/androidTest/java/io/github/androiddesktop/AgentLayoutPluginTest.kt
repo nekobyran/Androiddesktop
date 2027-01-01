@@ -90,11 +90,10 @@ class AgentLayoutPluginTest {
                     await("!$sidebar.hidden")
                     runner.runOnMainSync { panel.applyBuiltinMode(DesktopDisplayMode.Android) }
                     await("$root.dataset.chatLayout === 'phone' && $sidebar.hidden && $sidebar.querySelector('.rail')")
-                    js("document.querySelector('#sidebar-toggle').click()")
+                    js("document.querySelector('#title').click()")
                     await("!$sidebar.hidden && !document.querySelector('#sidebar-scrim').hidden")
-                    js("document.querySelectorAll('.layout-filter')[1].click()")
-                    await("!document.querySelector('.session-row:not([hidden])') && !document.querySelector('.layout-empty').hidden")
-                    js("document.querySelector('.layout-filter').click()")
+                    await("!document.querySelector('#workspace-tools,.layout-filters,#welcome-tools,#image-attach,#tool-access,#sidebar-toggle')")
+                    await("document.querySelector('.session-row[aria-current=true]:not([hidden])')")
                     capture("drawer")
                     js("document.querySelector('#sidebar-scrim').click()")
                     runner.runOnMainSync { panel.layoutParams = panel.layoutParams.apply { width = 1120; height = 2020 } }
@@ -113,7 +112,7 @@ class AgentLayoutPluginTest {
                     await("!$root.dataset.chatLayout && !document.querySelector('.layout-filter') && $root.querySelector(':scope > .rail')")
                     await("$toggle.getAttribute('aria-label').startsWith('启用')")
                     js("$toggle.click()")
-                    await("$root.dataset.chatLayout === 'phone' && document.querySelectorAll('.layout-filter').length === 3")
+                    await("$root.dataset.chatLayout === 'phone' && document.querySelector('#title[aria-controls=sidebar]') && !document.querySelector('.layout-filter')")
                     js("document.querySelector('#dialog').close()")
                     runner.runOnMainSync { panel.applyBuiltinMode(DesktopDisplayMode.Desktop) }
                     await("$root.dataset.chatLayout === 'desktop' && $draft.value === '草稿保留' && $sidebar.hidden")

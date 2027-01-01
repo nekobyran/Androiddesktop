@@ -108,11 +108,6 @@ export function createActions({ el, icon, button, send, getState, fill, open, no
     node.append(el("strong", "", heading), note(caption));
     return node;
   };
-  const chip = button("", () => showAccess(), "act-access");
-  chip.id = "tool-access";
-  chip.hidden = true;
-  chip.setAttribute("aria-haspopup", "dialog");
-  document.getElementById("session-menu").before(chip);
   const dialog = el("dialog", "act-dialog");
   dialog.setAttribute("aria-label", "工具权限");
   document.body.append(dialog);
@@ -140,16 +135,9 @@ export function createActions({ el, icon, button, send, getState, fill, open, no
   }
 
   function update(state) {
-    const mode = state.actions?.mode || "execute";
     const on = enabled(state, access.id);
     if (dialog.open && (active !== state.sessionId || !on || state.busy)) dialog.close();
     active = state.sessionId;
-    chip.hidden = !on && mode === "execute";
-    const label = modes.find(m => m[0] === mode)[1];
-    chip.textContent = label;
-    chip.dataset.mode = mode;
-    chip.title = "工具权限 · " + label;
-    chip.setAttribute("aria-label", chip.title);
     for (const map of [drafts, pending, searches]) {
       for (const key of map.keys()) if (!state.sessions.some(s => s.id === key)) map.delete(key);
     }

@@ -29,6 +29,53 @@ object AgentToolBridge {
 
     val tools: List<ToolSpec> = listOf(
         ToolSpec(
+            name = "clock",
+            description = "读取当前 UTC 时间、设备本地时间、时区和 Unix 毫秒时间戳，无需执行命令。",
+            parameters = param(JSONObject(), emptyList()),
+            buildCommand = { "" },
+        ),
+        ToolSpec(
+            name = "exec_command",
+            description = "在 ASL 内启动独立命令，返回合并输出和退出码。若返回 session_id，用 write_stdin 继续读取或输入。不会获得额外权限。",
+            parameters = param(JSONObject()
+                .put("cmd", str("要执行的命令"))
+                .put("workdir", str("ASL 工作目录，默认 /root"))
+                .put("shell", str("ASL 内的 shell，默认 /bin/sh"))
+                .put("login", JSONObject().put("type", "boolean").put("description", "是否启动登录 shell，默认否"))
+                .put("tty", JSONObject().put("type", "boolean").put("description", "需要伪终端时启用，默认使用管道"))
+                .put("yield_time_ms", int("本次等待毫秒数，默认 10000，0 立即返回").put("minimum", 0).put("maximum", 300000))
+                .put("max_output_tokens", int("单次输出近似 Token 上限，默认 10000").put("minimum", 1).put("maximum", 65536)),
+                listOf("cmd")),
+            buildCommand = { "" },
+        ),
+        ToolSpec(
+            name = "write_stdin",
+            description = "向当前对话的执行进程原样写入字符，不自动添加换行。空字符串只读取新增输出。返回 session_id 时可继续调用。",
+            parameters = param(JSONObject()
+                .put("session_id", int("exec_command 返回的执行进程编号"))
+                .put("chars", str("原样写入的字符，空字符串仅轮询"))
+                .put("yield_time_ms", int("本次等待毫秒数，默认 1000，0 立即返回").put("minimum", 0).put("maximum", 300000))
+                .put("max_output_tokens", int("单次输出近似 Token 上限，默认 10000").put("minimum", 1).put("maximum", 65536)),
+                listOf("session_id", "chars")),
+            buildCommand = { "" },
+        ),
+        ToolSpec(
+            name = "delay",
+            description = "延迟指定毫秒后返回，可随当前轮次取消。不会执行任何命令。",
+            parameters = param(JSONObject().put("duration_ms", int("延迟毫秒数，0 至 3600000")
+                .put("minimum", 0).put("maximum", HegimiWaitTools.MAX_MS)), listOf("duration_ms")),
+            buildCommand = { "" },
+        ),
+        ToolSpec(
+            name = "wait",
+            description = "等待指定会话当前任务结束，只查询状态，不发送消息或命令。超时不会取消目标任务。",
+            parameters = param(JSONObject()
+                .put("task_id", str("目标会话的 ID"))
+                .put("timeout_ms", int("最多等待的毫秒数，默认 30000，0 仅查询状态")
+                    .put("minimum", 0).put("maximum", HegimiWaitTools.MAX_MS)), listOf("task_id")),
+            buildCommand = { "" },
+        ),
+        ToolSpec(
             name = "office_info",
             description = "读取可访问的 DOCX、ODT 或 XLSX 文档会话信息及段落总数或工作表范围；结果为 JSON。",
             parameters = param(JSONObject().put("path", str("Android 绝对文件路径")), listOf("path")),
@@ -108,6 +155,12 @@ object AgentToolBridge {
             description = "最大化或还原指定窗口。",
             parameters = param(JSONObject().put("window_id", int("窗口 id")), listOf("window_id")),
             buildCommand = { "window maximize ${it.optInt("window_id")}" },
+        ),
+        ToolSpec(
+            name = "view_image",
+            description = "查看一张可读取的本机图片，或用 attachment://编号 找回当前会话的图片附件。沿用 view_images 的权限和图片大小限制。",
+            parameters = param(JSONObject().put("path", str("单张图片路径或本会话的 attachment://编号")), listOf("path")),
+            buildCommand = { "" },
         ),
         ToolSpec(
             name = "view_images",
@@ -364,6 +417,12 @@ object AgentToolBridge {
         progress: ((String) -> Unit)? = null,
     ): String {
         val tool = findTool(name) ?: return "错误：未知工具 $name"
+        if (AgentEngine.isImageTool(name)) return "错误：查看图片需通过已启用图片输入的模型执行"
+        if (name == "clock") return HegimiWaitTools.clock()
+        if (name == "delay" || name == "wait") return HegimiWaitTools.invoke(name, arguments)
+        if (name == "exec_command" || name == "write_stdin") {
+            return HegimiUnifiedExec.invoke(bus.linuxEnvironment(), name, arguments)
+        }
         if (name in setOf("browser_action", "computer_action", "computer_perf", "computer_reset_perf", "android_shell", "adb_shell", "adb_action", "ide", "window_screenshot", "system")) {
             val result = runCatching {
                 when (name) {

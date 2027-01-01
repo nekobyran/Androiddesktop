@@ -87,29 +87,64 @@ export function createApproval({ make, button, send }) {
   modal.setAttribute("aria-label", "工具请求确认");
   document.body.append(modal);
   let current = null;
-  function decide(allow) {
-    if (!current) return;
-    const { sessionId, id } = current;
+  let signature;
+  function decide(request, allow) {
+    if (!request || request !== current) return;
     current = null;
     modal.close();
-    send("action-plugin", { plugin:"official-tool-access", sessionId, operation:"decide", requestId:id, allow });
+    send("action-plugin", {
+      plugin: "official-tool-access", operation: "decide", sessionId: request.sessionId,
+      targetSessionId: request.targetSessionId, requestId: request.id, allow,
+    });
   }
-  modal.oncancel = e => { e.preventDefault(); decide(false); };
+  modal.oncancel = event => {
+    event.preventDefault();
+    decide(current, false);
+  };
   return state => {
-    const request = state.actions.policy.approval;
-    if (!request || !accessEnabled(state)) {
+    const policy = state.actions.policy;
+    const requests = policy.approvals ?? (policy.approval ? [policy.approval] : []);
+    if (!requests.length || !accessEnabled(state)) {
       if (modal.open) modal.close();
       current = null;
+      signature = null;
       return;
     }
-    if (current?.id === request.id) return;
-    current = { id: request.id, sessionId: state.sessionId };
+    const sessionId = state.sessionId;
+    const entries = requests.map(request => {
+      const targetSessionId = request.sessionId ?? sessionId;
+      const owner = state.sessions.find(item => String(item.id) === String(targetSessionId));
+      const child = owner?.subagent || String(targetSessionId) !== String(sessionId);
+      const label = child ? "子代理 · " + (owner?.title || targetSessionId) : "当前会话";
+      return { ...request, sessionId, targetSessionId, label };
+    });
+    const key = JSON.stringify([sessionId, entries.map(item => [item.id, item.targetSessionId, item.label])]);
+    if (current && key === signature) return;
+    signature = key;
     const pane = make("div", "act-body");
-    const buttons = make("div", "act-bar");
-    buttons.append(button("拒绝", () => decide(false), "small"), button("仅允许这一次", () => decide(true), "small primary"));
-    pane.append(make("h3", "", "允许调用 " + request.name + "？"),
-      make("p", "pref-muted", "请核对参数。两分钟内未确认，本次操作将被拒绝。"),
-      make("pre", "act-output", request.arguments), buttons);
+    const picker = make("select", "profile-picker");
+    picker.setAttribute("aria-label", "选择待审批请求");
+    entries.forEach((entry, index) => {
+      picker.append(new Option((index + 1) + ". " + entry.label + " · " + entry.name, entry.id));
+    });
+    const detail = make("div");
+    function show(request) {
+      current = request;
+      picker.value = request.id;
+      const buttons = make("div", "act-bar");
+      buttons.append(button("拒绝", () => decide(request, false), "small"),
+        button("仅允许这一次", () => decide(request, true), "small primary"));
+      detail.replaceChildren(make("h3", "", "允许调用 " + request.name + "？"),
+        make("p", "pref-muted", request.label + " · " + request.targetSessionId),
+        make("p", "pref-muted", "请核对参数。两分钟内未确认，本次操作将被拒绝。"),
+        make("pre", "act-output", request.arguments), buttons);
+    }
+    if (entries.length > 1) {
+      picker.onchange = () => show(entries[picker.selectedIndex]);
+      pane.append(make("p", "pref-muted", entries.length + " 条待审批请求"), picker);
+    }
+    pane.append(detail);
+    show(entries.find(item => item.id === current?.id) || entries[0]);
     modal.replaceChildren(pane);
     if (!modal.open) modal.showModal();
   };

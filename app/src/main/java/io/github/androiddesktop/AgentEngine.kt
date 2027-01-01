@@ -11,7 +11,7 @@ import android.graphics.BitmapFactory
  * 轻量级 Agent 引擎（需求 19，参考 PI Agent 的工具循环思路）：
  *
  *   LLM 输出 tool call → 执行（本机 ShellCommandBus）→ 结果回填 → 再次请求，
- *   直到模型不再请求工具或达到最大轮数。
+ *   默认持续到模型不再请求工具或用户停止，正数轮数设置额外上限。
  *
  * 不内置任何 key。支持 OpenAI 兼容的 `/chat/completions` 端点。
  */
@@ -35,9 +35,17 @@ class AgentEngine(private val bus: ShellCommandBus) {
         val contextOverride: Int = contextTokens,
         val contextLimit: Int = 0,
         val reserveTokens: Int = 0,
-        val maxRounds: Int = 12,
+        val maxRounds: Int = 0,
         val historyTurns: Int = 0,
+        val conversationId: String = "",
     ) {
+        val historyBudget: Int get() {
+            val requested = contextOverride.takeIf { it > 0 } ?: contextTokens.takeIf { it > 0 }
+                ?: contextLimit.takeIf { it > 0 } ?: DEFAULT_CONTEXT
+            val limit = contextLimit.takeIf { it > 0 }?.coerceAtMost(requested) ?: requested
+            return (limit - reserveTokens.coerceAtLeast(0)).coerceAtLeast(1)
+        }
+
         val chatgpt: Boolean get() = pluginId == HegimiModelProviders.OPENAI && accountId != null
     }
 
@@ -50,6 +58,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
 
     /** 外部扩展工具（插件等）：并入在线 tools 数组，并在原生工具缺失时兜底分发。 */
     internal interface ExtensionTools {
+        fun recallImage(id: String): ImageView? = null
         fun definitions(): JSONArray
         fun authorize(name: String, args: JSONObject): Boolean = true
         fun nativeEnabled(name: String): Boolean = true
@@ -77,7 +86,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
                 return Result("", emptyList(), "请在输入框右下角选择已连接的模型。")
             if (config.reasoningEffort.isNotEmpty() && config.reasoningEffort !in config.reasoningEfforts)
                 return Result("", emptyList(), "当前模型不支持已选思考档位，请重新选择。")
-            val selectedHistory = boundedHistory(history, text, config)
+            val selectedHistory = boundedHistory(history, text, pictures.size, config)
             return provider.run(HegimiModelRequest(
                 engine = this,
                 bus = bus,
@@ -98,7 +107,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
         if (images.isEmpty() && Regex("""^/tool(?:\s|$)""", RegexOption.IGNORE_CASE).containsMatchIn(userMessage.trim())) {
             val parsed = parseToolDirective(userMessage)
                 ?: return runToolDirectiveError(emit)
-            if (parsed.first == "view_images") return runDirectImageView(parsed.second, config, extensionTools, emit) { pictures, sink ->
+            if (isImageTool(parsed.first)) return runDirectImageView(parsed.first, parsed.second, config, extensionTools, emit) { pictures, sink ->
                 runModel("请查看这些图片并描述实际内容。", pictures, true, sink)
             }
             return runToolDirective(parsed.first, parsed.second, extensionTools, emit)
@@ -199,6 +208,14 @@ class AgentEngine(private val bus: ShellCommandBus) {
         return Result("", steps)
     }
 
+    // Called only after the tool has authorized the complete paths array.
+    internal fun toolImage(path: String, tools: ExtensionTools?): ImageView {
+        if (!path.startsWith("attachment://")) return readImage(path)
+        val id = path.removePrefix("attachment://")
+        require(id.isNotBlank() && '/' !in id) { "图片附件编号无效" }
+        return tools?.recallImage(id) ?: error("本会话中没有可读取的图片附件")
+    }
+
     internal fun readImage(path: String): ImageView {
         require(path.isNotBlank()) { "图片路径为空" }
         val file = File(bus.resolvePath(path))
@@ -219,6 +236,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
     }
 
     private fun runDirectImageView(
+        name: String,
         args: JSONObject,
         config: Config,
         extensionTools: ExtensionTools?,
@@ -227,52 +245,52 @@ class AgentEngine(private val bus: ShellCommandBus) {
     ): Result {
         val steps = ArrayList<Step>()
         fun record(step: Step) { synchronized(steps) { steps.add(step) }; emit(step) }
-        record(Step("tool", "调用 view_images", "view_images", args.toString()))
+        record(Step("tool", "调用 $name", name, if (name == "view_image") "" else args.toString()))
         if (!config.providerEnabled) {
-            record(Step("tool_result", "错误：当前模型提供者插件已停用。", "view_images"))
+            record(Step("tool_result", "错误：当前模型提供者插件已停用。", name))
             return Result("", steps)
         }
         if (!config.imageInput) {
-            record(Step("tool_result", "错误：当前模型未启用图片输入。", "view_images"))
+            record(Step("tool_result", "错误：当前模型未启用图片输入。", name))
             return Result("", steps)
         }
-        if (config.model.isBlank() || extensionTools?.nativeEnabled("view_images") == false) {
-            record(Step("tool_result", "错误：查看图片需要启用工具并配置在线模型。", "view_images"))
+        if (config.model.isBlank() || !toolEnabled(name, config, extensionTools)) {
+            record(Step("tool_result", "错误：查看图片需要启用工具并配置在线模型。", name))
             return Result("", steps)
         }
-        val paths = args.optJSONArray("paths")
+        val paths = imagePaths(name, args)
         if (paths == null || !validPaths(paths)) {
-            record(Step("tool_result", "错误：paths 必须包含 1 至 4 个图片路径", "view_images"))
+            record(Step("tool_result", imagePathError(name), name))
             return Result("", steps)
         }
-        if (!permitted(extensionTools, "view_images", args)) {
-            record(Step("tool_result", DENIED, "view_images"))
+        if (!permitted(extensionTools, name, args)) {
+            record(Step("tool_result", DENIED, name))
             return Result("", steps)
         }
         val images = ArrayList<ImageView>()
         val failures = ArrayList<String>()
         for (i in 0 until paths.length()) {
             val path = paths.optString(i)
-            val image = runCatching { readImage(path) }.getOrElse { failures.add("${File(path).name}: ${it.message}"); null }
+            val image = runCatching { toolImage(path, extensionTools) }.getOrElse { failures.add("${File(path).name}: ${it.message}"); null }
             if (image != null) images.add(image)
         }
-        record(Step("tool_result", "已加载 ${images.size} 张图片。" + if (failures.isEmpty()) "" else " 读取失败：${failures.joinToString("；")}", "view_images"))
+        record(Step("tool_result", "已加载 ${images.size} 张图片。" + if (failures.isEmpty()) "" else " 读取失败：${failures.joinToString("；")}", name))
         if (images.isEmpty()) return Result("", steps)
         val result = describe(images, ::record)
         return Result(result.reply, steps, result.error)
     }
 
-    // Estimate text in UTF-8 bytes and retain only whole turns.
-    private fun boundedHistory(history: List<Step>, prompt: String, config: Config): List<Step> {
-        val limit = config.contextTokens.toLong()
-        val reserve = config.reserveTokens.takeIf { it > 0 }?.toLong() ?: ((limit + 3) / 4)
-        var remaining = if (limit > 0) limit - reserve - prompt.toByteArray().size - 32 else Long.MAX_VALUE
+    // Hard cap only. The compaction trigger is not a second output reserve.
+    private fun boundedHistory(history: List<Step>, prompt: String, imageCount: Int, config: Config): List<Step> {
+        val measured = (history as? HegimiHistoryPlugin.MeasuredHistory)?.used
+        var remaining = if (measured != null && measured <= config.historyBudget) Long.MAX_VALUE
+            else config.historyBudget - estimateTokens(prompt, imageCount)
         var start = history.size
         var turns = 0
         for (index in history.indices.reversed()) {
             val step = history[index]
             if (step.role != "user" && step.role != "assistant") continue
-            remaining -= step.text.toByteArray().size + 32L
+            if (remaining != Long.MAX_VALUE) remaining -= estimateStep(step, config.imageInput)
             if (remaining < 0) break
             if (step.role == "user") {
                 start = index
@@ -284,7 +302,38 @@ class AgentEngine(private val bus: ShellCommandBus) {
     }
 
     companion object {
+        internal const val DEFAULT_CONTEXT = 512 * 1024
+
+        // Approximate ASCII prose at four characters per token and CJK at one.
+        internal fun estimateTokens(text: String, imageCount: Int = 0): Long {
+            var units = 0L
+            for (c in text) units += when {
+                c.code < 128 -> 1L
+                c.code < 0x2e80 -> 2L
+                else -> 4L
+            }
+            return (units + 3) / 4 + imageCount * 1024L + 4
+        }
+
+        internal fun estimateStep(step: Step, imageInput: Boolean): Long =
+            estimateTokens(step.text, if (imageInput && step.role == "user") step.images.size else 0)
+
         internal const val DENIED = "错误：本次工具操作未获允许"
+
+        internal fun isImageTool(name: String) = name == "view_image" || name == "view_images"
+
+        internal fun toolEnabled(name: String, config: Config, tools: ExtensionTools?): Boolean {
+            if (!isImageTool(name)) return tools?.nativeEnabled(name) != false
+            return config.providerEnabled && config.imageInput && tools != null && tools.nativeEnabled("view_images") &&
+                (name == "view_images" || tools.nativeEnabled(name))
+        }
+
+        internal fun imagePaths(name: String, args: JSONObject): JSONArray? =
+            if (name == "view_image") (args.opt("path") as? String)?.let { JSONArray().put(it) }
+            else args.optJSONArray("paths")
+
+        internal fun imagePathError(name: String) = if (name == "view_image")
+            "错误：path 必须是单张图片的路径" else "错误：paths 必须包含 1 至 4 个图片路径"
 
         internal fun validPaths(paths: JSONArray) = paths.length() in 1..4 &&
             (0 until paths.length()).all { !(paths.opt(it) as? String).isNullOrBlank() }
@@ -292,7 +341,13 @@ class AgentEngine(private val bus: ShellCommandBus) {
         internal fun permitted(tools: ExtensionTools?, name: String, args: JSONObject): Boolean {
             if (Thread.currentThread().isInterrupted) return false
             return try {
-                tools?.authorize(name, args) != false && !Thread.currentThread().isInterrupted
+                if (name == "view_image") {
+                    val paths = imagePaths(name, args) ?: return false
+                    if (tools == null || !validPaths(paths) || !tools.nativeEnabled("view_images") ||
+                        !tools.nativeEnabled(name) || !tools.authorize(name, args) ||
+                        !tools.authorize("view_images", JSONObject().put("paths", paths))) return false
+                    tools.nativeEnabled(name) && tools.nativeEnabled("view_images") && !Thread.currentThread().isInterrupted
+                } else tools?.authorize(name, args) != false && !Thread.currentThread().isInterrupted
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 false

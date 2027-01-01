@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
   <title>hegimi</title>
   <link rel="stylesheet" href="agent.css">
   <link rel="stylesheet" href="agent-profiles.css">
@@ -15,6 +15,8 @@
   <link rel="stylesheet" href="official-chat-layout.css">
   <link rel="stylesheet" href="official-actions.css">
   <link rel="stylesheet" href="official-preferences.css">
+  <link rel="stylesheet" href="official-library.css">
+  <link rel="stylesheet" href="official-composer-actions.css">
   <script type="module" src="agent.js"></script>
 </head>
 <body>
@@ -23,6 +25,8 @@
       <!-- Paths from the app's Material icon drawables. -->
       <g id="i-home"><path d="M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z"/></g>
       <g id="i-folder"><path d="M10,4H4C2.9,4 2,4.9 2,6V18C2,19.1 2.9,20 4,20H20C21.1,20 22,19.1 22,18V8C22,6.9 21.1,6 20,6H12L10,4Z"/></g>
+      <g id="i-pin"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M15 2l7 7-4 1-4 4-1 5-8-8 5-1 4-4zM9 15l-6 6"/></g>
+      <g id="i-archive"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M3 4h18v5H3zM4 9v9q0 2 2 2h12q2 0 2-2V9M9 13h6"/></g>
       <g id="i-compose"><path d="M3,17.25V21H6.75L17.81,9.94L14.06,6.19L3,17.25M20.71,7.04C21.1,6.65 21.1,6.02 20.71,5.63L18.37,3.29C17.98,2.9 17.35,2.9 16.96,3.29L15.13,5.12L18.88,8.87L20.71,7.04Z"/></g>
       <g id="i-history"><path d="M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM12,20c-4.42,0 -8,-3.58 -8,-8s3.58,-8 8,-8 8,3.58 8,8 -3.58,8 -8,8zM12.5,7H11v6l5.25,3.15 0.75,-1.23 -4.5,-2.67z"/></g>
       <g id="i-search"><path d="M9.5,3A6.5,6.5 0,1 0,13.6 14.55L18.05,19L19.46,17.59L15.01,13.14A6.5,6.5 0,0 0,9.5,3M9.5,5A4.5,4.5 0,1 1,9.5,14A4.5,4.5 0,0 1,9.5,5Z"/></g>
@@ -31,6 +35,7 @@
       <g id="i-settings"><path d="M19.43,12.98C19.47,12.66 19.5,12.34 19.5,12S19.47,11.34 19.42,11.02L21.54,9.37L19.54,5.91L17.05,6.91A7.54,7.54 0,0 0,15.36,5.93L15,3.27H11L10.64,5.93A7.54,7.54 0,0 0,8.95,6.91L6.46,5.91L4.46,9.37L6.58,11.02C6.53,11.34 6.5,11.67 6.5,12S6.53,12.66 6.58,12.98L4.46,14.63L6.46,18.09L8.95,17.09A7.54,7.54 0,0 0,10.64,18.07L11,20.73H15L15.36,18.07A7.54,7.54 0,0 0,17.05,17.09L19.54,18.09L21.54,14.63L19.43,12.98M13,15.5A3.5,3.5 0,1 1,13,8.5A3.5,3.5 0,0 1,13,15.5Z"/></g>
       <g id="i-side"><path d="M8,23h8v-2H8V23zM20.99,4C20.99,2.9 20.1,2 19,2H5C3.9,2 3,2.9 3,4v9c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V4zM19,13H5V4h14V13z"/></g>
       <g id="i-image"><path d="M21,19V5C21,3.9 20.1,3 19,3H5C3.9,3 3,3.9 3,5V19C3,20.1 3.9,21 5,21H19C20.1,21 21,20.1 21,19ZM5,5H19V19H5V5ZM8.5,13.5L11,16.5L14.5,12L19,18H5L8.5,13.5Z"/></g>
+      <g id="i-right-panel"><rect x="3" y="4" width="18" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 4v16" fill="none" stroke="currentColor" stroke-width="1.8"/></g>
       <g id="i-detail"><path d="M3,17v2h6v-2H3zM3,5v2h10V5H3zM13,21v-2h8v-2h-8v-2h-2v6h2zM7,9v2H3v2h4v2h2V9H7zM21,13v-2H11v2h10zM15,9h2V7h4V5h-4V3h-2v6z"/></g>
       <g id="i-more" transform="rotate(90 12 12)"><path d="M12,8c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM12,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM12,16c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2z"/></g>
       <g id="i-chevron"><path d="M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z"/></g>
@@ -75,9 +80,6 @@
       <button class="sidebar-action" data-action="new-session"><svg viewBox="0 0 24 24"><use href="#i-compose"/></svg>新聊天</button>
       <div class="search-box" id="search-box" hidden><input id="search" type="search" placeholder="搜索会话" aria-label="搜索会话"></div>
       <nav class="session-directory" aria-label="本地会话">
-        <div id="workspace-tools" aria-label="工作区插件"></div>
-        <h2>项目</h2>
-        <div class="project-label"><svg viewBox="0 0 24 24"><use href="#i-folder"/></svg>Androiddesktop</div>
         <div class="session-list" id="session-list"></div>
         <div class="sidebar-plugins" id="sidebar-plugins" hidden>
           <h2>插件</h2>
@@ -88,11 +90,9 @@
 
     <main class="workspace">
       <header class="workspace-header">
-        <button class="icon-button sidebar-toggle" id="sidebar-toggle" aria-label="聊天侧栏" title="聊天侧栏" aria-controls="sidebar"><svg viewBox="0 0 24 24"><use href="#i-side"/></svg><span>聊天</span></button>
         <svg viewBox="0 0 24 24" class="workspace-folder" aria-hidden="true"><use href="#i-folder"/></svg>
         <h1 id="title">新聊天</h1>
-        <button class="icon-button" id="session-menu" aria-label="会话选项" title="会话选项"><svg viewBox="0 0 24 24"><use href="#i-more"/></svg></button>
-        <button class="icon-button details-toggle" id="details-toggle" aria-label="会话详情" title="会话详情"><svg viewBox="0 0 24 24"><use href="#i-detail"/></svg></button>
+        <button class="icon-button details-toggle" id="details-toggle" aria-label="右侧栏" title="右侧栏" aria-controls="inspector"><svg viewBox="0 0 24 24"><use href="#i-right-panel"/></svg></button>
       </header>
 
       <div class="conversation">
@@ -101,7 +101,6 @@
             <section class="welcome" id="welcome" hidden>
               <span class="welcome-icon"><svg viewBox="0 0 24 24"><use href="#i-hegimi"/></svg></span>
               <h2>今天要做什么？</h2>
-              <div class="suggestions" id="welcome-tools"></div>
             </section>
             <div class="messages" id="messages"></div>
             <div id="turn-progress" class="message turn-progress" role="status" hidden></div>
@@ -110,13 +109,36 @@
 
         <div class="composer-area">
           <form class="composer" id="composer">
+            <div class="composer-shortcuts" hidden>
+  <button type="button" aria-label="目标"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>
+  </svg></button>
+  <button type="button" aria-label="计划模式" title="计划模式"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <path d="m3 5 1.7 1.7L8 3.5M11 5h10M3 12l1.7 1.7L8 10.5M11 12h10M3 19l1.7 1.7L8 17.5M11 19h10"/>
+  </svg></button>
+  <button type="button" aria-label="编排任务计划" title="编排任务计划" data-dream-task-plan><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4M16 3v4M8 11h5M8 15h8M18 14v6M15 17h6"/>
+  </svg></button>
+  <button type="button" aria-label="优化提示词" title="优化提示词" data-dream-optimize-prompt><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <path d="m4 20 9.5-9.5M14.5 4l1.2 3.8L19.5 9l-3.8 1.2L14.5 14l-1.2-3.8L9.5 9l3.8-1.2L14.5 4ZM19 14l.8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14Z"/>
+  </svg></button>
+  <button type="button" aria-label="集群模式" title="集群模式" data-dream-cluster-mode><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/>
+    <path d="M7 6h10M6.3 7.8l4.6 8.4M17.7 7.8l-4.6 8.4"/>
+  </svg></button>
+  <button type="button" aria-label="发送当前预测" title="暂无可发送的预测" data-dream-send-prediction disabled><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <path d="M4 11 21 4l-7 17-3-7-7-3Zm7 3 5-5M5 2v5M2.5 4.5h5M5 16v5m-2.5-2.5h5"/>
+  </svg></button>
+  <button type="button" aria-label="发送继续" title="发送 继续" data-dream-continue><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="9"/><path d="m10 8 4 4-4 4"/>
+  </svg></button>
+            </div>
             <textarea id="input" aria-label="聊天输入" placeholder="和 hegimi 一起工作" rows="2" enterkeyhint="send"></textarea>
             <div class="composer-attachments" id="composer-attachments" aria-label="待发送图片" hidden></div>
             <div class="composer-actions">
               <button class="icon-button" id="quick-actions" type="button" aria-label="快捷操作" title="快捷操作"><svg viewBox="0 0 24 24"><use href="#i-plus"/></svg></button>
-              <button class="icon-button" id="image-attach" type="button" aria-label="添加图片" title="添加图片" hidden><svg viewBox="0 0 24 24"><use href="#i-image"/></svg></button>
               <div class="composer-spacer"></div>
-              <button class="icon-button context-ring" type="button" id="context-ring" data-open="context" aria-label="上下文用量" title="上下文用量"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="context-ring-track" cx="12" cy="12" r="8.5"/><circle id="context-ring-use" class="context-ring-use" cx="12" cy="12" r="8.5" pathLength="100" hidden/></svg></button>
+              <button class="icon-button context-ring" type="button" id="context-ring" aria-label="上下文用量"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="context-ring-track" cx="12" cy="12" r="8.5"/><circle id="context-ring-use" class="context-ring-use" cx="12" cy="12" r="8.5" pathLength="100" hidden/></svg></button>
               <button class="composer-control model-control" id="model-picker-trigger" type="button" aria-label="选择模型">
                 <span class="connection-dot"></span>
                 <span class="model-selection"><span id="model-label">连接中</span><small id="model-source" hidden></small></span>
@@ -129,12 +151,12 @@
         </div>
       </div>
 
-      <button class="workspace-scrim" id="workspace-scrim" type="button" aria-label="关闭会话详情" hidden></button>
-      <aside class="inspector" id="inspector" aria-label="会话详情" hidden>
+      <button class="workspace-scrim" id="workspace-scrim" type="button" aria-label="关闭右侧栏" hidden></button>
+      <aside class="inspector" id="inspector" aria-label="右侧栏" hidden>
         <div class="inspector-heading">
           <span id="inspector-title">Androiddesktop</span>
           <button class="icon-button inspector-expand" id="plugin-expand" aria-label="在工作区打开插件" title="在工作区打开插件" hidden><svg viewBox="0 0 24 24"><use href="#i-side"/></svg></button>
-          <button class="icon-button" id="inspector-close" aria-label="关闭详情" title="关闭详情"><svg viewBox="0 0 24 24"><use href="#i-more"/></svg></button>
+          <button class="icon-button" id="inspector-close" aria-label="关闭右侧栏" title="关闭右侧栏"><svg viewBox="0 0 24 24"><use href="#i-close"/></svg></button>
         </div>
         <div id="runtime-details">
           <div id="official-activity-slot" hidden></div>

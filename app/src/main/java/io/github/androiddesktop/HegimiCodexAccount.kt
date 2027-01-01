@@ -128,6 +128,17 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
         publish(State(message = "已取消登录。"))
     }
 
+    /** Stop the dedicated app-server without revoking its saved ChatGPT login. */
+    fun stop() {
+        turns.values.forEach { it.stopped() }
+        worker.execute {
+            loginId = null
+            client?.close()
+            client = null
+            publish(State(message = "Codex CLI 已停用。"))
+        }
+    }
+
     fun logout() = submit {
         publish(state.copy(busy = true, message = "正在退出…"))
         connect().request("account/logout")
@@ -248,8 +259,13 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
 
     private fun runtimeReady(): Boolean {
         val dir = File(linux.homeDir(), ".hegimi-codex-runtime")
+        val manifest = File(dir, "codex-package.json")
+        if (!manifest.isFile || !manifest.canRead()) return false
         return listOf("bin/codex", "bin/codex-code-mode-host", "bin/codex-exec-server",
-            "codex-path/rg", "codex-resources/bwrap", "codex-package.json").all { File(dir, it).isFile }
+            "codex-path/rg", "codex-resources/bwrap").all { path ->
+            val executable = File(dir, path)
+            executable.isFile && executable.canExecute()
+        }
     }
 
     private fun ensureRuntime() {

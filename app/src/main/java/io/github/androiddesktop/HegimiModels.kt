@@ -22,7 +22,6 @@ internal object HegimiModels {
             .put("defaultReasoningEffort", defaultReasoningEffort ?: JSONObject.NULL)
     }
 
-    val standardEfforts = listOf("none", "minimal", "low", "medium", "high", "xhigh")
 
     private fun levels(model: JSONObject): JSONArray {
         val values = model.optJSONArray("supported_reasoning_levels")

@@ -16,7 +16,7 @@ internal class HegimiActionPlugins(
     private val workspace: NekoAgentWorkspace,
     private val enabled: (String) -> Boolean,
     private val changed: () -> Unit,
-    host: android.widget.FrameLayout,
+    private val host: android.widget.FrameLayout,
     browserFactory: HegimiBrowserFactory?,
 ) {
     companion object {
@@ -32,7 +32,7 @@ internal class HegimiActionPlugins(
             Triple(LIBRARY, "会话资料", "仅搜索和读取你主动添加到当前会话的文字"),
             Triple(JOURNAL, "执行记录", "筛选工具结果，查看异常并整理交接草稿"),
         )
-        private val readOnly = setOf("window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions",
+        private val readOnly = setOf("list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "clock", "request_user_input", "read_file", "list_dir", "grep_files", "delay", "wait", "wait_agent", "window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions",
             "reference_list", "reference_search", "reference_read", "agent_skill_list", "agent_skill_read")
         private val lock = Any()
     }
@@ -138,9 +138,21 @@ internal class HegimiActionPlugins(
     private var preview: JSONObject? = null
     private var lastWindowSession: String? = null
     private var lastSnapshot: JSONObject? = null
-    fun state(session: String): JSONObject = synchronized(lock) {
-        val state = JSONObject().put("mode", mode(session)).put("policy", policy.state(session))
+    fun preview(session: String, display: Int): android.graphics.Bitmap {
+        check(enabled(BACKGROUND)) { "后台窗口已停用" }
+        check(host.context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false) { "请先解锁设备" }
+        if (display > 0) return background.preview(session, display)
+        check(enabled(HegimiWorkspacePlugins.BROWSER)) { "浏览器已停用" }
+        return onMain { hiddenBrowser.preview(session) }
+    }
+
+    fun state(session: String, children: List<String> = emptyList()): JSONObject = synchronized(lock) {
+        val state = JSONObject().put("mode", mode(session)).put("policy", policy.state(session, children))
             .put("defaultMode", prefs.getString("defaultMode", "execute"))
+        if (enabled(BACKGROUND)) {
+            state.put("backgroundWindows", background.tabs(session))
+            if (enabled(HegimiWorkspacePlugins.BROWSER)) state.put("hiddenBrowser", hiddenBrowser.title(session))
+        }
         if (enabled(LIBRARY)) {
             try {
                 state.put("documents", catalog(documents(session)))
@@ -173,13 +185,16 @@ internal class HegimiActionPlugins(
         prefs.edit().remove("docs:$session").remove("mode:$session").apply()
     }
 
-    fun handle(message: JSONObject, session: String, busy: Boolean): String? = synchronized(lock) {
+    fun handle(
+        message: JSONObject, activeId: String, busy: Boolean, children: List<String> = emptyList(),
+    ): String? = synchronized(lock) {
+        val session = activeId
         val plugin = message.getString("plugin")
         require(message.optString("sessionId") == session && enabled(plugin)) { "会话已切换或插件已停用" }
         when (plugin) {
             ACCESS -> {
                 if (message.optString("operation") == "decide") {
-                    policy.decide(session, message)
+                    policy.decide(session, message, children)
                     return@synchronized null
                 }
                 require(!busy) { "请先停止当前任务再更改权限" }

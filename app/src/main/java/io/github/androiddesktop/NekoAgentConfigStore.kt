@@ -45,18 +45,23 @@ class NekoAgentConfigStore(context: Context) {
     internal fun withOptions(config: AgentEngine.Config, item: JSONObject): AgentEngine.Config {
         val value = modelOptions().optJSONObject(config.providerId)?.optJSONObject(config.model)
         val limit = value?.optInt("contextTokens") ?: 0
-        val nominal = item.optInt("contextTokens", 0)
+        val nominal = item.optInt("contextTokens", 0).coerceAtLeast(0)
+        val requested = limit.takeIf { it > 0 } ?: AgentEngine.DEFAULT_CONTEXT
         val levels = item.optJSONArray("reasoningEfforts") ?: JSONArray()
         val efforts = (0 until levels.length()).mapNotNull { levels.opt(it) as? String }
         return config.copy(
-            contextTokens = limit.takeIf { it > 0 } ?: nominal,
+            contextTokens = if (nominal > 0) minOf(requested, nominal) else requested,
             contextOverride = limit,
             contextLimit = nominal,
-            reasoningEffort = value?.optString("reasoningEffort").orEmpty(),
-            reasoningEfforts = if (efforts.isEmpty() && !config.chatgpt && config.pluginId !in setOf("official-opencode", "official-opencode-go")) HegimiModels.standardEfforts else efforts,
-            defaultReasoningEffort = (item.opt("defaultReasoningEffort") as? String).orEmpty(),
+            reasoningEffort = value?.optString("reasoningEffort")?.takeIf { it in efforts }.orEmpty(),
+            reasoningEfforts = efforts,
+            defaultReasoningEffort = (item.opt("defaultReasoningEffort") as? String)?.takeIf { it in efforts }.orEmpty(),
             reserveTokens = value?.optInt("reserveTokens") ?: 0,
-            maxRounds = value?.optInt("maxRounds", 12) ?: 12,
+            maxRounds = value?.let {
+                val rounds = it.optInt("maxRounds", 0)
+                // 旧版自动写入 12，只有新版明确保存的 12 才是用户上限。
+                if (rounds == 12 && !it.optBoolean("maxRoundsExplicit")) 0 else rounds
+            } ?: 0,
             historyTurns = value?.optInt("historyTurns") ?: 0,
             streamReplies = config.chatgpt || value?.optBoolean("streamReplies", true) != false,
             imageInput = item.optBoolean("imageInput", true) && (value?.optBoolean("imageInput", true) ?: true),
@@ -75,6 +80,7 @@ class NekoAgentConfigStore(context: Context) {
             .put("imageInput", config.imageInput)
             .put("streamReplies", config.streamReplies)
         update.keys().forEach { key -> options.put(key, update.get(key)) }
+        if (update.has("maxRounds")) options.put("maxRoundsExplicit", true)
         provider.put(config.model, options)
         prefs.edit().putString(OPTIONS, all.put(config.providerId, provider).toString()).apply()
     }

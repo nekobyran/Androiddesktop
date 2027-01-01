@@ -41,7 +41,9 @@ internal class HegimiSiwcTurn(
         val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
         val completedCalls = HashSet<String>()
         try {
-            repeat(maxRounds) {
+            var round = 0
+            while (maxRounds == 0 || round < maxRounds) {
+                round++
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 val request = JSONObject().put("model", config.model).put("instructions", instructions)
                     .put("input", input).put("store", responseSpec.getBoolean("store"))
@@ -49,7 +51,8 @@ internal class HegimiSiwcTurn(
                     .put("include", JSONArray().put("reasoning.encrypted_content"))
                 if (config.reasoningEffort.isNotEmpty())
                     request.put("reasoning", JSONObject().put("effort", config.reasoningEffort))
-                if (codex) request.put("tools", tools).put("parallel_tool_calls", false)
+                if (tools.length() > 0) request.put("parallel_tool_calls", true)
+                if (codex) request.put("tools", tools)
                 else if (tools.length() > 0) request.put("tools", JSONArray().put(JSONObject()
                     .put("type", "namespace").put("name", namespace)
                     .put("description", responseSpec.getJSONObject("namespace").getString("description"))
@@ -87,29 +90,30 @@ internal class HegimiSiwcTurn(
                     return if (text.isNotBlank()) result(text) else result(error = "模型未返回文本。")
                 }
                 check(tools.length() > 0) { "本次请求未授权调用工具。" }
-                for (call in calls) {
-                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val batch = calls.map { call ->
                     val name = call.getString("name")
                     val callId = call.getString("call_id")
                     check(callId.isNotBlank() && completedCalls.add(callId)) { "工具调用标识重复或为空" }
+                    check(name in allowedTools) { "工具未声明或未启用" }
                     val arguments = call.optString("arguments", "{}")
-                    record(AgentEngine.Step("tool", "调用 " + name, name, arguments))
-                    val args = try { JSONObject(arguments) } catch (_: Exception) { null }
-                    val viewed = ArrayList<AgentEngine.ImageView>()
-                    val value = when {
-                        name !in allowedTools -> "错误：工具未声明或未启用"
-                        args == null -> "错误：工具参数格式无效"
-                        else -> invoke(name, args, viewed)
-                    }
-                    record(AgentEngine.Step("tool_result", value, name))
-                    if (value == AgentEngine.DENIED) return result()
-                    input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace.takeUnless { codex })
-                        .put("call_id", callId).put("output", value))
-                    if (viewed.isNotEmpty()) {
-                        record(AgentEngine.Step("image_views", "查看了 " + viewed.size + " 张图片", images = viewed))
-                        input.put(message("user", "以下是刚才请求查看的图片。", viewed))
-                    }
+                    val args = try { JSONObject(arguments) } catch (_: org.json.JSONException) { null }
+                    HegimiParallelTools.Call(callId, name, arguments, args)
                 }
+                val completed = HegimiParallelTools.run(batch, bus, extensions, start = { call ->
+                    record(AgentEngine.Step("tool", "调用 " + call.name, call.name, call.raw.takeUnless { call.name == "view_image" }))
+                }, serial = { call ->
+                    if (call.args == null) "错误：工具参数格式无效"
+                    else invoke(call.name, call.args, call.images)
+                }, finish = { call, value ->
+                    record(AgentEngine.Step("tool_result", value, call.name))
+                    input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace.takeUnless { codex })
+                        .put("call_id", call.id).put("output", value))
+                    if (call.images.isNotEmpty()) {
+                        record(AgentEngine.Step("image_views", "查看了 " + call.images.size + " 张图片", images = call.images))
+                        input.put(message("user", "以下是刚才请求查看的图片。", call.images))
+                    }
+                })
+                if (!completed) return result()
             }
             return result(error = "已达到工具调用轮数上限。")
         } catch (_: InterruptedException) {
@@ -137,7 +141,7 @@ internal class HegimiSiwcTurn(
     private fun toolDefinitions(): JSONArray {
         val result = JSONArray()
         AgentToolBridge.tools.forEach { tool ->
-            if ((config.imageInput || tool.name != "view_images") && extensions?.nativeEnabled(tool.name) != false)
+            if (AgentEngine.toolEnabled(tool.name, config, extensions))
                 result.put(JSONObject().put("type", "function").put("name", tool.name)
                     .put("description", tool.description).put("parameters", tool.parameters).put("strict", false))
         }
@@ -155,10 +159,11 @@ internal class HegimiSiwcTurn(
     private fun invoke(name: String, args: JSONObject, viewed: MutableList<AgentEngine.ImageView>): String {
         if (AgentToolBridge.findTool(name) != null && extensions?.nativeEnabled(name) == false)
             return "错误：所属官方插件已停用"
-        if (name == "view_images") {
+        if (AgentEngine.isImageTool(name)) {
             if (!config.imageInput) return "错误：当前模型未启用图片输入"
-            val paths = args.optJSONArray("paths") ?: return "错误：paths 必须包含 1 至 4 个图片路径"
-            if (!AgentEngine.validPaths(paths)) return "错误：paths 必须包含 1 至 4 个图片路径"
+            if (!AgentEngine.toolEnabled(name, config, extensions)) return AgentEngine.DENIED
+            val paths = AgentEngine.imagePaths(name, args) ?: return AgentEngine.imagePathError(name)
+            if (!AgentEngine.validPaths(paths)) return AgentEngine.imagePathError(name)
             if (!AgentEngine.permitted(extensions, name, args)) return AgentEngine.DENIED
             val failures = ArrayList<String>()
             for (i in 0 until paths.length()) {

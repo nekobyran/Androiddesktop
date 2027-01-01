@@ -10,7 +10,7 @@ const shortcuts = [
   ["history","上下文精简","Ctrl+Alt+C"],
 ];
 const initial = {
-  theme:"dark", tint:"system", size:"14", width:"normal", code:"mono", spacing:"normal",
+  theme:"light", tint:"system", size:"14", width:"normal", code:"mono", spacing:"normal",
   motion:"system", enter:"enter", suggestions:"on", details:"closed", follow:"on", completion:"off",
   keys:Object.fromEntries(shortcuts.map(([k,,v]) => [k,v])),
 };
@@ -61,7 +61,7 @@ const names = {
 };
 export const preferencePages = [
   {id:"general", title:"常规", icon:"settings", terms:"发送 Enter 补全 输入 提示 通知 跟随 工具 输出 general send suggestions notification"},
-  {id:"appearance", title:"外观", icon:"image", terms:"字号 主题 颜色 浅色 深色 代码 动效 宽度 字体 appearance color theme font motion"},
+  {id:"appearance", title:"外观", icon:"image", terms:"窗口模糊 高斯模糊 液态玻璃 壁纸 字号 主题 颜色 浅色 深色 代码 动效 宽度 字体 appearance color theme font motion"},
   {id:"keys", title:"快捷键", icon:"term", terms:"键盘 改键 Ctrl 快捷操作 keyboard shortcuts keybinds"},
   {id:"permissions", title:"工具权限", icon:"check", terms:"工具 计划 执行 只读 询问 拒绝 规则 tools permissions plan allow ask deny"},
   {id:"history", title:"上下文精简", icon:"history", terms:"压缩 记录 自动 保留 history context compaction"},
@@ -71,6 +71,13 @@ function combination(e) {
   if (["Shift","Alt","Control","Meta"].includes(e.key) || e.isComposing || !e.key) return "";
   return [e.ctrlKey || e.metaKey ? "Ctrl" : "",e.altKey ? "Alt" : "",e.shiftKey ? "Shift" : "",
     e.key.length === 1 ? e.key.toUpperCase() : e.key].filter(Boolean).join("+");
+}
+
+function setBackdropFilter(effect, radius) {
+  const style = document.documentElement.style;
+  const blur = effect === "gaussian" ? radius : 0;
+  style.setProperty("--hegimi-blur", blur + "px");
+  style.setProperty("--hegimi-glass", blur ? "blur(var(--hegimi-blur)) saturate(1.24)" : "none");
 }
 
 export function preferencePage(page, ui) {
@@ -94,7 +101,7 @@ export function preferencePage(page, ui) {
     auto.onchange = () => update({auto:auto.value==="on"});
     keep.onchange = () => update({keep:Number(keep.value)});
     mode.onchange = () => update({mode:mode.value});
-    body.append(group("本地历史处理", info, row("自动精简","历史文本估算达到可用预算的 80% 时，缩短较早的长消息。",auto),
+    body.append(group("本地历史处理", info, row("自动精简","历史文本估算达到可用预算的 95% 时，压缩较早的长消息。",auto),
       row("完整保留轮数","最近这些轮次不参与精简。模型的上下文与历史上限仍有效。",keep),
       row("当前会话","仅影响后续请求，不删除原消息。",mode)),
       make("p","pref-muted","仅保留较早长消息的开头和结尾，可能遗漏中间细节。不额外调用模型。"));
@@ -137,25 +144,109 @@ export function preferencePage(page, ui) {
     return () => {};
   }
   const pane = group(page==="appearance"?"阅读与显示":"输入与反馈");
-  const inputs = new Map();
   for (const [name,title,description,choices] of names[page]) {
-    const control=select(title,choices);
+    const control=choices===toggle ? button("",()=>{
+      control.value=control.value==="on"?"off":"on";
+      control.setAttribute("aria-checked",String(control.value==="on"));
+      save({[name]:control.value});
+    },"pref-switch") : select(title,choices);
     control.value=read()[name];
-    control.onchange=()=>save({[name]:control.value});
-    inputs.set(name,control);
-    pane.append(row(title,description,control));
+    if (choices===toggle) {
+      control.setAttribute("role","switch");
+      control.setAttribute("aria-label",title);
+      control.setAttribute("aria-checked",String(control.value==="on"));
+    } else control.onchange=()=>save({[name]:control.value});
+    const reset=button("",()=>{
+      control.value=initial[name];
+      if(choices===toggle)control.setAttribute("aria-checked",String(control.value==="on"));
+      save({[name]:control.value});
+      reset.hidden=true;
+    },"pref-reset");
+    reset.append(ui.icon("refresh"));
+    reset.title="恢复默认值，"+title;
+    reset.setAttribute("aria-label",reset.title);
+    const syncReset=()=>{reset.hidden=control.value===initial[name];};
+    control.addEventListener(choices===toggle?"click":"change",syncReset);
+    syncReset();
+    pane.append(row(title,description,reset,control));
   }
-  pane.append(row("本页偏好","更改会自动保存在此设备。",button("恢复默认",()=>{
-    const values={};
-    for (const [key,control] of inputs) control.value=values[key]=initial[key];
-    save(values);
-  })));
+  let syncBackdrop = ()=>{};
+  if (page==="appearance") {
+    const effect=select("窗口模糊",[["off","关闭"],["gaussian","高斯模糊"],["glass","液态玻璃"]]);
+    effect.onchange=()=>send("backdrop",{operation:"effect",effect:effect.value});
+    const strength = make("input");
+    strength.type = "range";
+    strength.min = "0";
+    strength.max = "26";
+    strength.setAttribute("aria-label", "高斯模糊强度");
+    const amount = make("output");
+    const slider = make("div", "pref-blur");
+    slider.append(strength, amount);
+    const blurRow = row("高斯模糊强度", "调至 0 可关闭模糊。", slider);
+    let adjusting = false;
+    function showRadius(value) {
+      strength.value = value;
+      amount.textContent = value + " px";
+    }
+    strength.oninput = () => {
+      adjusting = true;
+      showRadius(strength.valueAsNumber);
+      setBackdropFilter(effect.value, strength.valueAsNumber);
+    };
+    strength.onchange = () => {
+      adjusting = false;
+      send("backdrop", { operation: "blur", blur: strength.valueAsNumber });
+    };
+    const wallpaper=row("窗口壁纸","当前壁纸",
+      button("选择图片",()=>send("backdrop",{operation:"pick"})),
+      button("选择视频",()=>send("backdrop",{operation:"pick-video"})),
+      button("使用内置",()=>send("backdrop",{operation:"builtin"})),
+      button("移除",()=>send("backdrop",{operation:"clear"})));
+    wallpaper.classList.add("wallpaper-row");
+    body.append(group("窗口背景",row("窗口模糊","仅处理背景，不影响文字和控件。",effect),blurRow,wallpaper));
+    syncBackdrop=state=>{
+      const bg=state.backdrop;
+      effect.value=bg.effect;
+      effect.disabled=!bg.available;
+      effect.options[2].disabled=!bg.glassAvailable || bg.source==="video";
+      blurRow.hidden = !bg.available || bg.effect !== "gaussian";
+      if (!adjusting) showRadius(bg.blur);
+      wallpaper.querySelector("p").textContent=({builtin:"hegimi 内置 · 森之绽放",custom:"自选图片",video:"自选 MP4 视频 · 静音循环",none:"未使用壁纸"})[bg.source];
+      wallpaper.lastChild.disabled=!bg.wallpaper;
+    };
+  }
   body.append(pane);
-  return () => {};
+  return syncBackdrop;
 }
 
 export function installPreferences({getState, make, button, send, open, choices, notice, input}) {
   matchMedia("(prefers-color-scheme: light)").addEventListener("change",()=>{if (live.theme==="system") paint();});
+  let video;
+  function syncVideo(bg) {
+    const url = bg?.source === "video" ? "window-background.mp4?v=" + bg.revision : "";
+    if (video && video.getAttribute("src") !== url) {
+      video.onerror = null;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      video.remove();
+      video = null;
+    }
+    if (!url || video) return;
+    const node = make("video", "hegimi-video-wallpaper");
+    video = node;
+    node.setAttribute("aria-hidden", "true");
+    node.defaultMuted = node.muted = true;
+    node.autoplay = node.loop = node.playsInline = true;
+    node.disablePictureInPicture = true;
+    node.onerror = () => notice("视频壁纸加载失败，请更换可播放的 MP4 视频。", true);
+    node.src = url;
+    document.body.prepend(node);
+    node.play().catch(error => {
+      if (video !== node || node.error) return;
+      notice("视频壁纸无法自动播放，" + error.message, true);
+    });
+  }
   const menu=make("div","pref-suggestions");
   menu.hidden=true;
   menu.setAttribute("role","listbox");
@@ -220,6 +311,24 @@ export function installPreferences({getState, make, button, send, open, choices,
   return {
     update(state,prev) {
       const next=on(state,id);
+      const root=document.documentElement;
+      const bg = next && state.backdrop?.active ? state.backdrop : null;
+      syncVideo(bg);
+      if (!prev || bg?.effect !== prev.backdrop?.effect || bg?.blur !== prev.backdrop?.blur ||
+          bg?.active !== prev.backdrop?.active || next !== enabled) {
+        setBackdropFilter(bg?.effect, bg?.blur ?? 0);
+      }
+      if (bg) {
+        root.dataset.windowBackdrop=state.backdrop.source;
+        root.dataset.windowEffect=state.backdrop.effect;
+        if (state.backdrop.source==="custom") {
+          root.style.setProperty("--settings-wallpaper","url('window-background.png?v="+state.backdrop.revision+"')");
+        } else root.style.removeProperty("--settings-wallpaper");
+      } else {
+        root.style.removeProperty("--settings-wallpaper");
+        delete root.dataset.windowBackdrop;
+        delete root.dataset.windowEffect;
+      }
       if (next!==enabled || !prev) {enabled=next;paint();}
       if (!enabled || state.busy || prev?.sessionId!==state.sessionId) hide();
       if (enabled && live.completion==="on" && prev?.busy && !state.busy && prev.sessionId===state.sessionId)

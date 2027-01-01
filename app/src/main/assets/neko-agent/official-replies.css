@@ -31,3 +31,49 @@
 .reply-action { padding: 6px 9px; border-radius: 14px; color: var(--muted); font-size: 12px; }
 .reply-action:hover { background: var(--hover); color: var(--text); }
 .reply-link { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; padding: 0; overflow-wrap: anywhere; text-align: start; }
+
+/* CodexMax runtime/nahida-overrides.css, scoped to the official reply renderer. */
+.message.message-user { background: transparent; border: 0; box-shadow: none; font-weight: 600; }
+.message-assistant,.turn-progress:not(.turn-waiting) {
+  width:fit-content; max-width:100%; box-sizing:border-box;
+  padding:10px 15px; border-radius:16px;
+  background:color-mix(in srgb,var(--panel) 23%,transparent);
+  backdrop-filter:var(--hegimi-glass); -webkit-backdrop-filter:var(--hegimi-glass);
+}
+.message-assistant:has(img,video,pre,table) { width:100%; }
+:root[data-pref-theme=light] :is(.message-assistant,.turn-progress) {
+  --reply-start:#ce1748; --reply-halo:rgb(72 107 155 / .19);
+  --reply-ink:var(--reply-start),#ce5200,#957000,#008044,#007f9d,#174de1,#8621d2;
+}
+:is(.message-assistant,.turn-progress) {
+  --reply-start:#ff949e; --reply-halo:rgb(164 207 249 / .22);
+  --reply-ink:var(--reply-start),#ffbe80,#ffeb78,#71fca3,#70ebff,#8fbaff,#d3a4ff;
+}
+@media screen and (forced-colors:none) {
+  .reply-body :is(p,h1,h2,h3,h4,h5,h6,li,th,td):not(:is(pre,code,a,button) *),
+  .message-assistant > .reply-plain, .turn-progress .reply-stream {
+    background-image:linear-gradient(90deg,var(--reply-ink),var(--reply-ink),var(--reply-ink),var(--reply-start));
+    background-size:960px 100%;
+    background-position:0 50%;
+    -webkit-background-clip:text;
+    background-clip:text;
+    -webkit-text-fill-color:transparent;
+    text-shadow:0 0 2px var(--reply-halo);
+    font-weight:500;
+    animation:reply-flow 3s steps(90) infinite;
+  }
+  .reply-body :is(pre,code,a,button,svg,[role=img],.katex) {
+    -webkit-text-fill-color:currentColor; text-shadow:none;
+  }
+  .message-assistant ::selection,.reply-stream::selection {
+    -webkit-text-fill-color:HighlightText; color:HighlightText; background:Highlight;
+  }
+}
+@keyframes reply-flow { from {background-position:0 50%} to {background-position:-320px 50%} }
+@keyframes reply-glyph { from {opacity:0} to {opacity:1} }
+.reply-glyph { animation:reply-glyph 192ms steps(8) var(--glyph-delay) both; }
+.reply-enter { animation:reply-glyph 192ms steps(8) both; }
+:root:is([data-pref-motion=reduce],[data-reduced-motion]) :is(.reply-body *,.reply-plain,.reply-glyph,.reply-stream,.reply-enter) { animation:none!important; }
+@media(prefers-reduced-motion:reduce) {
+  .reply-body *,.reply-plain,.reply-glyph,.reply-stream,.reply-enter { animation:none!important; }
+}

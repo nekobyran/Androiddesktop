@@ -31,6 +31,7 @@ internal object HegimiChatTransport {
     private val requests = ConcurrentHashMap<Thread, HttpURLConnection>()
 
     fun cancel(thread: Thread) {
+        thread.interrupt()
         val connection = requests.remove(thread) ?: return
         Thread({ connection.disconnect() }, "hegimi-provider-cancel").start()
     }
@@ -79,6 +80,9 @@ internal object HegimiChatTransport {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", if (body.has("stream")) "text/event-stream, application/json" else "application/json")
+                if (config.pluginId == "official-opencode-go") {
+                    setRequestProperty("x-opencode-session", config.conversationId)
+                }
                 if (config.apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer ${config.apiKey}")
             }
             requests[thread] = connection
@@ -122,6 +126,7 @@ internal object HegimiChatTransport {
         if (!Regex("unsupported|not support|not allowed|not available|unknown parameter|unrecognized|不支持").containsMatchIn(detail))
             return false
         when {
+            "parallel_tool_calls" in detail && body.has("parallel_tool_calls") -> body.remove("parallel_tool_calls")
             "stream_options" in detail && body.has("stream_options") -> body.remove("stream_options")
             "stream" in detail && body.has("stream") -> {
                 body.remove("stream")
@@ -132,6 +137,7 @@ internal object HegimiChatTransport {
                 if ((0 until messages.length()).any { messages.getJSONObject(it).has("tool_calls") }) return false
                 body.remove("tools")
                 body.remove("tool_choice")
+                body.remove("parallel_tool_calls")
             }
             else -> return false
         }

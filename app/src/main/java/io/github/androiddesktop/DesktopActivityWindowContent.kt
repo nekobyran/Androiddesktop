@@ -451,6 +451,10 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 },
                 workspace = agentWorkspace,
                 onStatus = { message -> updateConsole(message) },
+                onPickVideo = { deliver ->
+                    officeFilePicker.open("选择 MP4 视频壁纸", setOf("mp4"),
+                        cancelled = { deliver(null, null) }) { video -> deliver(video.uri, video.title) }
+                },
                 onPickImage = { deliver ->
                     officeFilePicker.open("选择图片", BuiltinMediaKind.Image.extensions,
                         cancelled = { deliver(null, null) }) { image -> deliver(image.uri, image.title) }

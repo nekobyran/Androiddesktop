@@ -1,13 +1,13 @@
-export function installAgentProfiles({ $, make, button, controls, send, showDialog, getState, activeSession }) {
+export function installAgentProfiles({ $, make, button, controls, send, showDialog, getState, activeSession, openSettings }) {
   const select = make("select", "composer-control profile-select");
   select.setAttribute("aria-label", "当前主代理");
   select.title = "切换当前主代理";
   document.querySelector(".composer-actions .composer-spacer").before(select);
   select.addEventListener("change", () => send("select-profile", { id: select.value }));
 
-  let settingsList;
+
   let renderedSelection = "";
-  let renderedProfiles = "";
+
   const profiles = () => getState()?.profiles || [];
   const field = (label, input) => {
     const wrapper = make("label", "field");
@@ -37,54 +37,217 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
       if (!select.value && choices.length) select.selectedIndex = 0;
       renderedSelection = selection;
     }
-    if (settingsList?.isConnected && renderedProfiles !== JSON.stringify(available)) showSettings();
   }
 
   function showSettings() {
-    const list = make("div", "list");
-    settingsList = list;
-    const available = profiles();
-    renderedProfiles = JSON.stringify(available);
-    for (const profile of available) {
-      const row = make("div", "list-item");
-      const builtin = profile.id === "default";
-      const title = button("", () => editProfile(profile, builtin), "row-title");
-      const detail = profile.kind === "primary" ? "主代理 · agent.md" : "子代理 · subagent.md";
-      title.append(make("strong", "", profile.name), make("small", "", `${detail}${builtin ? " · 内置" : ""}`));
-      row.append(title, button(builtin ? "创建副本" : "编辑", () => editProfile(profile, builtin)));
-      if (!builtin) row.append(button("复制", () => editProfile(profile, true)));
-      list.append(row);
+    openSettings("personalization");
+  }
+
+  function previewMarkdown(source, target) {
+    const content = document.createDocumentFragment();
+    let list;
+    let code;
+    for (const line of source.split("\n")) {
+      if (line.startsWith("```")) {
+        list = null;
+        if (code) code = null;
+        else {
+          code = make("pre");
+          content.append(code);
+        }
+        continue;
+      }
+      if (code) {
+        code.append(line + "\n");
+        continue;
+      }
+      const heading = line.match(/^(#{1,6})\s+(.+)/);
+      const bullet = line.match(/^\s*([-*+]|\d+\.)\s+(.+)/);
+      const kind = bullet && (/^\d/.test(bullet[1]) ? "ol" : "ul");
+      if (!kind) list = null;
+      else if (list?.localName !== kind) {
+        list = make(kind);
+        if (kind === "ol") list.start = parseInt(bullet[1], 10);
+        content.append(list);
+      }
+      if (!line.trim()) continue;
+      const block = make(heading ? "h" + heading[1].length : bullet ? "li" : "p");
+      const text = heading?.[2] || bullet?.[2] || line;
+      for (const part of text.split(/(`[^`]+`|\*\*.+?\*\*)/g)) {
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) block.append(make("code", "", part.slice(1, -1)));
+        else if (part.startsWith("**") && part.endsWith("**") && part.length > 4) block.append(make("strong", "", part.slice(2, -2)));
+        else block.append(part);
+      }
+      (list || content).append(block);
     }
-    showDialog("profiles", "代理设置", make("p", "muted", "管理主代理和子代理的 Markdown 指令。"), list,
-      controls(button("新建主代理", () => editProfile(null, false, "primary"), "small primary"),
-        button("新建子代理", () => editProfile(null, false, "subagent")), button("创建子代理对话", showSpawn)));
+    target.replaceChildren(content);
   }
 
-  function editProfile(profile, copy = false, kind = profile?.kind || "primary") {
-    const name = make("input");
-    name.value = profile ? `${profile.name}${copy ? " 副本" : ""}` : "";
-    name.required = true;
-    const markdown = make("textarea", "code-input profile-markdown");
-    markdown.value = profile?.markdown || "";
-    markdown.spellcheck = false;
-    const actions = [button("返回", showSettings)];
-    if (profile && !copy) actions.push(button("删除", () => confirmDelete(profile), "small danger"));
-    actions.push(button("保存", () => {
-      name.value = name.value.trim();
-      if (!name.reportValidity()) return;
-      send("save-profile", { id: copy ? "" : profile?.id || "", kind, name: name.value.trim(), markdown: markdown.value });
-      showSettings();
-    }, "small primary"));
-    showDialog("edit-profile", `${profile && !copy ? "编辑" : "新建"}${kind === "primary" ? "主代理" : "子代理"}`,
-      field("名称", name), field(kind === "primary" ? "agent.md" : "subagent.md", markdown), controls(...actions));
-  }
+  function settingsPage(body) {
+    const mount = make("div", "profile-page");
+    body.append(mount);
+    let kind = "primary";
+    let state = getState();
+    let rendered;
+    let editing;
+    const listKey = () => JSON.stringify([state.sessionId, state.sessions.map(s => [s.id, s.profileId]), state.profiles]);
 
-  function confirmDelete(profile) {
-    showDialog("delete-profile", "删除代理", make("p", "", `确定删除「${profile.name}」？`),
-      controls(button("取消", () => editProfile(profile)), button("删除", () => {
-        send("delete-profile", { id: profile.id });
-        showSettings();
-      }, "small danger")));
+    function viewSystemPrompt() {
+      const dialog = make("dialog", "profile-system");
+      dialog.setAttribute("aria-label", "hegimi.md 只读");
+      const header = make("header", "profile-toolbar");
+      header.append(make("strong", "profile-filename", "hegimi.md · 只读"), button("关闭", () => dialog.close()));
+      const content = make("pre", "profile-system-text", getState().systemPrompt || "暂无系统提示词");
+      content.tabIndex = 0;
+      dialog.append(header, content);
+      dialog.onclose = () => dialog.remove();
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
+    function listProfiles(notice = "") {
+      editing = null;
+      rendered = listKey();
+      const group = make("section", "settings-group");
+      const tabs = make("div", "profile-tabs");
+      for (const [key, label] of [["primary", "主代理"], ["subagent", "子代理"]]) {
+        const tab = button(label, () => {
+          kind = key;
+          listProfiles();
+        });
+        tab.setAttribute("aria-pressed", String(key === kind));
+        tabs.append(tab);
+      }
+      tabs.append(button("查看 hegimi.md", viewSystemPrompt));
+      const primary = kind === "primary";
+      tabs.append(button(primary ? "新建主代理" : "新建子代理", () => edit(), "small primary"));
+      if (!primary) tabs.append(button("创建子代理对话", showSpawn));
+      const current = state.sessions.find(item => String(item.id) === String(state.sessionId));
+      const available = state.profiles.filter(item => item.kind === kind);
+      for (const profile of available) {
+        const builtin = profile.id === "default";
+        const selected = current?.profileId === profile.id;
+        const row = make("div", "settings-row profile-row");
+        const label = button("", () => edit(profile, builtin), "settings-row-label");
+        label.append(make("strong", "", profile.name), make("p", "muted",
+          (primary ? "AGENTS.md" : "subagent.md") + (builtin ? " · 内置" : "") + (selected ? " · 当前使用" : "")));
+        row.append(label);
+        if (primary && current && !current.subagent && !selected) {
+          row.append(button("使用", () => send("select-profile", { id: profile.id })));
+        }
+        if (!builtin) row.append(button("编辑", () => edit(profile)));
+        row.append(button(builtin ? "创建副本" : "复制", () => edit(profile, true)));
+        if (!builtin) row.append(button("删除", () => {
+          const confirm = button("确认删除", () => send("delete-profile", { id: profile.id }), "small danger");
+          confirm.disabled = state.sessions.some(session => session.profileId === profile.id);
+          row.replaceChildren(make("span", "settings-row-label", confirm.disabled ?
+            "该人格仍有会话在使用，无法删除" : "删除「" + profile.name + "」？"), button("取消", () => listProfiles()), confirm);
+        }));
+        group.append(row);
+      }
+      if (!available.length) group.append(make("p", "muted", primary ? "暂无主代理" : "暂无子代理"));
+      mount.replaceChildren(tabs, group);
+      if (notice) {
+        const saved = make("div", "profile-status");
+        saved.setAttribute("role", "status");
+        tabs.after(saved);
+        saved.textContent = notice;
+      }
+      body.scrollTop = 0;
+    }
+
+    function edit(profile, copy = false) {
+      const id = copy ? "" : profile?.id || "";
+      const filename = kind === "primary" ? "AGENTS.md" : "subagent.md";
+      const editor = make("section", "profile-editor");
+      const bar = make("header", "profile-toolbar");
+      const back = button("返回", () => listProfiles(), "profile-back");
+      const arrow = body.querySelector(".settings-up svg");
+      if (arrow) back.prepend(arrow.cloneNode(true));
+      const name = make("input", "profile-name");
+      name.placeholder = "人格名称";
+      name.setAttribute("aria-label", name.placeholder);
+      name.value = profile ? profile.name + (copy ? " 副本" : "") : "";
+      const source = make("textarea", "profile-source");
+      source.setAttribute("aria-label", filename + " 源代码");
+      source.spellcheck = false;
+      source.value = profile?.markdown || "";
+      const initial = source.value;
+      const preview = make("article", "profile-preview");
+      const scroll = make("div", "profile-scroll");
+      const toggle = button("", () => display(source.hidden));
+      function display(showSource) {
+        source.hidden = !showSource;
+        preview.hidden = showSource;
+        name.hidden = !showSource;
+        toggle.textContent = showSource ? "查看预览" : "查看源代码";
+        if (showSource) (name.value ? source : name).focus();
+        else previewMarkdown(source.value, preview);
+      }
+      const status = make("div", "profile-status");
+      const message = make("span");
+      message.setAttribute("role", "status");
+      const duplicate = button("另存副本", () => {
+        name.value = name.value.trim() + " 副本";
+        submit("");
+      });
+      status.append(message, duplicate, button("查看 hegimi.md", viewSystemPrompt));
+      let conflict = "";
+      let pending;
+      function submit(target) {
+        pending = {
+          id: target, kind, name: name.value.trim(), markdown: source.value,
+          known: new Set(state.profiles.map(item => item.id)),
+        };
+        changed();
+        send("save-profile", { id: target, kind, name: pending.name, markdown: pending.markdown });
+      }
+      const save = button("保存", () => submit(id), "small primary");
+      function changed() {
+        const dirty = !id || name.value.trim() !== profile.name || source.value !== initial;
+        save.disabled = !!pending || !!conflict || !dirty || !name.value.trim();
+        duplicate.hidden = !conflict || !!pending;
+        duplicate.disabled = !name.value.trim();
+        source.readOnly = name.readOnly = !!pending;
+        status.classList.toggle("profile-conflict", !!conflict && !pending);
+        const text = pending ? "正在保存…" : conflict || (dirty
+          ? "未保存 · 保存后从使用该人格的下一轮对话生效"
+          : "已保存 · 修改仅影响后续对话轮次");
+        if (message.textContent !== text) message.textContent = text;
+      }
+      editing = next => {
+        if (pending && next.profiles.some(item =>
+          (pending.id ? item.id === pending.id : !pending.known.has(item.id)) &&
+          item.kind === pending.kind && item.name === pending.name && item.markdown === pending.markdown)) {
+          listProfiles(filename + " 已保存 · 使用该人格的后续轮次生效");
+          return;
+        }
+        if (!id) return;
+        const latest = next.profiles.find(item => item.id === id);
+        conflict = !latest ? "保存冲突 · 该人格已删除，草稿未保存" :
+          latest.name !== profile.name || latest.markdown !== profile.markdown || latest.kind !== profile.kind
+            ? "保存冲突 · 该人格已在其他位置修改，草稿未保存。返回列表可查看最新版本" : "";
+        if (conflict && pending?.id) pending = null;
+        changed();
+      };
+      source.oninput = name.oninput = changed;
+      bar.append(back, make("span", "profile-filename", filename), name, toggle, button("取消", () => listProfiles()), save);
+      scroll.append(source, preview);
+      editor.append(bar, status, scroll);
+      mount.replaceChildren(editor);
+      body.scrollTop = 0;
+      changed();
+      display(!initial);
+    }
+
+    return next => {
+      state = next;
+      if (editing) {
+        editing(next);
+        return;
+      }
+      if (listKey() !== rendered) listProfiles();
+    };
   }
 
   function showSpawn() {
@@ -104,5 +267,5 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
       field("对话标题", title), field("任务", task), controls(button("代理设置", showSettings), create));
   }
 
-  return { render, showSettings, showSpawn };
+  return { render, showSettings, settingsPage, showSpawn };
 }

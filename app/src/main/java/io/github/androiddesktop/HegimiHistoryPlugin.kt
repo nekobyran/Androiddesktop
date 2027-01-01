@@ -26,26 +26,38 @@ internal class HegimiHistoryPlugin(context: Context) {
         edit.remove("count:$id").apply()
     }
 
-    fun prepare(id: String, history: List<AgentEngine.Step>, config: AgentEngine.Config): List<AgentEngine.Step> {
+    internal class MeasuredHistory(
+        steps: List<AgentEngine.Step>,
+        val used: Long,
+    ) : List<AgentEngine.Step> by steps
+
+    fun prepare(
+        id: String,
+        history: List<AgentEngine.Step>,
+        config: AgentEngine.Config,
+        used: Long = 0,
+    ): List<AgentEngine.Step> {
         val options = state(id)
         val automatic = options.getString("mode") == "default"
-        if (options.getString("mode") == "full" || automatic && !options.getBoolean("auto")) return history
-        val limit = config.contextTokens.takeIf { it > 0 } ?: 128000
-        val reserve = config.reserveTokens.takeIf { it > 0 } ?: (limit / 4)
+        val original = if (used > 0) MeasuredHistory(history, used) else history
+        if (options.getString("mode") == "full" || automatic && !options.getBoolean("auto")) return original
+        val total = used.takeIf { it > 0 } ?: history.sumOf {
+            if (it.role == "user" || it.role == "assistant") AgentEngine.estimateStep(it, config.imageInput) else 0L
+        }
         val args = JSONObject().put("keep", options.getInt("keep")).put("auto", automatic)
-            .put("budget", (limit - reserve).coerceAtLeast(1))
+            .put("budget", config.historyBudget).put("used", total)
         val input = JSONObject().put("name", "compact_local").put("args", args)
             .put("rows", JSONArray(history.map { JSONObject().put("role", it.role).put("text", it.text) }))
         val edits = JSONObject(HegimiActionNative.query(input.toString())).getJSONArray("changed")
         if (!Thread.currentThread().isInterrupted) prefs.edit().putInt("count:$id", edits.length()).apply()
-        if (edits.length() == 0) return history
+        if (edits.length() == 0) return original
         val result = history.toMutableList()
         for (i in 0 until edits.length()) {
             val change = edits.getJSONObject(i)
             val index = change.getInt("index")
             result[index] = history[index].copy(text = change.getString("text"))
         }
-        return result
+        return if (used > 0 && used <= config.historyBudget) MeasuredHistory(result, used) else result
     }
 
     fun remove(id: String) = prefs.edit().remove(id).remove("count:$id").apply()

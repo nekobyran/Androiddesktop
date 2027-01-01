@@ -17,6 +17,7 @@ internal class HegimiProviderCatalog(
     private val installed: () -> List<NekoAgentPlugin>,
     private val changed: () -> Unit,
     private val report: (String, Boolean) -> Unit,
+    private val codex: HegimiCodexProvider? = null,
 ) {
     private val enabled = context.applicationContext.getSharedPreferences("neko_agent_official_plugins", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
@@ -28,7 +29,7 @@ internal class HegimiProviderCatalog(
         val declaration = item.getJSONObject("provider")
         Plugin(HegimiModelProviders.declared(item.getString("id"), item.getString("name"), declaration), declaration, true)
     }
-    val plugins = bundled.map {
+    val plugins = listOfNotNull(codex?.let { Triple(it.id, it.name, "使用独立的 ChatGPT 账号和 ASL 中的官方 Codex app-server") }) + bundled.map {
         Triple(it.id, it.name, if (it.id == API) "连接多个自定义兼容服务，管理模型和密钥" else "连接 ${it.name}，管理模型并发起对话")
     }
 
@@ -101,17 +102,26 @@ internal class HegimiProviderCatalog(
                 list.add(Source(id, plugin, name, endpoint, same && (plugin.local || store.hasKey(id)), models, manual = manual))
             }
         }
+        codex?.let { cli ->
+            if (!cli.connected) cli.models = emptyList()
+            val plugin = Plugin(cli, JSONObject(), cli.enabled)
+            list.add(Source(cli.id, plugin, cli.name, "", cli.connected, cli.models.map { it.json() }))
+        }
         return list
     }
 
     private fun resolve(action: JSONObject): JSONObject {
         val providers = JSONArray()
+        val saved = store.preferences()
+        val selected = if (action.optString("kind") == "select") action.optString("provider")
+            else saved.optJSONObject("selected")?.optString("provider")
         sources.forEach { source ->
             providers.put(JSONObject().put("id", source.id).put("plugin", source.plugin.id)
-                .put("available", source.available).put("models", JSONArray(source.items.map { it.getString("id") })))
+                .put("available", source.available && (source.plugin.driver !== codex || selected == source.id))
+                .put("models", JSONArray(source.items.map { it.getString("id") })))
         }
         val request = JSONObject().put("version", ModelPickerNative.ABI_VERSION).put("providers", providers)
-            .put("preferences", store.preferences()).put("action", action)
+            .put("preferences", saved).put("action", action)
         val result = ModelPickerNative.nativeResolveModels(request.toString().toByteArray(Charsets.UTF_8))
         return JSONObject(String(result, Charsets.UTF_8))
     }
@@ -138,7 +148,8 @@ internal class HegimiProviderCatalog(
             view.put(JSONObject().put("id", source.id).put("name", source.name).put("plugin", source.plugin.id)
                 .put("manual", source.manual)
                 .put("enabled", source.plugin.enabled).put("connected", source.connected)
-                .put("chatgpt", source.plugin.driver === account).put("custom", source.plugin.id == API)
+                .put("chatgpt", source.plugin.driver === account).put("codexCli", source.plugin.driver === codex)
+                .put("custom", source.plugin.id == API)
                 .put("local", source.plugin.local)
                 .put("endpoint", source.endpoint.substringBefore('?')).put("items", items)
                 .put("loading", jobs.containsKey(source.id))
@@ -174,13 +185,52 @@ internal class HegimiProviderCatalog(
     /** Read credentials only for the matching action, not for every UI state update. */
     fun selectedDriver(): HegimiModelProvider? = sources.firstOrNull { it.id == active.providerId }?.plugin?.driver
 
+    // The opaque identity changes on a vault replacement, including edits from another window.
+    private val quotaPrefs = context.applicationContext.getSharedPreferences("neko_agent_config", Context.MODE_PRIVATE)
+    private var quotaRecord: String? = null
+    private var quotaIdentity = Any()
+
+    internal fun quotaAuthorization(id: String, endpoint: String): Any? {
+        if (active.providerId != id || active.pluginId != id || active.endpoint != endpoint ||
+            !active.providerEnabled || !enabled.getBoolean(id, true) ||
+            bundled.none { it.id == id && it.endpoint == endpoint }) return null
+        val record = quotaPrefs.getString("credential.$id", null)
+        if (quotaRecord != record) {
+            quotaRecord = record
+            quotaIdentity = Any()
+        }
+        return if (record == null) null else quotaIdentity
+    }
+
+    internal fun quotaKeyReader(id: String, endpoint: String, identity: Any): (() -> String?)? {
+        if (quotaAuthorization(id, endpoint) !== identity) return null
+        val record = quotaRecord
+        return {
+            val key = store.apiKey(id)
+            key.takeIf { it.isNotBlank() && quotaPrefs.getString("credential.$id", null) == record }
+        }
+    }
+
+    fun taskConfig(message: JSONObject): AgentEngine.Config {
+        sync()
+        val id = message.getString("providerId")
+        val model = message.getString("model")
+        require(id == active.providerId && permits(id, model)) { "所选模型不可用" }
+        val provider = source(id)
+        val item = provider.items.first { it.getString("id") == model }
+        val config = store.withOptions(provider.config(model), item)
+        val effort = message.optString("effort").ifBlank { config.reasoningEffort }
+        require(effort.isBlank() || effort in config.reasoningEfforts) { "所选模型不支持该档位" }
+        return authorized(config.copy(reasoningEffort = effort))
+    }
+
     fun requestConfig(): AgentEngine.Config {
         sync()
         return authorized(active)
     }
 
     private fun authorized(config: AgentEngine.Config): AgentEngine.Config =
-        if (!config.providerEnabled || config.chatgpt) config else config.copy(apiKey = store.apiKey(config.providerId))
+        if (!config.providerEnabled || config.chatgpt || config.pluginId == HegimiCodexProvider.ID) config else config.copy(apiKey = store.apiKey(config.providerId))
 
     private fun source(id: String): Source = sources.firstOrNull { it.id == id }
         ?: throw IllegalArgumentException("此供应商已移除，请重新选择。")
@@ -207,6 +257,7 @@ internal class HegimiProviderCatalog(
                 "set-enabled" -> sync(operation("set_enabled").put("provider", id)
                     .put("models", message.getJSONArray("models")).put("enabled", message.getBoolean("enabled")))
                 "disconnect" -> {
+                    require(source(id).plugin.driver !== codex) { "请在 Codex CLI 中退出账号。" }
                     require(source(id).plugin.driver !== account) { "请在 OpenAI 中断开账号。" }
                     cancel(id)
                     val next = resolve(operation("forget").put("provider", id))
@@ -253,10 +304,10 @@ internal class HegimiProviderCatalog(
         val limit = number("contextTokens", active.contextOverride, 0..Int.MAX_VALUE, "上下文上限必须为非负整数。")
         require(limit == 0 || limit >= 1024) { "上下文上限至少为 1,024，填 0 使用自动设置。" }
         require(active.contextLimit <= 0 || limit <= active.contextLimit) { "上下文长度不能超过模型标称上限。" }
-        val effective = if (limit == 0) active.contextLimit else limit
+        val effective = if (limit == 0) minOf(active.contextLimit.takeIf { it > 0 } ?: Int.MAX_VALUE, AgentEngine.DEFAULT_CONTEXT) else limit
         val reserve = number("reserveTokens", active.reserveTokens, 0..Int.MAX_VALUE, "预留量必须为非负整数。")
         require(effective == 0 || reserve < effective) { "预留量必须小于上下文上限。" }
-        number("maxRounds", active.maxRounds, 1..32, "工具轮数须为 1 到 32。")
+        number("maxRounds", active.maxRounds, 0..Int.MAX_VALUE, "工具轮数须为非负整数，0 表示自动。")
         number("historyTurns", active.historyTurns, 0..100, "历史轮数须为 0 到 100。")
         for (key in listOf("imageInput", "streamReplies")) {
             if (message.has(key)) {
@@ -271,6 +322,7 @@ internal class HegimiProviderCatalog(
         val fresh = requested.isBlank()
         val current = if (fresh) null else source(requested)
         val plugin = current?.plugin ?: bundled.first { it.id == API }
+        require(plugin.driver !== codex) { "请使用 Codex CLI 独立账号登录。" }
         require(plugin.driver !== account && plugin.enabled && enabled.getBoolean(plugin.id, true)) { "请先启用供应商插件。" }
         val id = if (fresh) "custom." + UUID.randomUUID() else requested
         val name = if (plugin.id == API) message.optString("name").trim() else if (plugin.id == HegimiModelProviders.OPENAI) "OpenAI · API Key" else plugin.name
@@ -322,14 +374,20 @@ internal class HegimiProviderCatalog(
                 if (current?.available != true || current.endpoint != source.endpoint) return@post
                 result.onSuccess { items ->
                     val valid = items.filter { NekoAgentConfigStore.MODEL_ID.matches(it.id) }.distinctBy { it.id }
-                    val record = store.records().optJSONObject(id) ?: JSONObject().put("plugin", HegimiModelProviders.OPENAI)
-                    record.put("discovered", JSONArray(valid.map { it.json() }))
-                    store.put(id, record)
+                    if (codex != null && source.plugin.driver === codex) {
+                        codex.models = valid
+                    } else {
+                        val record = store.records().optJSONObject(id) ?: JSONObject().put("plugin", HegimiModelProviders.OPENAI)
+                        record.put("discovered", JSONArray(valid.map { it.json() }))
+                        store.put(id, record)
+                    }
                     if (valid.isEmpty()) errors[id] = "服务没有返回可用模型。"
                     else if (items.size != valid.size) errors[id] = "已略过重复或不支持的模型 ID。"
                 }.onFailure { error ->
                     val code = Regex("HTTP [0-9]{3}").find(error.message.orEmpty())?.value
-                    errors[id] = if (code == "HTTP 402" && source.plugin.driver !== account)
+                    errors[id] = if (source.plugin.driver === codex)
+                        "无法读取 Codex CLI 模型，请检查独立账号和 ASL 运行环境后刷新。"
+                    else if (code == "HTTP 402" && source.plugin.driver !== account)
                         HegimiChatTransport.paymentMessage(java.net.URL(source.endpoint))
                     else "获取模型失败" + (code?.let { "（$it）" } ?: "") +
                         if (source.plugin.driver === account) "，请重新授权或刷新。" else "，可手动填写模型 ID。"
@@ -366,6 +424,7 @@ internal class HegimiProviderCatalog(
     }
 
     fun changedPlugin(id: String) {
+        if (codex != null && id == codex.id) codex.pluginChanged(codex.enabled)
         sources.filter { it.plugin.id == id }.forEach { cancel(it.id) }
         sync()
     }

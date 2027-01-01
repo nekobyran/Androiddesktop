@@ -190,12 +190,9 @@ fn read(args: Value, docs: &[Value]) -> Result<Value, String> {
 /// Preserve authorship, order and original messages. Only shorten the model's copy.
 fn compact(args: Value, rows: &[Value]) -> Result<Value, String> {
     let keep = args["keep"].as_u64().ok_or("缺少完整保留轮数")? as usize;
-    let budget = args["budget"].as_u64().ok_or("缺少上下文预算")? as usize;
-    let size = rows
-        .iter()
-        .map(|row| row["text"].as_str().map_or(0, str::len) + 32)
-        .sum::<usize>();
-    if args["auto"] == true && size < budget.saturating_mul(4) / 5 {
+    let budget = args["budget"].as_u64().ok_or("缺少上下文预算")?;
+    let used = args["used"].as_u64().ok_or("缺少上下文用量")?;
+    if args["auto"] == true && used.saturating_mul(100) < budget.saturating_mul(95) {
         return Ok(json!({"changed": []}));
     }
     let boundary = rows
@@ -223,6 +220,7 @@ fn query(raw: &str) -> Result<String, String> {
     let args = input["args"].take();
     let rows = input["rows"].as_array().ok_or("缺少可查询的资料")?;
     let mut result = match input["name"].as_str() {
+        Some("memory_local") => crate::hegimi_memory::query(args, rows)?,
         Some("compact_local") => compact(args, rows)?,
         Some("desktop_observe") => observe(args, rows)?,
         Some("reference_search") => search(args, rows)?,
