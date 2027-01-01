@@ -109,6 +109,42 @@ class DesktopFileDragIntegrationTest {
         }
     }
 
+    @Test fun globalBackgroundControlsAndLaunchOverride() = preservingDesktop {
+        val labels = listOf("全局背景与模糊", "全局窗口模糊", "启动动画背景", "窗口模糊半径", "终端背景不透明度", "弹窗背景模糊")
+        for (mode in listOf(DesktopDisplayMode.Android, DesktopDisplayMode.Desktop)) {
+            for (label in labels) {
+                assertTrue(label, SettingsSearch.find(context, label, mode).any {
+                    it.page == DesktopSettingsPanel.Category.Appearance && it.anchor == label
+                })
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var panel: DesktopSettingsPanel
+            scenario.onActivity { activity ->
+                val host = activity.widgetOwner
+                host.addWindow(host.settingsApp(), DisplayMode.PlaceholderSurface, "外观验收", allowDuplicate = true)
+                panel = host.settingsPanels.values.last()
+                panel.openPage("Appearance")
+                val saved = host.customization
+                val enabled = saved.surfaces.copy(blurEnabled = true, globalBlurAll = true)
+                try {
+                    host.customization = saved.copy(launchBackgroundBlur = true, surfaces = enabled)
+                    assertEquals(2, host.createLaunchOverlay(host.fileManagerApp()).childCount)
+                    host.customization = host.customization.copy(surfaces = enabled.copy(globalBlurAll = false))
+                    assertEquals(1, host.createLaunchOverlay(host.fileManagerApp()).childCount)
+                } finally {
+                    host.customization = saved
+                }
+            }
+            await("appearance controls") { onMain {
+                val rows = descendants(panel).filterIsInstance<android.widget.TextView>().map { it.text.toString() }.toSet()
+                labels.all { it in rows }
+            } }
+            awaitFrame(panel)
+            screenshot("global-background.png")
+        }
+    }
+
     @Test fun windowCornersLaunchBlurAndWidgetPreviewGrid() = preservingDesktop {
         val store = DesktopCustomizationStore(context)
         val settings = store.load()
