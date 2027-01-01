@@ -1016,7 +1016,7 @@ internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCus
 private fun MainActivity.DesktopHost.onWallpaperMonetSeedChanged(seedArgb: Int) {
     with(shellLayoutState) {
         with(hostActivity) {
-            if (customization.wallpaperColorSeedArgb == seedArgb) return
+            if (customization.displayMode != customizationStore.displayMode() || customization.wallpaperColorSeedArgb == seedArgb) return
             customization = customization.copy(wallpaperColorSeedArgb = seedArgb)
             customizationStore.save(customization)
             if (customization.colorSource != DesktopColorSource.Wallpaper || wallpaperThemeRecreatePosted || isFinishing || isDestroyed) return
@@ -1135,6 +1135,8 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 applyWorkspaceResources(niriManager.snapshot())
             }
             if (displayModeChanged) {
+                shortcuts = shortcutStore.load()
+                eightbitlab.com.blurview.StudioProfile.switchMode(hostActivity)
                 if (isDesktopItemHostInitialized) desktopItemHost.endMobileSelection()
                 desktopLayer.isClickable = updated.displayMode == DesktopDisplayMode.Android
                 if (updated.displayMode == DesktopDisplayMode.Android) voyageWorkbench?.close()
@@ -1298,7 +1300,9 @@ internal fun MainActivity.DesktopHost.pickDesktopWallpaper() {
 
 private fun MainActivity.DesktopHost.applyWallpaperSelection(uris: List<String>) {
     with(hostActivity) {
-        val removed = customization.wallpaperUris.filterNot { it in uris }
+        val otherMode = DesktopDisplayMode.entries.first { it != customization.displayMode }
+        val retained = customizationStore.load(otherMode).wallpaperUris
+        val removed = customization.wallpaperUris.filterNot { it in uris || it in retained }
         val empty = uris.isEmpty()
         val updated = customization.copy(
             wallpaperMode = if (empty) DesktopWallpaperMode.BuiltIn else DesktopWallpaperMode.Local,

@@ -103,10 +103,10 @@
   }
   .composer-actions:has(.effort-capsule:not([hidden])) .composer-spacer { display:none; }
   .composer-actions:has(.effort-capsule:not([hidden])) .context-ring { grid-column:1; }
-  .composer-actions:has(.effort-capsule:not([hidden])) .model-control { grid-column:2 / 5; min-width:0; }
+  .composer-actions:has(.effort-capsule:not([hidden])) .model-control { grid-column:2 / 4; min-width:0; }
   .composer-actions:has(.effort-capsule:not([hidden])) .send-button { grid-column:5; }
   [data-chat-layout] .composer-actions .effort-capsule { grid-column:1 / -1; grid-row:2; justify-self:center; margin-block:5px; }
-  [data-chat-layout] .composer-actions:has(.effort-capsule:not([hidden])) :is(.context-ring,.model-control,.send-button) { grid-row:3; }
+  [data-chat-layout] .composer-actions:has(.effort-capsule:not([hidden])) :is(.context-ring,.model-control,#voice-input,.send-button) { grid-row:3; }
 }
 .composer { position: relative; }
 .pref-suggestions {

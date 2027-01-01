@@ -136,7 +136,7 @@ internal fun MainActivity.DesktopHost.animateWindowOpen(view: View, launchOrigin
     with(hostActivity) {
         val origin = launchOriginRect
         if (origin == null) {
-            NiriWindowMotion.openWindow(view, customization.windowOpenAnimation)
+            NiriWindowMotion.openWindow(view, customization.windowOpenAnimation, motion = customization.launchMotion)
             toggleLauncher(false)
             return
         }
@@ -152,10 +152,10 @@ internal fun MainActivity.DesktopHost.animateWindowOpen(view: View, launchOrigin
             if (!current()) return
             if (id in mobileHostedWasFullscreen) {
                 view.doOnPreDraw {
-                    if (current()) MobileWindowMotion.open(view, origin, rootLayer)
+                    if (current()) MobileWindowMotion.open(view, origin, rootLayer, motion = customization.launchMotion)
                 }
             } else {
-                NiriWindowMotion.openFromAnchor(view, origin, rootLayer)
+                NiriWindowMotion.openFromAnchor(view, origin, rootLayer, customization.launchMotion)
             }
         }
         if (isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE) {

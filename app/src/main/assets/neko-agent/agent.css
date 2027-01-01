@@ -223,8 +223,8 @@ details.message[open] summary .expand { transform: rotate(90deg); }
 .model-selection small { font-size: 11px; color: var(--muted); }
 .model-selection #model-label { color: var(--text); }
 .model-control:has(#model-source:not([hidden])) { padding-block: 4px; }
-.connection-dot { width: 9px; height: 9px; border: 1.6px solid currentColor; border-radius: 50%; flex: none; }
-.connection-dot.online { color: #99d4ab; }
+#voice-status { font-size: 12px; color: var(--muted); padding: 4px; }
+#voice-input[aria-pressed="true"] { color: var(--danger, #bc3434); background: var(--active); }
 .send-button { width: 32px; height: 32px; border-radius: 50%; color: var(--accent-text); background: var(--accent); }
 .send-button:hover { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 88%, white); }
 .send-button svg { width: 17px; height: 17px; }

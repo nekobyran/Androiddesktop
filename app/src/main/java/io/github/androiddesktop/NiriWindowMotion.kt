@@ -90,7 +90,7 @@ object NiriWindowMotion {
 
     /** The minimize effect each window used, so restore replays the exact same mesh. */
     private val minimizedEffects = WeakHashMap<View, Int>()
-    private class AnchorOpening(val generation: Int, val deadlineMs: Long, val onOpened: () -> Unit)
+    private class AnchorOpening(val generation: Int, val deadlineMs: Long, val onOpened: () -> Unit, val timing: LaunchTiming?)
     private val anchorOpenings = WeakHashMap<View, AnchorOpening>()
     fun reserveOperation(view: View): Int = beginOperation(view)
 
@@ -109,8 +109,9 @@ object NiriWindowMotion {
         view: View,
         style: DesktopWindowTransitionStyle,
         delayMs: Long = 0L,
+        motion: LaunchMotion = LaunchMotion(),
     ) {
-        openWindow(view, style, delayMs, beginOperation(view))
+        openWindow(view, style, delayMs, beginOperation(view), motion.timing())
     }
 
     private fun openWindow(
@@ -118,6 +119,7 @@ object NiriWindowMotion {
         style: DesktopWindowTransitionStyle,
         delayMs: Long,
         generation: Int,
+        timing: LaunchTiming?,
     ) {
         if (generation != currentGeneration(view)) return
         AppMotion.cancel(view)
@@ -132,7 +134,7 @@ object NiriWindowMotion {
             view.alpha = 0f
             view.doOnPreDraw {
                 if (view.parent != null && generation == currentGeneration(view)) {
-                    openWindow(view, style, delayMs, generation)
+                    openWindow(view, style, delayMs, generation, timing)
                 }
             }
             return
@@ -155,9 +157,9 @@ object NiriWindowMotion {
                         ObjectAnimator.ofFloat(view, View.SCALE_X, 1.085f, 1f),
                         ObjectAnimator.ofFloat(view, View.SCALE_Y, 1.085f, 1f),
                     )
-                    duration = 260L
+                    duration = timing?.ms ?: 260L
                     startDelay = delayMs
-                    interpolator = MotionTokens.EaseOut
+                    interpolator = timing?.main ?: MotionTokens.EaseOut
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: Animator) = resetTransform(view)
                     })
@@ -172,9 +174,9 @@ object NiriWindowMotion {
                 val centerX = width / 2
                 val centerY = height / 2
                 val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 280L
+                    duration = timing?.ms ?: 280L
                     startDelay = delayMs
-                    interpolator = MotionTokens.EaseOut
+                    interpolator = timing?.main ?: MotionTokens.EaseOut
                     addUpdateListener { valueAnimator ->
                         val p = valueAnimator.animatedValue as Float
                         val left = (centerX * (1f - p)).toInt()
@@ -196,9 +198,9 @@ object NiriWindowMotion {
                 val width = view.width.coerceAtLeast(1)
                 val height = view.height.coerceAtLeast(1)
                 val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 260L
+                    duration = timing?.ms ?: 260L
                     startDelay = delayMs
-                    interpolator = MotionTokens.EaseOut
+                    interpolator = timing?.main ?: MotionTokens.EaseOut
                     addUpdateListener { valueAnimator ->
                         val p = valueAnimator.animatedValue as Float
                         view.clipBounds = Rect(0, 0, width, (height * p).toInt().coerceAtLeast(1))
@@ -218,9 +220,9 @@ object NiriWindowMotion {
                 view.scaleX = 0.5f
                 view.scaleY = 0.5f
                 val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = NiriOpenMs
+                    duration = timing?.ms ?: NiriOpenMs
                     startDelay = delayMs
-                    interpolator = NiriOpenEasing
+                    interpolator = timing?.main ?: NiriOpenEasing
                     addUpdateListener { valueAnimator ->
                         val progress = valueAnimator.animatedValue as Float
                         // niri opening_window.rs: centered scale = progress / 2 + 0.5, alpha = progress.
@@ -486,18 +488,19 @@ object NiriWindowMotion {
         )
     }
 
-    fun openFromAnchor(view: View, sourceRect: RectF, root: ViewGroup, onOpened: () -> Unit = {}) {
+    fun openFromAnchor(view: View, sourceRect: RectF, root: ViewGroup, motion: LaunchMotion = LaunchMotion(), onOpened: () -> Unit = {}) {
         val generation = beginOperation(view)
-        startAnchorOpening(view, sourceRect, root, generation, onOpened)
+        val timing = motion.timing()
+        startAnchorOpening(view, sourceRect, root, generation, onOpened, timing)
     }
 
-    private fun startAnchorOpening(view: View, sourceRect: RectF, root: ViewGroup, generation: Int, onOpened: () -> Unit) {
+    private fun startAnchorOpening(view: View, sourceRect: RectF, root: ViewGroup, generation: Int, onOpened: () -> Unit, timing: LaunchTiming?) {
         if (view.width <= 0 || view.height <= 0 || root.width <= 0 || root.height <= 0) {
             val parent = view.parent
             view.postOnAnimation {
                 if (parent != null && view.parent === parent && view.visibility == View.VISIBLE &&
                     isCurrentOperation(view, generation)) {
-                    startAnchorOpening(view, sourceRect, root, generation, onOpened)
+                    startAnchorOpening(view, sourceRect, root, generation, onOpened, timing)
                 }
             }
             return
@@ -507,14 +510,15 @@ object NiriWindowMotion {
             view.postOnAnimation {
                 if (parent != null && view.parent === parent && view.visibility == View.VISIBLE &&
                     isCurrentOperation(view, generation)) {
-                    startAnchorOpening(view, sourceRect, root, generation, onOpened)
+                    startAnchorOpening(view, sourceRect, root, generation, onOpened, timing)
                 }
             }
             return
         }
-        val deadline = SystemClock.uptimeMillis() + (150.0 / animationTimeScale(view)).toLong()
-        anchorOpenings[view] = AnchorOpening(generation, deadline, onOpened)
-        openScaleMoveFromAnchor(view, sourceRect, root, generation, onOpened, durationMs = 150L)
+        val duration = timing?.ms ?: 150L
+        val deadline = SystemClock.uptimeMillis() + (duration.toDouble() / animationTimeScale(view)).toLong()
+        anchorOpenings[view] = AnchorOpening(generation, deadline, onOpened, timing)
+        openScaleMoveFromAnchor(view, sourceRect, root, generation, onOpened, durationMs = duration, timing = timing)
     }
 
     private fun openScaleMoveFromAnchor(
@@ -524,6 +528,7 @@ object NiriWindowMotion {
         generation: Int,
         onOpened: () -> Unit,
         durationMs: Long = 360L,
+        timing: LaunchTiming? = null,
     ) {
         if (AppMotion.reducedMotion(view.context)) {
             anchorOpenings.remove(view)
@@ -563,7 +568,7 @@ object NiriWindowMotion {
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, startTranslationY, 0f),
             )
             duration = durationMs
-            interpolator = MotionTokens.EaseOut
+            applyLaunchCurves(timing)
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
                 override fun onAnimationCancel(animation: Animator) { cancelled = true }
@@ -578,6 +583,14 @@ object NiriWindowMotion {
             })
         }
         AppMotion.start(view, animator)
+    }
+
+    private fun AnimatorSet.applyLaunchCurves(timing: LaunchTiming?) {
+        childAnimations.forEach { child ->
+            child.interpolator = if (timing == null) MotionTokens.EaseOut
+                else if ((child as ObjectAnimator).propertyName == View.TRANSLATION_X.name) timing.horizontal
+                else timing.main
+        }
     }
 
     private fun retargetAnchorOpening(view: View, target: Rect, apply: (Rect) -> Unit, opening: AnchorOpening) {
@@ -613,7 +626,7 @@ object NiriWindowMotion {
                 ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, 0f),
             )
             duration = remaining
-            interpolator = MotionTokens.EaseOut
+            applyLaunchCurves(opening.timing)
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
                 override fun onAnimationCancel(animation: Animator) { cancelled = true }
