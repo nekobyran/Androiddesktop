@@ -49,14 +49,7 @@ class DesktopSelectionController(
         @Deprecated("Deprecated in Android") override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
     }
     private val longPress = Runnable {
-        // 空白处长按到 500ms 立即弹菜单；落在图标上的长按交给图标自己的手势。
-        if (!enabled()) return@Runnable
-        if (!hitsItem(anchorX, anchorY)) {
-            contextShown = true
-            desktop.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            onEmptyLongPress?.invoke(anchorX, anchorY)
-            return@Runnable
-        }
+        if (!enabled() || hitsItem(anchorX, anchorY)) return@Runnable
         active = true
         desktop.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         overlay.invalidateSelf()
@@ -68,8 +61,7 @@ class DesktopSelectionController(
     var onEmptyContextClick: ((Float, Float) -> Unit)? = null
 
     private var overlayInstalled = false
-    /** 本次按下是否已经弹出过长按菜单，抬手时不再重复弹。 */
-    private var contextShown = false
+    private var marqueeMoved = false
 
     fun install() {
         if (!overlayInstalled) {
@@ -91,7 +83,10 @@ class DesktopSelectionController(
             if (!enabled()) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    anchorX = event.x; anchorY = event.y; active = false; contextShown = false
+                    anchorX = event.x
+                    anchorY = event.y
+                    active = false
+                    marqueeMoved = false
                     box.set(anchorX, anchorY, anchorX, anchorY)
                     // 需求 05：鼠标框选应当「按下后拖动即选」，不再要求先长按；否则鼠标一移动
                     // 超过 slop 就会取消长按，永远无法进入框选，批量拖入回收站失效。
@@ -112,7 +107,8 @@ class DesktopSelectionController(
                         active = true
                     }
                     if (!active && !mouseMarquee && moved) desktop.removeCallbacks(longPress)
-                    if (active) {
+                    if (active && (moved || marqueeMoved)) {
+                        marqueeMoved = true
                         box.set(min(anchorX, event.x), min(anchorY, event.y), max(anchorX, event.x), max(anchorY, event.y))
                         updateSelection()
                     }
@@ -121,13 +117,13 @@ class DesktopSelectionController(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     desktop.removeCallbacks(longPress)
                     val emptyLongPress = active && event.actionMasked == MotionEvent.ACTION_UP &&
-                        !contextShown && box.width() < slop && box.height() < slop && !hitsItem(anchorX, anchorY)
-                    if (!active && !contextShown && event.actionMasked == MotionEvent.ACTION_UP) {
+                        !marqueeMoved && !mouseMarquee && !hitsItem(anchorX, anchorY)
+                    if (!active && event.actionMasked == MotionEvent.ACTION_UP) {
                         selected.clear(); onSelectionChanged(emptySet()); desktop.performClick()
                     }
                     active = false
                     mouseMarquee = false
-                    contextShown = false
+                    marqueeMoved = false
                     overlay.invalidateSelf()
                     if (emptyLongPress) onEmptyLongPress?.invoke(anchorX, anchorY)
                     true

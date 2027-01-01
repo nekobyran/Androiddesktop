@@ -163,6 +163,7 @@ object KotlinDesignActionMenu {
         items: List<Item>,
         gravity: Int = Gravity.END,
         point: android.graphics.Point? = null,
+        onShown: ((Handle) -> Unit)? = null,
     ): Handle {
         require(items.isNotEmpty())
         val activity = anchor.context.findActivity()
@@ -353,7 +354,7 @@ object KotlinDesignActionMenu {
                 if (!item.enabled) return@setOnClickListener
                 if (item.children.isNotEmpty()) {
                     // Read the row's screen position before show() removes the previous menu.
-                    show(rowViews[index], item.children, Gravity.START)
+                    show(rowViews[index], item.children, Gravity.START, onShown = onShown)
                 } else {
                     handle.dismiss()
                     item.onInvoke()
@@ -371,6 +372,7 @@ object KotlinDesignActionMenu {
         }
         overlay.requestFocus()
         active = handle
+        onShown?.invoke(handle)
         handle.show()
         android.util.Log.i(
             "AndroiddesktopActionMenu",
