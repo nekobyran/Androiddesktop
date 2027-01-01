@@ -57,13 +57,16 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                     val safe = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
                     )
+                    val safeBottom = if (customization.mobileDockActive) {
+                        maxOf(safe.bottom, insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom)
+                    } else safe.bottom
                     if (
                         desktopSafeInsets.left != safe.left ||
                         desktopSafeInsets.top != safe.top ||
                         desktopSafeInsets.right != safe.right ||
-                        desktopSafeInsets.bottom != safe.bottom
+                        desktopSafeInsets.bottom != safeBottom
                     ) {
-                        desktopSafeInsets.set(safe.left, safe.top, safe.right, safe.bottom)
+                        desktopSafeInsets.set(safe.left, safe.top, safe.right, safeBottom)
                         applyDesktopSafeInsets()
                     }
                     // The physical desktop surface must remain edge-to-edge. Insets are
@@ -738,6 +741,7 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         }
         refreshLauncherBlurChromeViews()
         refreshDockApps()
+        ViewCompat.requestApplyInsets(rootLayer)
         applyDesktopSafeInsets()
         // 重建会换上新顶栏，必须把当前全屏前台状态重新应用到新实例。
         refreshFullscreenFront(force = true)

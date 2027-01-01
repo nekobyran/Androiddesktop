@@ -1,4 +1,12 @@
 {
+  "移动模式显示 Dock": "Show Dock in mobile mode",
+  "在移动桌面和内置应用底部显示固定应用、运行窗口和导航键": "Show pinned apps, running windows and navigation controls on the mobile home screen and in built-in apps",
+  "固定应用": "Pin apps",
+  "返回": "Back",
+  "主页": "Home",
+  "暂无最近应用": "No recent apps",
+  "桌面模式方向": "Position in desktop mode",
+  "点击打开 · 长按可添加到 Dock 或拖到桌面": "Tap to open \u00b7 Long-press to pin to Dock or drag to the home screen",
   "悬停展开": "Expand on hover",
   "仅图标": "Icon only",
   "图标与文字": "Icon and text",

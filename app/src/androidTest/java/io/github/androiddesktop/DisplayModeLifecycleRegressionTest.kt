@@ -40,6 +40,25 @@ class DisplayModeLifecycleRegressionTest {
         try {
             assertTrue(pins.edit().putString("pinned_identities_v2", "").commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun tap(target: (MainActivity.DesktopHost) -> View) {
+                    val point = IntArray(2)
+                    scenario.onActivity { activity ->
+                        val view = target(readField(activity, "desktopHost"))
+                        assertTrue(view.isShown && view.width > 0 && view.height > 0)
+                        view.getLocationOnScreen(point)
+                        point[0] += view.width / 2
+                        point[1] += view.height / 2
+                    }
+                    val start = SystemClock.uptimeMillis()
+                    for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                        val event = android.view.MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                            point[0].toFloat(), point[1].toFloat(), 0)
+                        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                        instrumentation.sendPointerSync(event)
+                        event.recycle()
+                    }
+                    instrumentation.waitForIdleSync()
+                }
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
                     assertTrue(host.dockHolder.isShown)
@@ -61,21 +80,26 @@ class DisplayModeLifecycleRegressionTest {
                     val app = host.settingsApp()
                     val pin = host.pinnedDockViews.getValue(app.instanceKey)
                     assertTrue(pin.isShown)
-                    pin.performClick()
+                    val mandatory = androidx.core.view.ViewCompat.getRootWindowInsets(dock)!!
+                        .getInsets(androidx.core.view.WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
+                    assertTrue(dock.height - host.dockGlass.bottom >= mandatory)
                 }
-                instrumentation.waitForIdleSync()
+                tap { it.pinnedDockViews.getValue(it.settingsApp().instanceKey) }
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
                     assertTrue(host.dockHolder.isShown)
                     assertTrue(host.windowApps.values.any { it.instanceKey == host.settingsApp().instanceKey })
-                    host.dockHolder.findViewWithTag<View>("mobile-dock-home").performClick()
                 }
-                instrumentation.waitForIdleSync()
+                tap { it.dockHolder.findViewWithTag<View>("mobile-dock-home") }
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
                     val id = host.windowApps.entries.first { it.value.instanceKey == host.settingsApp().instanceKey }.key
                     assertTrue(id in host.minimizedWindowIds)
-                    host.pinnedDockViews.getValue(host.settingsApp().instanceKey).performClick()
+                }
+                tap { it.pinnedDockViews.getValue(it.settingsApp().instanceKey) }
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    val id = host.windowApps.entries.first { it.value.instanceKey == host.settingsApp().instanceKey }.key
                     assertFalse(id in host.minimizedWindowIds)
                 }
             }

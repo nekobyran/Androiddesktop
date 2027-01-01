@@ -164,7 +164,9 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                             contextPress = false
                         return true
                     }
-                    if (!mobile && dockDrag.touch(this, event)) return true
+                    // A finger swipe belongs to the mobile app strip, including when it starts on an icon.
+                    if (mobile) return super.dispatchTouchEvent(event)
+                    if (dockDrag.touch(this, event)) return true
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                         pressedItem = if ((dockGlass as DockMagnifyingSurface).containsExpansion(event.rawX, event.rawY)) {
                             dockMagnificationItems.firstOrNull { item ->
