@@ -11,6 +11,8 @@ internal class HegimiConversation(
     val parentSessionId: String? = null,
     var projectId: String = "default",
 ) {
+    val meter = HegimiTurnStats()
+    var owner: NekoAgentPanel? = null
     var webAppSource: NekoWebAppSource? = null
     var controls: HegimiTurnControls? = null
     var contextStart = 0
@@ -26,6 +28,7 @@ internal class HegimiConversation(
             .takeLast(turns).firstOrNull() ?: 0
         return history.drop(start).map { it.copy(attachments=emptyList()) }
     }
+    var agentEffort = ""
     var agentOptions: HegimiCodexAgents.SpawnOptions? = null
     var submissionId: String? = null
     var unfinished: JSONObject? = null
@@ -50,6 +53,7 @@ internal class HegimiConversation(
     var turnDriver: HegimiModelProvider? = null
 
     fun cancelRequest() {
+        owner = null
         controls = null
         turnThread?.let { thread ->
             thread.interrupt()

@@ -24,6 +24,11 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
         if (enabled) account.refresh()
     }
 
+    /** The host calls this only while the quota contribution is enabled. */
+    fun refreshQuota(force: Boolean = true) {
+        if (enabled) account.refreshQuota(force)
+    }
+
     fun detach(listener: () -> Unit) = account.removeListener(listener)
 
     fun pluginChanged(enabled: Boolean) = account.pluginChanged(enabled)
@@ -32,9 +37,10 @@ internal class HegimiChatGptPlugin(context: Context) : HegimiModelProvider {
     fun updateView(): String? {
         val previous = providerId
         val wasConnected = state.optBoolean("connected")
+        val previousAccount = activeAccountId
         state = account.stateJson()
         activeAccountId = account.activeAccountId()
-        return previous.takeIf { previous != providerId || wasConnected != connected }
+        return previous.takeIf { previous != providerId || wasConnected != connected || previousAccount != activeAccountId }
     }
 
     fun handle(

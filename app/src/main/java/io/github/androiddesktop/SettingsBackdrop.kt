@@ -17,7 +17,7 @@ internal class SettingsBackdrop(
     private val icons: BlurTarget,
     private val workspace: FrameLayout,
     private val windowId: Int,
-    private val isSettings: (Int) -> Boolean,
+    private val exclude: (Int) -> Boolean = { false },
 ) {
     private val iconLayer = WallpaperLayerDrawable(icons)
     private var blur: CroppedBlurView? = null
@@ -82,6 +82,7 @@ internal class SettingsBackdrop(
             blur?.let {
                 it.drawBelow = null
                 it.belowUnchanged = null
+                if (surface is BorderlessDesktopWindow) surface.backdropBlur = null
                 surface.removeView(it)
             }
             blur = null
@@ -110,6 +111,7 @@ internal class SettingsBackdrop(
         }
         if (!visible || blur != null) return
         blur = CroppedBlurView(surface.context).also {
+            if (surface is BorderlessDesktopWindow) surface.backdropBlur = it
             if (imageLayer == null) {
                 it.drawBelow = ::drawWindows
                 it.belowUnchanged = ::belowUnchanged
@@ -119,15 +121,22 @@ internal class SettingsBackdrop(
         }
     }
 
+    private fun owningWindow(): BorderlessDesktopWindow? {
+        if (surface is BorderlessDesktopWindow) return surface
+        var ancestor = surface.parent
+        while (ancestor != null && ancestor !is BorderlessDesktopWindow) ancestor = ancestor.parent
+        return ancestor as? BorderlessDesktopWindow
+    }
+
     // The recorded commands reference live nodes. Re-record only when composition changes.
     private fun belowUnchanged(): Boolean {
         val layer = blur ?: return false
-        if (icons.isShown) {
+        if (!wallpaperOnly && icons.isShown) {
             mapWindow(icons, layer)
             if (recordedIcons?.matches(icons, mapping, 0) != true) return false
         } else if (recordedIcons != null) return false
         if (wallpaperOnly) return true
-        val owner = surface as? BorderlessDesktopWindow ?: (surface.parent?.parent as? BorderlessDesktopWindow) ?: return false
+        val owner = owningWindow() ?: return false
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0) return false
         var count = 0
@@ -143,22 +152,22 @@ internal class SettingsBackdrop(
         val frame = workspace.getChildAt(i) as? BorderlessDesktopWindow ?: return null
         if (frame.visibility != View.VISIBLE || frame.alpha <= 0f) return null
         if (frame.z > owner.z || frame.z == owner.z && i >= ownerIndex) return null
-        if (frame.hasWindowBlur || isSettings(frame.windowId)) return null
+        if (exclude(frame.windowId)) return null
         mapWindow(frame, layer)
         bounds.set(0f, 0f, frame.width.toFloat(), frame.height.toFloat())
         mapping.mapRect(bounds)
         return frame.takeIf { bounds.intersects(0f, 0f, layer.width.toFloat(), layer.height.toFloat()) }
     }
 
-    // Exclude all blur readers so a stacking change cannot create a RenderNode cycle.
+    // Each lower frame exports only its foreground, never its own blur reader.
     private fun drawWindows(canvas: Canvas) {
         val layer = blur ?: return
         if (android.os.Build.VERSION.SDK_INT < 31 || !layer.isShown) return releaseSources()
-        val owner = surface as? BorderlessDesktopWindow ?: (surface.parent?.parent as? BorderlessDesktopWindow) ?: return
+        val owner = owningWindow() ?: return
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0 || owner.windowId != windowId) return
         recordedIcons = null
-        if (icons.isShown) {
+        if (!wallpaperOnly && icons.isShown) {
             mapWindow(icons, layer)
             recordedIcons = RecordedLayer(icons, mapping, 0)
             val checkpoint = canvas.save()

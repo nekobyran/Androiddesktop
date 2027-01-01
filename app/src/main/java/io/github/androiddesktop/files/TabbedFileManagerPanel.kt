@@ -1,5 +1,6 @@
 package io.github.androiddesktop.files
 
+import io.github.androiddesktop.focusColumn
 import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.RectF
@@ -42,6 +43,8 @@ class TabbedFileManagerPanel(
     private val onMessage: (String) -> Unit,
     private val onOpenFile: (File, String, Boolean) -> Unit,
     private val selectionMode: FileManagerSelectionMode? = null,
+    private val inlineExtensions: Set<String> = emptySet(),
+    private val splitHost: TabbedFileManagerPanel? = null,
 ) : LinearLayout(activity), BuiltinDisplayTarget {
     private var displayMode = GlobalUiScale.mode(context)
     private val mobile get() = displayMode == DesktopDisplayMode.Android
@@ -88,6 +91,38 @@ class TabbedFileManagerPanel(
             panel.dispose()
         }
     }
+    private var backdrop: ((io.github.androiddesktop.PanelAppearance) -> FileWindowStyle)? = null
+    private var windowStyle: FileWindowStyle? = null
+
+    internal fun installBackdrop(
+        style: io.github.androiddesktop.PanelAppearance,
+        apply: (io.github.androiddesktop.PanelAppearance) -> FileWindowStyle,
+    ) {
+        backdrop = apply
+        applyBackdrop(style)
+    }
+
+    internal fun applyBackdrop(style: io.github.androiddesktop.PanelAppearance) {
+        backdrop?.invoke(style)?.let(::applyWindowStyle)
+    }
+
+    private fun applyWindowStyle(colors: FileWindowStyle) {
+        windowStyle = colors
+        second?.applyWindowStyle(colors)
+        setBackgroundColor(colors.outer)
+        tabRow.translucent = colors.translucent
+        tabRow.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        strip.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        slots.forEach { applyStyle(it.page, colors) }
+    }
+
+    private fun applyStyle(page: TabPage, style: FileWindowStyle) {
+        when (page) {
+            is FilesTabPage -> page.panel.applyFileStyle(style)
+            is FolderTabPage -> page.panel.background = style.panel(style.content)
+        }
+    }
+
     private val slots = mutableListOf<Slot>()
     private var pageAlpha = 255
 
@@ -100,6 +135,81 @@ class TabbedFileManagerPanel(
     private val tabRow = FileTabStrip(activity) { addTab() }
     private val strip = tabRow.tabs
     private val host = FrameLayout(activity)
+    private val primary = LinearLayout(activity).apply { orientation = VERTICAL }
+    private var second: TabbedFileManagerPanel? = null
+    private var focusRight = false
+    internal val splitVisible get() = second != null
+    private val divider = View(activity).apply { setBackgroundColor(Material3Tokens.OutlineVariant) }
+
+    internal fun paneAt(x: Int, y: Int): TabbedFileManagerPanel {
+        val peer = second ?: return this
+        val rect = android.graphics.Rect()
+        return if (peer.getGlobalVisibleRect(rect) && rect.contains(x, y)) peer else this
+    }
+
+    internal fun fileAt(x: Int, y: Int) = paneAt(x, y).activeFilesPage?.panel
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && second != null) {
+            focusRight = event.x >= requireNotNull(second).left
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    internal fun applySplitPreference(enabled: Boolean) {
+        if (splitHost != null || selectionMode != null || !mobile) return
+        if (enabled && second == null) openSplit()
+        else if (!enabled && second != null) joinSplit()
+    }
+
+    private fun openSplit(initial: FileTabTransfer? = null): TabbedFileManagerPanel {
+        second?.let { return it }
+        val panel = TabbedFileManagerPanel(activity, controller, dialogHost,
+            initial ?: FileTabTransfer(locationPath), onDetachTab, ::closeSplit,
+            onMessage, onOpenFile, inlineExtensions = inlineExtensions, splitHost = this)
+        second = panel
+        panel.contentDescription = "文件右栏"
+        panel.applyBuiltinMode(displayMode)
+        windowStyle?.let(panel::applyWindowStyle)
+        addView(divider, LayoutParams(dp(1).coerceAtLeast(1), -1))
+        addView(panel, LayoutParams(0, -1, 1f))
+        return panel
+    }
+
+    private fun closeSplit() {
+        val peer = second ?: return
+        second = null
+        focusRight = false
+        removeView(peer)
+        removeView(divider)
+        peer.dispose()
+    }
+
+    private fun joinSplit() {
+        val peer = second ?: return
+        peer.slots.toList().forEach { peer.detach(it, null, receiver = this) }
+        closeSplit()
+    }
+
+    private fun splitHere(slot: Slot) {
+        val root = splitHost ?: this
+        if (this !== root) {
+            detach(slot, null, receiver = root)
+            return
+        }
+        if (slots.size == 1) addTab(directory = locationPath)
+        val peer = second
+        if (peer != null) detach(slot, null, receiver = peer)
+        else detach(slot, null, split = true)
+    }
+
+    private fun splitZone(x: Float, y: Float): Boolean {
+        if (mobile || selectionMode != null) return false
+        val rect = android.graphics.Rect()
+        if (!primary.getGlobalVisibleRect(rect) || !rect.contains(x.toInt(), y.toInt())) return false
+        return y >= rect.bottom - minOf(dp(92), rect.height() / 4)
+    }
+
     private var shortPickerLayout = false
     private var ultraCompactPickerLayout = false
     var onLocationChanged: ((String) -> Unit)? = null
@@ -109,9 +219,16 @@ class TabbedFileManagerPanel(
         get() = activeFilesPage?.panel?.locationPath ?: controller.sharedRoot.absolutePath
 
     override fun applyBuiltinMode(mode: DesktopDisplayMode) {
+        val wasMobile = mobile
         displayMode = mode
+        second?.applyBuiltinMode(mode)
+        if (wasMobile != mobile && splitHost == null) {
+            if (mobile) applySplitPreference(io.github.androiddesktop.DesktopCustomizationStore(activity).load().mobileFileSplit)
+            else if (second != null) joinSplit()
+        }
         updateTabVisibility()
         slots.forEach { (it.page as? FilesTabPage)?.panel?.applyBuiltinMode(mode) }
+        windowStyle?.let { style -> slots.forEach { applyStyle(it.page, style) } }
         updatePhoneFolders()
     }
 
@@ -129,7 +246,7 @@ class TabbedFileManagerPanel(
     }
 
     override fun handleMobileBack(): Boolean =
-        mobile && activeFilesPage?.panel?.handleMobileBack() == true
+        mobile && (if (focusRight) second?.activeFilesPage else activeFilesPage)?.panel?.handleMobileBack() == true
 
     fun setShortPickerLayout(short: Boolean) {
         if (shortPickerLayout == short) return
@@ -161,7 +278,7 @@ class TabbedFileManagerPanel(
     }
 
     internal fun hitsDirectory(x: Int, y: Int): Boolean {
-        val page = activeFilesPage?.panel ?: return false
+        val page = fileAt(x, y) ?: return false
         return page.dropDestinationAt(x.toFloat(), y.toFloat()) != page.locationPath
     }
 
@@ -174,6 +291,7 @@ class TabbedFileManagerPanel(
 
     internal fun refreshDesktopFolder() {
         (activePage as? FolderTabPage)?.panel?.refresh()
+        second?.refreshDesktopFolder()
     }
 
     fun receiveDroppedFile(path: String) {
@@ -182,26 +300,27 @@ class TabbedFileManagerPanel(
 
     /** 桌面跨窗口拖放：委托当前标签页按屏幕坐标选择复制/移动目标。 */
     fun receiveDroppedFile(path: String, screenX: Float, screenY: Float, onMoved: ((String) -> Unit)? = null) {
-        activeFilesPage?.panel?.receiveDroppedFile(path, screenX, screenY, onMoved)
+        fileAt(screenX.toInt(), screenY.toInt())?.receiveDroppedFile(path, screenX, screenY, onMoved)
     }
 
-    /** 外部分发的压缩包在当前标签页内置浏览。 */
-    fun openArchive(file: File, initialDirectory: String? = null) {
-        val panel = activeFilesPage?.panel ?: return
-        if (initialDirectory.isNullOrBlank()) panel.openArchive(file) else panel.openArchive(file, initialDirectory)
-    }
+
 
     init {
-        orientation = VERTICAL
+        orientation = HORIZONTAL
+        isBaselineAligned = false
         updateTabVisibility()
-        addView(tabRow, LayoutParams(-1, tabRow.rowHeight))
-        addView(host, LayoutParams(-1, 0, 1f))
+        primary.addView(tabRow, LayoutParams(-1, tabRow.rowHeight))
+        primary.addView(host, LayoutParams(-1, 0, 1f))
+        addView(primary, LayoutParams(0, -1, 1f))
         strip.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) { show(requireNotNull(slots.find { it.tab === tab })) }
             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
             override fun onTabReselected(tab: TabLayout.Tab) = Unit
         })
         addTab(initialTab)
+        if (mobile && splitHost == null && selectionMode == null) {
+            applySplitPreference(io.github.androiddesktop.DesktopCustomizationStore(activity).load().mobileFileSplit)
+        }
     }
 
     private fun addTab(transferred: FileTabTransfer? = null, directory: String? = null) {
@@ -220,13 +339,14 @@ class TabbedFileManagerPanel(
                 FileManagerPanel(activity, controller, dialogHost, onMessage, onOpenFile,
                     initialPath = transfer?.directory ?: directory ?: activeFilesPage?.panel?.locationPath?.takeIf { selectionMode != null }
                         ?: controller.sharedRoot.absolutePath,
-                    selectionMode = selectionMode).apply {
+                    selectionMode = selectionMode, inlineExtensions = inlineExtensions).apply {
                     setShortPickerLayout(shortPickerLayout)
                     setUltraCompactPickerLayout(ultraCompactPickerLayout)
                 },
             )
         }
         if (page is FilesTabPage) page.panel.applyBuiltinMode(displayMode)
+        windowStyle?.let { applyStyle(page, it) }
         val tab = strip.newTab()
         val label = TextView(activity).apply {
             maxLines = 1
@@ -315,6 +435,15 @@ class TabbedFileManagerPanel(
             add(KotlinDesignActionMenu.Item(8, activity.getString(R.string.files_tab_restore),
                 iconRes = R.drawable.ic_restore_24, enabled = closedDirectories.isNotEmpty(),
                 shortcut = "Ctrl+Shift+T") { restoreDirectory() })
+            if (selectionMode == null) {
+                val label = if (splitHost == null) "移到右栏" else "移到左栏"
+                add(KotlinDesignActionMenu.Item(23, label, iconRes = R.drawable.ic_view_grid_24) { splitHere(slot) })
+                if (splitHost != null || second != null) {
+                    add(KotlinDesignActionMenu.Item(24, "合并双栏", iconRes = R.drawable.ic_view_list_24) {
+                        (splitHost ?: this@TabbedFileManagerPanel).joinSplit()
+                    })
+                }
+            }
             if (selectionMode == null) add(KotlinDesignActionMenu.Item(3, activity.getString(R.string.files_tab_detach),
                 iconRes = R.drawable.ic_open_24) { detach(slot, chipScreenRect(slot)) })
             add(KotlinDesignActionMenu.Item(4, activity.getString(R.string.files_tab_close_left),
@@ -339,10 +468,13 @@ class TabbedFileManagerPanel(
         val last = slots.size == 1
         if (!last) slot.page.locationPath?.let { closedDirectories.addLast(it) }
         remove(slot, dispose = true)
-        if (last) onCloseWindow()
+        if (last) {
+            if (second != null) joinSplit() else onCloseWindow()
+        }
     }
 
-    private fun detach(slot: Slot, origin: RectF?) {
+    private fun detach(slot: Slot, origin: RectF?, bounds: android.graphics.Rect? = null,
+        receiver: TabbedFileManagerPanel? = null, split: Boolean = false) {
         val last = slots.size == 1
         val page = slot.page
         AppMotion.cancel(host)
@@ -359,8 +491,16 @@ class TabbedFileManagerPanel(
             }
         }
         remove(slot, dispose = false)
-        onDetachTab(transfer)
-        if (last) onCloseWindow()
+        transfer.dragBounds = bounds
+        when {
+            split -> openSplit(transfer)
+            receiver != null -> receiver.addTab(transfer)
+            else -> onDetachTab(transfer)
+        }
+        if (last) {
+            if (second != null && receiver === second) addTab()
+            else if (second != null) joinSplit() else onCloseWindow()
+        }
     }
 
     private fun remove(slot: Slot, dispose: Boolean) {
@@ -375,6 +515,8 @@ class TabbedFileManagerPanel(
         if (dispose) slot.page.dispose()
         if (slots.isEmpty()) host.removeAllViews()
     }
+
+    private val tabDrag = io.github.androiddesktop.TabWindowDrag(this)
 
     private fun installDrag(view: View, slot: Slot) {
         var downRawX = 0f
@@ -431,12 +573,23 @@ class TabbedFileManagerPanel(
                     if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
                     dragging = true
                     target.isPressed = false
+                    if (selectionMode == null && tabDrag.move(rawX, rawY, dx, dy, slot.page.title, slot.page.view)) {
+                        tabDrag.hint(if (splitZone(rawX, rawY)) "松开后移到另一栏" else slot.page.title)
+                        if (target.alpha != 0f) {
+                            settleNeighbors()
+                            targetIndex = slots.indexOf(slot)
+                        }
+                        target.alpha = 0f
+                        return@setOnTouchListener true
+                    }
                     // World-left stays anchored: captured layout-left + raw delta minus the chip's current layout-left.
-                    target.translationX = originLeft + dx - target.left
-                    target.translationY = dy
+                    val horizontal = abs(dx) > slop && abs(dx) > abs(dy)
+                    target.translationX = if (horizontal) originLeft + dx - target.left else 0f
+                    target.translationY = 0f
                     target.alpha = 0.82f
-                    targetIndex = (slots.indexOf(slot) + (target.translationX / unit).roundToInt()).coerceIn(0, slots.lastIndex)
-                    previewNeighbors(slot, targetIndex)
+                    val next = (slots.indexOf(slot) + (target.translationX / unit).roundToInt()).coerceIn(0, slots.lastIndex)
+                    if (targetIndex != next) previewNeighbors(slot, next)
+                    targetIndex = next
                     true
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> true
@@ -445,6 +598,7 @@ class TabbedFileManagerPanel(
                     activeId = -1
                     target.isPressed = false
                     target.removeCallbacks(armDrag)
+                    tabDrag.cancel()
                     clearVisuals(slot)
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     true
@@ -455,13 +609,40 @@ class TabbedFileManagerPanel(
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     if (activeId < 0) return@setOnTouchListener true
                     activeId = -1
-                    val dx = target.translationX; val dy = target.translationY
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
                     if (!dragging) {
                         clearVisuals(slot)
                         target.performClick()
                         return@setOnTouchListener true
                     }
-                    if (selectionMode == null && abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) {
+                    if (selectionMode == null) {
+                        val other = splitHost ?: second
+                        val across = other != null && tabDrag.overStrip(other.primary, event.rawX, event.rawY)
+                        if ((tabDrag.floating || abs(dy) > dp(52)) && (splitZone(event.rawX, event.rawY) || across)) {
+                            tabDrag.finish()
+                            settleNeighbors()
+                            splitHere(slot)
+                            return@setOnTouchListener true
+                        }
+                        val owner = (activity as? io.github.androiddesktop.MainActivity)?.widgetOwner
+                        val id = tabDrag.target(event.rawX, event.rawY)
+                        val peer = id?.let { owner?.fileManagerPanels?.get(it)?.paneAt(event.rawX.toInt(), event.rawY.toInt()) }
+                        if (peer != null && peer !== this@TabbedFileManagerPanel &&
+                            tabDrag.overStrip(peer.strip, event.rawX, event.rawY)) {
+                            tabDrag.finish()
+                            settleNeighbors()
+                            detach(slot, null, receiver = peer)
+                            if (id != null) owner?.focusColumn(id)
+                            return@setOnTouchListener true
+                        }
+                        tabDrag.move(event.rawX, event.rawY, dx, dy, slot.page.title, slot.page.view)
+                    }
+                    val bounds = tabDrag.finish()
+                    if (bounds != null) {
+                        settleNeighbors()
+                        detach(slot, null, bounds)
+                    } else if (selectionMode == null && abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) {
                         val origin = chipScreenRect(slot)
                         settleNeighbors()
                         detach(slot, origin)
@@ -475,6 +656,7 @@ class TabbedFileManagerPanel(
                     target.isPressed = false
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     activeId = -1
+                    tabDrag.cancel()
                     // Nothing is reordered during the drag, so cancellation only restores the visuals.
                     clearVisuals(slot)
                     true
@@ -499,8 +681,8 @@ class TabbedFileManagerPanel(
             if (chip.translationX != shift) {
                 AppMotion.cancel(chip)
                 if (AppMotion.reducedMotion(activity)) chip.translationX = shift
-                else chip.animate().translationX(shift).setDuration(AppMotion.duration(activity, 140))
-                    .setInterpolator(MotionTokens.EaseOut).start()
+                else chip.animate().translationX(shift).setDuration(AppMotion.duration(activity, 260))
+                    .setInterpolator(MotionTokens.Underdamped).start()
             }
         }
     }
@@ -513,7 +695,7 @@ class TabbedFileManagerPanel(
             AppMotion.cancel(chip)
             if (AppMotion.reducedMotion(activity)) { chip.translationX = 0f; chip.translationY = 0f; chip.alpha = 1f }
             else chip.animate().translationX(0f).translationY(0f).alpha(1f)
-                .setDuration(AppMotion.duration(activity, 140)).setInterpolator(MotionTokens.EaseOut).start()
+                .setDuration(AppMotion.duration(activity, 260)).setInterpolator(MotionTokens.Underdamped).start()
         }
     }
 
@@ -555,7 +737,7 @@ class TabbedFileManagerPanel(
                 chip.translationX = old.centerX() - now.centerX()
                 chip.translationY = old.centerY() - now.centerY()
                 chip.animate().translationX(0f).translationY(0f)
-                    .setDuration(AppMotion.duration(activity, 180)).setInterpolator(MotionTokens.EaseOut).start()
+                    .setDuration(AppMotion.duration(activity, 260)).setInterpolator(MotionTokens.Underdamped).start()
             }
         }
     }
@@ -569,11 +751,17 @@ class TabbedFileManagerPanel(
             (origin[0] + chip.width).toFloat(), (origin[1] + chip.height).toFloat())
     }
 
-    fun onHostResume() { slots.getOrNull(strip.selectedTabPosition)?.page?.onHostResume() }
+    fun onHostResume() {
+        slots.getOrNull(strip.selectedTabPosition)?.page?.onHostResume()
+        second?.onHostResume()
+    }
     fun updateInactiveDisplayMetrics(previous: android.util.DisplayMetrics, current: android.util.DisplayMetrics) {
+        second?.updateInactiveDisplayMetrics(previous, current)
         slots.filter { it.page.view.parent == null }.forEach { io.github.androiddesktop.UiDpiUpdater.update(it.page.view, previous, current) }
     }
     fun dispose() {
+        closeSplit()
+        tabDrag.cancel()
         AppMotion.cancel(host)
         slots.forEach { it.page.dispose() }
         activePage = null
@@ -584,6 +772,7 @@ class TabbedFileManagerPanel(
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (focusRight && second?.dispatchKeyEvent(event) == true) return true
         if (!mobile && event.action == KeyEvent.ACTION_DOWN && event.isCtrlPressed && !event.isAltPressed &&
             event.repeatCount == 0) {
             when (event.keyCode) {
@@ -629,6 +818,8 @@ class FileTabTransfer private constructor(
     val launchOriginRect: RectF?,
     internal val directory: String? = null,
 ) {
+    internal var dragBounds: android.graphics.Rect? = null
+
     internal constructor(directory: String) : this(null, null, null, directory)
 
     internal constructor(panel: FileManagerPanel, launchOriginRect: RectF? = null) :

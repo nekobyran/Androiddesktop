@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.os.Build
+import android.view.View
 import android.widget.LinearLayout
 
 internal const val WINDOW_DESKTOP = "desktop://backdrop"
@@ -10,7 +11,7 @@ internal fun DesktopSettingsPanel.addWindowAppearance(
     initial: String, select: (String) -> Unit, pick: () -> Unit, changed: () -> Unit,
 ) {
     val storage = WindowAppearanceStore(context)
-    val labels = linkedMapOf(WindowAppearanceStore.GLOBAL to ui("全部自有应用"))
+    val labels = linkedMapOf(WindowAppearanceStore.GLOBAL to ui("全局（含桌面选中图标）"))
     apps.forEach { labels[it.packageName] = it.label }
     labels.putIfAbsent(STAGE_PACKAGE, ui("台前调度"))
     val group = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -37,7 +38,7 @@ internal fun DesktopSettingsPanel.addWindowAppearance(
         group.addView(toggleRow(ui("模糊窗口背景"), ui("未选择壁纸时模糊下方桌面。"), look.blur, true) {
             save(look.copy(blur = it))
         })
-        group.addView(sliderRow(ui("窗口模糊半径"), look.radiusDp, 1, 40, " dp", 22) {
+        group.addView(sliderRow(ui(if (key.isEmpty()) "全局模糊半径" else "窗口模糊半径"), look.radiusDp, 1, 40, " dp", 22) {
             save(look.copy(radiusDp = it))
         })
         group.addView(actionRow(if (key.isEmpty()) ui("恢复默认窗口背景") else ui("跟随全局外观"),
@@ -85,4 +86,49 @@ internal fun DesktopSettingsPanel.addBlurControls(parent: LinearLayout, state: D
             update { copy(overviewPaper = overviewPaper.copy(blur = it)) }
         })
     }
+}
+
+internal fun DesktopSettingsPanel.addSurfaceMaterials(
+    parent: LinearLayout, state: DesktopCustomization, refresh: (String) -> Unit,
+) = with(parent) {
+    val defaults = DesktopCustomization.Default
+    fun surfaceLabel(value: DesktopSurfaceStyle): String = when (value) {
+        DesktopSurfaceStyle.Gaussian -> ui("高斯模糊")
+        DesktopSurfaceStyle.Acrylic -> ui("亚克力")
+        DesktopSurfaceStyle.Liquid -> ui("液态玻璃")
+        DesktopSurfaceStyle.Transparent -> ui("透明")
+        DesktopSurfaceStyle.Solid -> ui("不透明")
+    }
+    addView(sectionHeader(ui("区域背景")))
+    addView(choiceRow(ui("启动台材质"), DesktopSurfaceStyle.entries, state.launcherSurfaceStyle, ::surfaceLabel, default = defaults.launcherSurfaceStyle) { style ->
+        update { copy(launcherSurfaceStyle = style) }
+        refresh("启动台材质")
+    })
+    addView(choiceRow(ui("Dock材质"), DesktopSurfaceStyle.entries, state.dockSurfaceStyle, ::surfaceLabel, default = defaults.dockSurfaceStyle) { style ->
+        update { copy(dockSurfaceStyle = style) }
+        refresh("Dock材质")
+    })
+    val opacityRow = sliderRow(ui("Dock透明度"), state.dockOpacityPercent, 12, 100, "%", default = defaults.dockOpacityPercent) { update { copy(dockOpacityPercent = it) } }.apply {
+        visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
+    }
+    addView(opacityRow)
+    if (state.dockSurfaceStyle == DesktopSurfaceStyle.Liquid || state.launcherSurfaceStyle == DesktopSurfaceStyle.Liquid) {
+        addStudioSettings(parent, "Dock")
+    }
+    addView(choiceRow(ui("顶栏材质"), DesktopSurfaceStyle.entries, state.finderSurfaceStyle, ::surfaceLabel, default = defaults.finderSurfaceStyle) { style ->
+        update { copy(finderSurfaceStyle = style) }
+        refresh("顶栏材质")
+    })
+    if (state.finderSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "TopBar")
+    addView(sliderRow(ui("顶栏透明度"), state.finderOpacityPercent, 20, 100, "%", default = defaults.finderOpacityPercent) {
+        update { copy(finderOpacityPercent = it) }
+    })
+    addView(choiceRow(ui("底栏材质"), DesktopSurfaceStyle.entries, state.bottomBarSurfaceStyle, ::surfaceLabel, default = defaults.bottomBarSurfaceStyle) { style ->
+        update { copy(bottomBarSurfaceStyle = style) }
+        refresh("底栏材质")
+    })
+    if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "BottomBar")
+    addView(sliderRow(ui("底栏透明度"), state.bottomBarOpacityPercent, 20, 100, "%", default = defaults.bottomBarOpacityPercent) { update { copy(bottomBarOpacityPercent = it) } }.apply {
+        visibility = if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
+    })
 }

@@ -13,35 +13,27 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
-import android.text.InputType
 import android.text.TextUtils
 import android.util.AtomicFile
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
-import android.widget.ArrayAdapter
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
-import androidx.core.widget.doAfterTextChanged
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.checkbox.MaterialCheckBox
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
-import com.google.android.material.textfield.TextInputLayout
 import io.github.androiddesktop.DesktopDocumentRequest
 import io.github.androiddesktop.DesktopFeedback
 import io.github.androiddesktop.DesktopMaterialDialogAction
 import io.github.androiddesktop.DesktopMaterialDialogHandle
 import io.github.androiddesktop.DesktopMaterialDialogHost
 import io.github.androiddesktop.DesktopMaterialDialogSpec
-import io.github.androiddesktop.DesktopShape
 import io.github.androiddesktop.Material3Tokens
 import io.github.androiddesktop.R
 import io.github.androiddesktop.office.SelfOfficeFormats
@@ -177,7 +169,7 @@ class FileApplicationRouter(
                 FileOpenStrategy.BuiltinPresentation -> "Androiddesktop 演示文稿预览"
                 FileOpenStrategy.BuiltinLegacyOffice -> "Androiddesktop 旧版 Office 预览"
                 FileOpenStrategy.BuiltinEbook -> "Androiddesktop 电子书阅读"
-                else -> "Androiddesktop 压缩包浏览"
+                else -> "Androiddesktop 压缩"
             }
             listOf(
                 FileApplicationChoice(
@@ -424,10 +416,6 @@ class FileApplicationRouter(
             return
         }
         val specialStrategy = format?.strategy
-        if (!choose && specialStrategy != null && supportsSpecial(specialStrategy)) {
-            runSpecial(specialStrategy, sourceUri, builtinTitle(title, mimeType))
-            return
-        }
         load({
             val available = choices(title, resolvedMime)
             val saved = defaults().optString(extension(title))
@@ -439,6 +427,8 @@ class FileApplicationRouter(
             // 避免每次点开 PDF 都要求用户确认一次。
             val autoSingle = if (selected == null && saved.isEmpty() && available.size == 1) available.first() else null
             when {
+                !choose && saved.isEmpty() && specialStrategy != null && supportsSpecial(specialStrategy) ->
+                    runSpecial(specialStrategy, sourceUri, builtinTitle(title, mimeType))
                 !choose && selected != null && saved != "ask" -> launch(selected, file, uri, title, resolvedMime)
                 !choose && autoSingle != null -> launch(autoSingle, file, uri, title, resolvedMime)
                 else -> showChoices(available, file, uri, title, resolvedMime)
@@ -577,7 +567,7 @@ class FileApplicationRouter(
         return runCatching {
             iconCache.get(choice.id)?.let { return it }
             val component = ComponentName.unflattenFromString(choice.id) ?: return@runCatching null
-            activity.packageManager.getActivityInfo(component, 0).loadIcon(activity.packageManager)
+            io.github.androiddesktop.DesktopAppearance.icon(activity.packageManager.getActivityInfo(component, 0).loadIcon(activity.packageManager))
         }.getOrNull()?.also { iconCache.put(choice.id, it) }
     }
 
@@ -610,71 +600,13 @@ class FileApplicationRouter(
         } catch (error: Exception) { showError(error) }
     }
 
-    fun showSettings() {
-        val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val suffixes = FileFormatRegistry.allExtensions
-        val suffix = MaterialAutoCompleteTextView(activity).apply {
-            setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, suffixes)); setText("pdf", false)
-            contentDescription = "文件后缀"; inputType = InputType.TYPE_CLASS_TEXT; imeOptions = EditorInfo.IME_ACTION_DONE
-        }
-        val application = MaterialAutoCompleteTextView(activity).apply { keyListener = null; contentDescription = "默认打开应用" }
-        val status = TextView(activity).apply { setTextColor(Material3Tokens.OnSurfaceVariant); textSize = 12f }
-        fun field(hintText: String, input: MaterialAutoCompleteTextView) = TextInputLayout(activity, null,
-            com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
-            hint = hintText; endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
-            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        val suffixField = field("文件后缀", suffix)
-        content.addView(suffixField)
-        val query = MaterialButton(activity).apply { text = "查询此后缀"; isAllCaps = false }
-        content.addView(query)
-        content.addView(field("默认打开应用", application)); content.addView(status)
-        var generation = 0
-        var available = emptyList<FileApplicationChoice>()
-        var loadedSuffix: String? = null
-        suffix.doAfterTextChanged {
-            generation++
-            loadedSuffix = null
-            application.isEnabled = false
-            status.text = "请查询此后缀后选择默认应用。"
-        }
-        fun refresh() {
-            val current = suffix.text.toString().trim().removePrefix(".").lowercase(Locale.ROOT)
-            if (current.isEmpty() || current.any { it.isWhitespace() || it == '/' || it == '\\' }) { suffixField.error = "请输入有效的文件后缀"; return }
-            suffixField.error = null; suffix.setText(current, false)
-            val version = ++generation
-            application.isEnabled = false; status.text = "正在读取可用应用…"
-            // The settings list queries installed handlers for the chosen suffix, so it needs the
-            // same MIME the open path would use for a file carrying that suffix.
-            load({ choices("file.$current", mimeType("file.$current")) to defaults().optString(current) }) { (handlers, id) ->
-                if (version == generation) {
-                    loadedSuffix = current
-                    available = listOf(FileApplicationChoice("ask", "每次询问")) + handlers
-                    application.setAdapter(ArrayAdapter(activity, android.R.layout.simple_dropdown_item_1line, available.map { it.label }))
-                    application.setText(
-                        available.find { it.id == id }?.label
-                            ?: handlers.firstOrNull { it.builtin != null || it.special != null }?.label
-                            ?: "每次询问",
-                        false,
-                    )
-                    application.isEnabled = true; status.text = "选择后自动保存，仅影响 .${current} 文件。"
-                }
-            }
-        }
-        suffix.setOnItemClickListener { _, _, _, _ -> refresh() }
-        query.setOnClickListener { refresh() }
-        suffix.setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { refresh(); true } else false }
-        application.setOnItemClickListener { _, _, position, _ ->
-            val current = loadedSuffix ?: return@setOnItemClickListener
-            val selected = available[position]
-            val version = generation
-            load({ saveDefault(current, selected.id) }) {
-                if (version == generation) status.text = ".${current} → ${selected.label}"
-            }
-        }
-        dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(title = "默认打开应用", content = content,
-            positiveAction = DesktopMaterialDialogAction("done", "完成"), onDismiss = { generation++ }))
-        refresh()
+    fun addSettings(parent: LinearLayout) {
+        parent.addView(FileAssociationList(activity, this))
+    }
+
+    internal fun queryAssociation(extension: String, handler: String?,
+                                  ready: (Pair<String, List<FileApplicationChoice>>) -> Unit) {
+        load({ associations(extension, handler) }, ready)
     }
 
     private fun showError(error: Throwable) = dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(title = "无法打开文件",

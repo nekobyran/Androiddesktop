@@ -93,7 +93,7 @@ object FileFormatRegistry {
 
     /** ZIP 容器、TAR、TAR.GZ/TGZ、TAR.BZ2/TBZ/TBZ2、TAR.XZ/TXZ、GZIP/BZIP2/XZ、7z 与单卷 RAR 均由内置解压器处理。 */
     val builtinArchiveExtensions =
-        setOf("zip", "zipx", "jar", "war", "cbz", "tar", "tar.gz", "tgz", "tar.bz2", "tbz", "tbz2", "tar.xz", "txz", "gz", "bz2", "xz", "7z", "rar")
+        setOf("enc", "zip", "zipx", "jar", "war", "cbz", "tar", "tar.gz", "tgz", "tar.bz2", "tbz", "tbz2", "tar.xz", "txz", "gz", "bz2", "xz", "7z", "rar")
 
     private fun spec(
         family: FileFamily,
@@ -168,9 +168,11 @@ object FileFormatRegistry {
         spec(FileFamily.Video, "video/*", ICON_VIDEO, FileOpenStrategy.BuiltinMedia, videoExtensions),
 
         // ——— 压缩包 ———
+        spec(FileFamily.Archive, "application/octet-stream",
+            ICON_GENERIC, FileOpenStrategy.BuiltinArchive, setOf("enc")),
         spec(FileFamily.Archive, "application/zip",
             ICON_GENERIC, FileOpenStrategy.BuiltinArchive,
-            builtinArchiveExtensions - setOf("tar", "tar.gz", "tgz", "tar.bz2", "tbz", "tbz2", "tar.xz", "txz", "gz", "bz2", "xz", "7z", "rar")),
+            builtinArchiveExtensions - setOf("enc", "tar", "tar.gz", "tgz", "tar.bz2", "tbz", "tbz2", "tar.xz", "txz", "gz", "bz2", "xz", "7z", "rar")),
         spec(FileFamily.Archive, "application/x-tar",
             ICON_GENERIC, FileOpenStrategy.BuiltinArchive,
             setOf("tar", "tar.gz", "tgz", "tar.bz2", "tbz", "tbz2", "tar.xz", "txz")),

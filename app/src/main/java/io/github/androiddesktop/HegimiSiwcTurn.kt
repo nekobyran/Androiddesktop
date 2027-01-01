@@ -32,6 +32,7 @@ internal class HegimiSiwcTurn(
         if (config.model.isBlank() || config.accountId != account.activeAccountId())
             return result(error = "请先从当前 ChatGPT 账号刷新并选择模型。")
         var input = JSONArray()
+        val transientFrames = mutableListOf<JSONObject>()
         history.filter { it.role == "user" || it.role == "assistant" }.forEach { item ->
             input.put(message(item.role, item.text, if (config.imageInput && item.role == "user") item.images else emptyList()))
         }
@@ -50,8 +51,11 @@ internal class HegimiSiwcTurn(
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 val tools = if (imageInspection) JSONArray() else toolDefinitions()
                 val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
-                val request = JSONObject().put("model", config.model).put("instructions", instructions)
-                    .put("input", input).put("store", responseSpec.getBoolean("store"))
+                val live=controls?.live?.takeUnless { imageInspection }?.read()
+                val outgoing=live?.prepend(input) { message("user",it,emptyList()) } ?: input
+                val request = JSONObject().put("model", config.model)
+                    .put("instructions",listOfNotNull(instructions,live?.system).joinToString("\n\n"))
+                    .put("input", outgoing).put("store", responseSpec.getBoolean("store"))
                     .put("stream", responseSpec.getBoolean("stream"))
                     .put("include", JSONArray().put("reasoning.encrypted_content"))
                 if (config.reasoningEffort.isNotEmpty())
@@ -63,11 +67,13 @@ internal class HegimiSiwcTurn(
                     .put("description", responseSpec.getJSONObject("namespace").getString("description"))
                     .put("tools", tools)))
                 val response = HegimiRetry.request(emit) { forward -> execute(request, forward) }
+                transientFrames.forEach { it.put("content", "已查看上一批窗口画面") }
+                transientFrames.clear()
                 if (imageInspection) record(AgentEngine.Step("image_views", "查看了 ${images.size} 张图片", images = images))
                 account.clearResponseError()
                 response.optJSONObject("usage")?.let { usage ->
                     val used = (usage.opt("total_tokens") as? Number)?.toLong()
-                    if (used != null) onUsage(AgentEngine.ContextUsage(used))
+                    if (used != null) onUsage(AgentEngine.ContextUsage(used, breakdown=HegimiTurnStats.breakdown(usage)))
                 }
                 val output = response.getJSONArray("output")
                 val calls = ArrayList<JSONObject>()
@@ -114,6 +120,12 @@ internal class HegimiSiwcTurn(
                     record(AgentEngine.Step("tool_result", value, call.name, callId = call.id))
                     input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace.takeUnless { codex })
                         .put("call_id", call.id).put("output", value))
+                    val frames = HegimiWindowVision.frames(call.name, value, config, extensions)
+                    if (frames.isNotEmpty()) {
+                        val pictures = message("user", "目标窗口的最新画面", frames)
+                        transientFrames.add(pictures)
+                        input.put(pictures)
+                    }
                     if (call.images.isNotEmpty()) {
                         record(AgentEngine.Step("image_views", "查看了 " + call.images.size + " 张图片", images = call.images))
                         input.put(message("user", "以下是刚才请求查看的图片。", call.images))
@@ -218,6 +230,7 @@ internal class HegimiSiwcTurn(
             conn.inputStream.readHegimiEvents { data ->
                 val event = JSONObject(data)
                 when (event.optString("type")) {
+                    "codex.rate_limits" -> account.updateUsageEvent(conn, event)
                     "response.output_text.delta" -> {
                         val delta = event.getString("delta")
                         if (delta.isNotEmpty()) forward(AgentEngine.Step("assistant_delta", delta))

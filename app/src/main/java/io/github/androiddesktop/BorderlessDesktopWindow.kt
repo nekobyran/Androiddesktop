@@ -57,8 +57,15 @@ class BorderlessDesktopWindow(
     private val minWidthPx get() = dp(if (fitMediaWindow) 48 else 280)
     private val minHeightPx get() = dp(if (fitMediaWindow) 48 else 170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var appRadiusDp = DesktopShape.RADIUS_DP
     internal var updateBackdrop: ((DesktopCustomization) -> Unit)? = null
-    internal var hasWindowBlur = false
+    internal var backdropBlur: View? = null
+    private var recordingForeground = false
+
+    override fun drawChild(canvas: android.graphics.Canvas, child: View, drawingTime: Long): Boolean {
+        if (recordingForeground && child === backdropBlur) return false
+        return super.drawChild(canvas, child, drawingTime)
+    }
     private val contentHost = WindowEffectContent(context)
     private var backdropNode: android.graphics.RenderNode? = null
     private val backdropReaders = mutableSetOf<Int>()
@@ -88,10 +95,14 @@ class BorderlessDesktopWindow(
             return
         }
         node.setPosition(0, 0, width, height)
+        // A shared node must never include another window's backdrop, even after z-order changes.
+        backdropBlur?.let { super.drawChild(canvas, it, drawingTime) }
         val recording = node.beginRecording()
+        recordingForeground = true
         try {
             super.dispatchDraw(recording)
         } finally {
+            recordingForeground = false
             node.endRecording()
         }
         canvas.drawRenderNode(node)
@@ -107,17 +118,24 @@ class BorderlessDesktopWindow(
     override fun onDrawForeground(canvas: android.graphics.Canvas) {
         super.onDrawForeground(canvas)
         val frame = triggerFrame ?: return
-        if (canResize) frame.draw(canvas, width, height, edgeHitPx, resizeTrigger.blur, handleHalfWidth, handleHitHeight)
+        if (!canResize) return
+        val saved = canvas.save()
+        forEachTitleControl { left, top, right, bottom ->
+            frame.excludeControl(canvas, left, top, right, bottom)
+        }
+        frame.draw(canvas, width, height, edgeHitPx, resizeTrigger.blur,
+            if (handle.visibility == View.VISIBLE) handleHalfWidth else 0, handleHitHeight)
+        canvas.restoreToCount(saved)
     }
     private val chromeHeightPx get() = dp(titleBarHeightDp.coerceIn(32, 72))
     private var mediaToolsVisible = true
     fun contentTopInsetPx(): Int =
         if (chromeStyle == DesktopWindowChromeStyle.TitleBar && mediaToolsVisible &&
-            !mobileFullscreenActive && dialogChromeVisible) chromeHeightPx else 0
+            !fullscreen && !mobileFullscreenActive && dialogChromeVisible) chromeHeightPx else 0
     private var mobileFullscreenActive = false
     private var dialogChromeVisible = true
     private val handle = FrameLayout(context)
-    private var titleBar: View? = null
+    private var titleBar: LinearLayout? = null
     private var titleIcon: ImageView? = null
     private var titleEffects: WindowTitleEffects? = null
     private var fullscreenButton: ImageButton? = null
@@ -175,7 +193,10 @@ class BorderlessDesktopWindow(
         background = if (dialogStyle) {
             Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
         } else {
-            Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP))
+            android.graphics.drawable.GradientDrawable().apply {
+                setColor(Material3Tokens.SurfaceContainer)
+                cornerRadius = dp(appRadiusDp).toFloat()
+            }
         }
         clipToOutline = true
 
@@ -314,7 +335,7 @@ class BorderlessDesktopWindow(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun buildTitleBar(): View = LinearLayout(context).apply {
+    private fun buildTitleBar(): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12), 0, dp(8), 0)
@@ -402,11 +423,28 @@ class BorderlessDesktopWindow(
         )
     }
 
+    internal fun setWindowCorners(radiusDp: Int) {
+        if (dialogStyle) return
+        appRadiusDp = radiusDp
+        fitWindowContent()
+    }
+
+    private fun applyCorners(edge: Boolean) {
+        if (dialogStyle) return
+        val radius = if (edge) 0f else dp(appRadiusDp).toFloat()
+        val frame = background as? android.graphics.drawable.GradientDrawable
+        frame?.cornerRadius = radius
+        val content = contentHost.getChildAt(0)
+        (content?.background as? android.graphics.drawable.GradientDrawable)?.cornerRadius = 0f
+        content?.invalidateOutline()
+        invalidateOutline()
+    }
+
     internal fun visibleCornerRadius(): Float {
         if (fullscreen || mobileFullscreenActive) return 0f
         val outline = background as? android.graphics.drawable.GradientDrawable
         val frame = outline?.cornerRadius ?: DesktopShape.px(context).toFloat()
-        if (outline?.alpha != 0) return frame
+        if (!dialogStyle || outline?.alpha != 0) return frame
         val content = contentHost.getChildAt(0)
         val inner = content?.background as? android.graphics.drawable.GradientDrawable
         return if (content?.clipToOutline == true && inner != null) maxOf(frame, inner.cornerRadius) else frame
@@ -557,10 +595,6 @@ class BorderlessDesktopWindow(
         if (mobileFullscreenActive == value) return
         mobileFullscreenActive = value
         if (!value) contentHost.setPadding(0, 0, 0, 0)
-        background = Material3Tokens.surface(
-            Material3Tokens.SurfaceContainer,
-            if (value) 0 else dp(DesktopShape.RADIUS_DP),
-        )
         invalidate()
         fitWindowContent()
         updateImmersiveControls()
@@ -574,7 +608,8 @@ class BorderlessDesktopWindow(
             params.topMargin = inset
             contentHost.layoutParams = params
         }
-        contentHost.getChildAt(0)?.clipToOutline = !edge
+        applyCorners(edge)
+        contentHost.getChildAt(0)?.clipToOutline = !edge && dialogStyle
         clipToOutline = !edge
     }
 
@@ -593,7 +628,7 @@ class BorderlessDesktopWindow(
         val showTitle = contentTopInsetPx() > 0
         titleBar?.visibility = if (showTitle) View.VISIBLE else View.GONE
         titleEffects?.let { it.visibility = if (showTitle && it.hasEffects()) View.VISIBLE else View.GONE }
-        handle.visibility = if (visible && chromeStyle == DesktopWindowChromeStyle.Handle) View.VISIBLE else View.GONE
+        handle.visibility = if (visible && (fullscreen || chromeStyle == DesktopWindowChromeStyle.Handle)) View.VISIBLE else View.GONE
     }
 
     fun setFreeformEnabled(value: Boolean) {
@@ -697,6 +732,8 @@ class BorderlessDesktopWindow(
                     resizeDownRawX = event.rawX
                     resizeDownRawY = event.rawY
                     resizeStartBounds = currentBounds()
+                    // Claim the strip before the title schedules a long press or starts moving.
+                    if (titleBar?.visibility == View.VISIBLE && event.y < topResizeStripPx) return true
                 }
             }
             MotionEvent.ACTION_MOVE -> if (pendingResizeEdges != 0 && resizeIntent(event)) {
@@ -881,10 +918,27 @@ class BorderlessDesktopWindow(
         return super.onResolvePointerIcon(event, pointerIndex)
     }
 
+    private val topResizeStripPx get() = minOf(edgeHitPx, dp(WindowResizeTrigger.MIN_DP))
+
+    private inline fun forEachTitleControl(exclude: (Int, Int, Int, Int) -> Unit) {
+        val bar = titleBar ?: return
+        if (bar.visibility != View.VISIBLE) return
+        for (index in 0 until bar.childCount) {
+            val child = bar.getChildAt(index)
+            if (child.visibility != View.VISIBLE) continue
+            // Only the draggable title gives up its top strip. Buttons keep their full bounds.
+            val top = if (child is ImageButton) child.top else child.top + topResizeStripPx
+            exclude(bar.left + child.left, bar.top + top, bar.left + child.right, bar.top + child.bottom)
+        }
+    }
+
     private fun detectResizeEdges(localX: Float, localY: Float): Int {
+        forEachTitleControl { left, top, right, bottom ->
+            if (localX >= left && localX < right && localY >= top && localY < bottom) return 0
+        }
         var result = 0
         val edge = edgeHitPx
-        val inHandleZone = localY <= handleHitHeight && abs(localX - width / 2f) <= handleHalfWidth
+        val inHandleZone = handle.visibility == View.VISIBLE && localY <= handleHitHeight && abs(localX - width / 2f) <= handleHalfWidth
         if (localX <= edge) result = result or EDGE_LEFT
         if (localX >= width - edge) result = result or EDGE_RIGHT
         if (localY <= edge && !inHandleZone) result = result or EDGE_TOP

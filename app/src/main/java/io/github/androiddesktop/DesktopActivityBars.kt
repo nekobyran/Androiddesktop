@@ -38,6 +38,7 @@ internal class DesktopActivityBarsState {
     var navigation: MobileNavigation? = null
     val recordings = mutableMapOf<Int, DesktopCapturePanel.RecordingStatus>()
     var chromeSuppressedByShell = false
+    var mobileHomeFocus = false
     var startMenuBackdrop: StartMenuAttachedBackdrop? = null
     lateinit var scaleValueView: TextView
     var bottomBarIdentitySignature: List<String> = emptyList()
@@ -333,7 +334,7 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
                 it.bar.visibility = if (chromeSuppressedByShell) View.GONE else View.VISIBLE
                 it.refresh()
             }
-            val suppressed = chromeSuppressedByShell || compactPickerExpanded || fullscreenFront
+            val suppressed = chromeSuppressedByShell || (mobileHomeFocus && customization.mobileDockActive) || compactPickerExpanded || fullscreenFront
             chromeSuppressed = suppressed
             if (suppressed) {
                 bottomBarInfo?.dismiss()
@@ -345,9 +346,7 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
                 dockIdleHideToken += 1
                 desktopChromeViews().forEach { view ->
                     if (view is DesktopTopBarLayout) {
-                        val keepBar = fullscreenFront && !chromeSuppressedByShell &&
-                            !compactPickerExpanded && customization.finderEnabled && desktopWindowModeActive()
-                        view.setChromeShown(keepBar)
+                        view.setChromeShown(false)
                         return@forEach
                     }
                     view.animate().cancel()

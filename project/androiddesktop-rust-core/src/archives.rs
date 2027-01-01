@@ -160,9 +160,57 @@ fn collect(
     Ok(())
 }
 
+struct ArchiveInput<'a, 'p> {
+    file: File,
+    done: &'a mut u64,
+    total: u64,
+    progress: &'a mut Progress<'p>,
+}
+
+impl Read for ArchiveInput<'_, '_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let bytes = self.file.read(buffer)?;
+        *self.done += bytes as u64;
+        if !(self.progress)(*self.done, self.total) {
+            return Err(std::io::Error::other("操作已取消"));
+        }
+        Ok(bytes)
+    }
+}
+
+fn write_tar<W: Write>(
+    output: W,
+    entries: &[(PathBuf, String, bool, u64)],
+    total: u64,
+    progress: &mut Progress<'_>,
+) -> ArchiveResult<W> {
+    let mut tar = tar::Builder::new(output);
+    let mut done = 0;
+    for (path, name, directory, size) in entries {
+        checked_progress(progress, done, total)?;
+        if *directory {
+            tar.append_dir(name, path).map_err(error)?;
+        } else {
+            let file = File::open(path).map_err(error)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_metadata(&file.metadata().map_err(error)?);
+            header.set_size(*size);
+            let input = ArchiveInput { file, done: &mut done, total, progress };
+            let before = *input.done;
+            tar.append_data(&mut header, name, input.take(*size)).map_err(error)?;
+            if done - before != *size {
+                return Err(format!("读取时文件长度发生变化：{name}"));
+            }
+        }
+    }
+    tar.into_inner().map_err(error)
+}
+
 fn create(
     sources: &[PathBuf],
     destination: &Path,
+    level: u32,
+    password: &str,
     progress: &mut Progress<'_>,
 ) -> ArchiveResult<()> {
     let parent = destination
@@ -196,34 +244,110 @@ fn create(
         .sum();
     checked_progress(progress, 0, total)?;
     let mut pending = PendingFile::new_in(&parent).map_err(error)?;
-    {
-        let mut writer = ZipWriter::new(&mut pending.file);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        let mut done = 0;
-        for (path, name, directory, _) in entries {
-            checked_progress(progress, done, total)?;
-            if directory {
-                writer
-                    .add_directory(format!("{name}/"), options)
-                    .map_err(error)?;
-            } else {
-                writer.start_file(name, options).map_err(error)?;
-                copy_progress(
-                    &mut File::open(path).map_err(error)?,
-                    &mut writer,
-                    &mut done,
-                    total,
-                    progress,
-                )?;
-            }
+    match format(&target)? {
+        Format::Stream(_) if !password.is_empty() => {
+            return Err("仅 ZIP 和 7z 支持密码加密".into());
         }
-        writer.finish().map_err(error)?;
+        Format::Stream(StreamFormat::Tar(Some(Compression::Bzip2))) => {
+            let encoder = bzip2::write::BzEncoder::new(
+                &mut pending.file,
+                bzip2::Compression::new(level.max(1)),
+            );
+            write_tar(encoder, &entries, total, progress)?.finish().map_err(error)?;
+        }
+        Format::Stream(StreamFormat::Tar(Some(Compression::Xz))) => {
+            let mut options = lzma_rust2::XzOptions::with_preset(level);
+            // Limit the encoder dictionary on mobile devices.
+            options.lzma_options.dict_size = options.lzma_options.dict_size.min(16 << 20);
+            let encoder = lzma_rust2::XzWriter::new(&mut pending.file, options).map_err(error)?;
+            write_tar(encoder, &entries, total, progress)?.finish().map_err(error)?;
+        }
+        Format::SevenZ => {
+            use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+            use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+            reject_sevenz_volume(&target)?;
+            let mut writer = ArchiveWriter::new(&mut pending.file).map_err(error)?;
+            let methods = || {
+                let mut options = Lzma2Options::from_level(level);
+                if level > 7 {
+                    options.set_dictionary_size(16 << 20);
+                }
+                let mut methods = Vec::new();
+                if !password.is_empty() {
+                    methods.push(AesEncoderOptions::new(Password::from(password)).into());
+                }
+                methods.push(options.into());
+                methods
+            };
+            let mut done = 0;
+            for (path, name, directory, _) in entries {
+                checked_progress(progress, done, total)?;
+                if directory {
+                    writer.push_archive_entry(ArchiveEntry::new_directory(&name), None::<File>)
+                        .map_err(error)?;
+                } else {
+                    let input = ArchiveInput {
+                        file: File::open(path).map_err(error)?,
+                        done: &mut done,
+                        total,
+                        progress,
+                    };
+                    writer.set_content_methods(methods());
+                    writer.push_archive_entry(ArchiveEntry::new_file(&name), Some(input))
+                        .map_err(error)?;
+                }
+            }
+            // Generate independent salt and IV for the encrypted header.
+            writer.set_content_methods(methods());
+            writer.finish().map_err(error)?;
+        }
+        Format::Stream(StreamFormat::Tar(None)) => {
+            write_tar(&mut pending.file, &entries, total, progress)?;
+        }
+        Format::Stream(StreamFormat::Tar(Some(Compression::Gzip))) => {
+            let encoder = flate2::write::GzEncoder::new(&mut pending.file, flate2::Compression::new(level));
+            write_tar(encoder, &entries, total, progress)?.finish().map_err(error)?;
+        }
+        Format::Zip => {
+            let mut writer = ZipWriter::new(&mut pending.file);
+            let options = if level == 0 {
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)
+            } else {
+                SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated)
+                    .compression_level(Some(i64::from(level)))
+            };
+            let mut done = 0;
+            for (path, name, directory, _) in entries {
+                checked_progress(progress, done, total)?;
+                if directory {
+                    writer
+                        .add_directory(format!("{name}/"), options)
+                        .map_err(error)?;
+                } else {
+                    let file_options = if password.is_empty() {
+                        options
+                    } else {
+                        options.with_aes_encryption(zip::AesMode::Aes256, password)
+                    };
+                    writer.start_file(name, file_options).map_err(error)?;
+                    copy_progress(
+                        &mut File::open(path).map_err(error)?,
+                        &mut writer,
+                        &mut done,
+                        total,
+                        progress,
+                    )?;
+                }
+            }
+            writer.finish().map_err(error)?;
+        }
+        _ => return Err("仅支持创建 ZIP、7z、TAR、TAR.GZ、TAR.BZ2 和 TAR.XZ".into()),
     }
     checked_progress(progress, total, total)?;
     pending
         .persist_noclobber(&target)
-        .map_err(|e| format!("无法创建 ZIP（目标可能已存在）：{e}"))?;
+        .map_err(|e| format!("无法创建压缩包（目标可能已存在）：{e}"))?;
     Ok(())
 }
 
@@ -246,12 +370,14 @@ fn open_archive(path: &Path) -> ArchiveResult<ZipArchive<File>> {
     ZipArchive::new(File::open(path).map_err(error)?).map_err(error)
 }
 
-fn list_zip(path: &Path, progress: &mut Progress<'_>) -> ArchiveResult<Vec<Entry>> {
+fn list_zip(path: &Path, progress: &mut Progress<'_>) -> ArchiveResult<Listing> {
+    let mut encrypted = false;
     let mut archive = open_archive(path)?;
     let mut entries = Vec::new();
     for index in 0..archive.len() {
         checked_progress(progress, 0, 0)?;
-        let item = archive.by_index(index).map_err(error)?;
+        let item = archive.by_index_raw(index).map_err(error)?;
+        encrypted |= item.encrypted();
         safe_name(item.name(), item.enclosed_name())?;
         if item
             .unix_mode()
@@ -265,7 +391,7 @@ fn list_zip(path: &Path, progress: &mut Progress<'_>) -> ArchiveResult<Vec<Entry
             size: item.size(),
         });
     }
-    Ok(entries)
+    Ok(Listing { entries, encrypted, solid: false })
 }
 
 fn check_path(root: &Path, relative: &Path, directory: bool) -> ArchiveResult<()> {
@@ -309,6 +435,7 @@ fn ensure_directories(root: &Path, relative: &Path) -> ArchiveResult<()> {
 
 fn extract_zip(
     path: &Path,
+    password: &str,
     destination: &Path,
     selected: Option<&str>,
     progress: &mut Progress<'_>,
@@ -324,7 +451,7 @@ fn extract_zip(
     let mut total = 0u64;
     for index in 0..archive.len() {
         checked_progress(progress, 0, 0)?;
-        let item = archive.by_index(index).map_err(error)?;
+        let item = archive.by_index_raw(index).map_err(error)?;
         let relative = safe_name(item.name(), item.enclosed_name())?;
         if item
             .unix_mode()
@@ -334,6 +461,9 @@ fn extract_zip(
         }
         if selected.is_some_and(|name| name != item.name()) {
             continue;
+        }
+        if item.encrypted() && password.is_empty() {
+            return Err("压缩包已加密，需要密码".into());
         }
         let directory = item.is_dir();
         if names.insert(relative.clone(), directory).is_some() {
@@ -372,7 +502,12 @@ fn extract_zip(
         check_path(&root, &relative, false)?;
         let target = root.join(&relative);
         let mut pending = PendingFile::new_in(&root.join(parent)).map_err(error)?;
-        let mut item = archive.by_index(index).map_err(error)?;
+        let mut item = archive.by_index_decrypt(index, password.as_bytes()).map_err(|e| {
+            match e {
+                zip::result::ZipError::InvalidPassword => "密码错误或加密数据已损坏".to_owned(),
+                other => error(other),
+            }
+        })?;
         copy_progress(&mut item, &mut pending.file, &mut done, total, progress)
             .map_err(|e| format!("{e}；已完成的解压文件会保留"))?;
         checked_progress(progress, done, total)?;
@@ -915,7 +1050,7 @@ fn list(
     progress: &mut Progress<'_>,
 ) -> ArchiveResult<Listing> {
     match format(path)? {
-        Format::Zip => Ok(Listing::new(list_zip(path, progress)?)),
+        Format::Zip => list_zip(path, progress),
         Format::Stream(StreamFormat::Tar(compression)) => {
             Ok(Listing::new(tar_entries(path, compression, progress)?))
         }
@@ -1029,7 +1164,7 @@ fn extract(
     progress: &mut Progress<'_>,
 ) -> ArchiveResult<()> {
     match format(path)? {
-        Format::Zip => extract_zip(path, destination, selected, progress),
+        Format::Zip => extract_zip(path, password, destination, selected, progress),
         Format::Stream(stream) => extract_streams(path, destination, selected, stream, progress),
         Format::SevenZ => extract_sevenz(path, destination, selected, password, progress),
     }
@@ -1065,7 +1200,12 @@ fn command(request: &str, progress: &mut Progress<'_>) -> ArchiveResult<String> 
             if sources.is_empty() && request.get("allowEmpty").and_then(Value::as_bool) != Some(true) {
                 return Err("请选择要压缩的文件".into());
             }
-            create(&sources, Path::new(field("destination")?), progress)?;
+            let password = request.get("password").and_then(Value::as_str).unwrap_or("");
+            let level = request.get("level").and_then(Value::as_u64).unwrap_or(6);
+            if level > 9 {
+                return Err("压缩级别应为 0 到 9".into());
+            }
+            create(&sources, Path::new(field("destination")?), level as u32, password, progress)?;
             Ok("{}".into())
         }
         "extract" => {
@@ -1307,7 +1447,7 @@ mod tests {
         let source = scan_fixture(temp.path());
         let archive = temp.path().join("archive.zip");
         let mut scans = 0;
-        let result = create(&[source], &archive, &mut |_, total| {
+        let result = create(&[source], &archive, 6, "", &mut |_, total| {
             if total == 0 {
                 scans += 1;
                 scans < 3
@@ -1324,7 +1464,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = scan_fixture(temp.path());
         let archive = temp.path().join("archive.zip");
-        create(&[source], &archive, &mut |_, _| true).unwrap();
+        create(&[source], &archive, 6, "", &mut |_, _| true).unwrap();
         let request = json!({"action": "list", "archive": archive.to_str().unwrap()});
         let mut scans = 0;
         assert!(command(&request.to_string(), &mut |_, _| {
@@ -1339,7 +1479,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = scan_fixture(temp.path());
         let archive = temp.path().join("archive.zip");
-        create(&[source], &archive, &mut |_, _| true).unwrap();
+        create(&[source], &archive, 6, "", &mut |_, _| true).unwrap();
         let output = temp.path().join("output");
         std::fs::create_dir(&output).unwrap();
         let mut scans = 0;
@@ -1360,7 +1500,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = scan_fixture(temp.path());
         let archive = temp.path().join("archive.zip");
-        create(&[source], &archive, &mut |_, _| true).unwrap();
+        create(&[source], &archive, 6, "", &mut |_, _| true).unwrap();
         let output = temp.path().join("output");
         std::fs::create_dir(&output).unwrap();
         assert!(extract(&archive, &output, None, "", &mut |done, total| {
@@ -1377,7 +1517,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = scan_fixture(temp.path());
         let archive = temp.path().join("archive.zip");
-        assert!(create(&[source], &archive, &mut |done, total| {
+        assert!(create(&[source], &archive, 6, "", &mut |done, total| {
             total == 0 || done == 0
         })
         .is_err());
@@ -1392,7 +1532,7 @@ mod tests {
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("hello.txt"), b"hello").unwrap();
         let archive = temp.path().join("archive.zip");
-        create(&[source], &archive, &mut |_, _| true).unwrap();
+        create(&[source], &archive, 6, "", &mut |_, _| true).unwrap();
         let entries = list(&archive, "", &mut |_, _| true).unwrap().entries;
         assert!(entries.iter().any(|entry| entry.name == "folder/hello.txt"));
         let output = temp.path().join("output");
@@ -1422,7 +1562,7 @@ mod tests {
         let source = temp.path().join("source.txt");
         std::fs::write(&source, b"data").unwrap();
         let cancelled = temp.path().join("cancelled.zip");
-        assert!(create(&[source], &cancelled, &mut |_, _| false).is_err());
+        assert!(create(&[source], &cancelled, 6, "", &mut |_, _| false).is_err());
         assert!(!cancelled.exists());
     }
 }

@@ -94,17 +94,28 @@ class NekoAgentWorkspace(
         "asw_install", "asw_install_pcl2", "open_pcl2",
     )
 
-    fun toolStart(sessionId: String, name: String, args: JSONObject, callId: String = "") {
+    /** Capture the process identity before a final poll retires it. View work stays on the main queue. */
+    fun startRecord(sessionId:String, step:AgentEngine.Step): (() -> Unit)? {
+        if(step.role != "tool" || step.toolArgs.isNullOrBlank()) return null
+        val name=step.toolName ?: return null
+        if(name !in commandTools && name!="app_launch" && !name.startsWith("window_") &&
+            !name.startsWith("computer_") && !name.startsWith("browser_")) return null
+        val args=runCatching { JSONObject(step.toolArgs) }.getOrDefault(JSONObject())
+        val registration=if(name=="write_stdin") HegimiUnifiedExec.registration(sessionId,args.optInt("session_id",-1)) else null
+        return { toolStart(sessionId,name,args,step.callId,registration) }
+    }
+
+    fun toolStart(sessionId: String, name: String, args: JSONObject, callId: String = "", registration:String?=null) {
         val calls = pending.getOrPut(sessionId) { mutableListOf() }
         if (callId.isNotEmpty() && calls.any { it.callId == callId && it.name == name }) return
-        val existing = windows()
         val windowId = args.optInt("window_id", -1)
+        val existing = if(windowId>0 || name=="app_launch") windows() else emptyList()
         val window = existing.firstOrNull { it.id == windowId }
         val packageName = if (name == "app_launch") args.optString("package") else ""
         val processId = if (name == "write_stdin") args.optInt("session_id", -1) else -1
         val previous = processes[sessionId]?.get(processId)?.let { entries(sessionId)[it] }
             ?.takeIf { item ->
-                val token = HegimiUnifiedExec.registration(sessionId, processId)
+                val token = registration ?: HegimiUnifiedExec.registration(sessionId, processId)
                 if (token != null) token == item.opt("processRegistration")
                 else !item.has("processRegistration") || calls.any { it.artifactId == item.optString("id") }
             }
@@ -278,7 +289,7 @@ class NekoAgentWorkspace(
         val id = existing?.getString("id") ?: "file:" + UUID.randomUUID()
         items[id] = JSONObject().put("id", id).put("kind", "file").put("title", title)
             .put("uri", uri.toString()).put("format", type).put("pages", pages)
-            .put("subtitle", if (type == "pdf") "PDF · $pages 页" else if (type == "text") "文本" else "图片")
+            .put("subtitle", if (type == "pdf") "PDF · $pages 页" else if (type == "text") "文本" else if (type=="html") "网页" else if(type=="reference") "项目文件" else "图片")
         saveArtifacts()
         return id
     }

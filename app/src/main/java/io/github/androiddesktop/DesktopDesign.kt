@@ -49,8 +49,8 @@ internal class DesktopWindowSurface(
             val parent = child.parent as? View ?: return null
             left += child.left
             top += child.top
-            val frame = parent.background as? DesktopWindowSurface
-            if (frame != null) {
+            val frame = parent.background as? android.graphics.drawable.GradientDrawable
+            if (frame != null && frame.cornerRadius > 0f) {
                 val dx = minOf(left, parent.width - left - bounds.width())
                 val dy = minOf(top, parent.height - top - bounds.height())
                 val radius = frame.cornerRadius

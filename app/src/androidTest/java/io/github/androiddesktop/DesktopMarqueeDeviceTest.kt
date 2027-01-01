@@ -8,7 +8,6 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,7 +25,7 @@ class DesktopMarqueeDeviceTest {
     private val output by lazy { File(context.filesDir, "marquee/${System.currentTimeMillis()}").apply { check(mkdirs()) } }
 
     @Test
-    fun longPressBlankDesktopAndDragAcrossTwoIcons() {
+    fun dragBlankDesktopImmediatelyAcrossTwoIcons() {
         check(context.packageName.endsWith(".fitkeys"))
         val customization = DesktopCustomizationStore(context)
         val original = customization.load()
@@ -141,9 +140,6 @@ class DesktopMarqueeDeviceTest {
         touch(MotionEvent.ACTION_DOWN)
         var released = false
         try {
-            assertTrue(frame("01-down").isEmpty())
-            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 50)
-            assertTrue(frame("02-hold").isEmpty())
             for (step in 1..12) {
                 x = start.x + (end.x - start.x) * step / 12f
                 y = start.y + (end.y - start.y) * step / 12f

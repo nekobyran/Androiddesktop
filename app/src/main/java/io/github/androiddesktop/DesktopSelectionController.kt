@@ -25,11 +25,8 @@ class DesktopSelectionController(
     private var anchorX = 0f
     private var anchorY = 0f
     private var active = false
-    /** 本次按下是否来自鼠标左键；用于让鼠标「按下即可框选」而不必长按。 */
-    private var mouseMarquee = false
     private val box = RectF()
     private val fill = Paint().apply { color = Color.argb(52, 0, 120, 215) }
-    private val highlight = Paint().apply { color = Color.argb(76, 96, 176, 255) }
     private val stroke = Paint().apply {
         color = Color.rgb(0, 106, 190)
         style = Paint.Style.STROKE
@@ -37,16 +34,7 @@ class DesktopSelectionController(
     }
     private val overlay = object : Drawable() {
         override fun draw(canvas: Canvas) {
-            if (!enabled() || (!active && selected.isEmpty())) return
-            val base = IntArray(2); desktop.getLocationOnScreen(base)
-            for ((id, view) in items()) {
-                if (id !in selected || !view.isShown) continue
-                val origin = IntArray(2); view.getLocationOnScreen(origin)
-                val rect = RectF((origin[0] - base[0]).toFloat(), (origin[1] - base[1]).toFloat(),
-                    (origin[0] - base[0] + view.width).toFloat(), (origin[1] - base[1] + view.height).toFloat())
-                canvas.drawRoundRect(rect, 10f, 10f, highlight)
-            }
-            if (active) {
+            if (enabled() && active) {
                 canvas.drawRect(box, fill)
                 canvas.drawRect(box, stroke)
             }
@@ -103,12 +91,6 @@ class DesktopSelectionController(
                     active = false
                     marqueeMoved = false
                     box.set(anchorX, anchorY, anchorX, anchorY)
-                    // 需求 05：鼠标框选应当「按下后拖动即选」，不再要求先长按；否则鼠标一移动
-                    // 超过 slop 就会取消长按，永远无法进入框选，批量拖入回收站失效。
-                    // 仅按下不动（单击）仍按原逻辑当作点击，不会误弹右键菜单。
-                    mouseMarquee = event.isFromSource(InputDevice.SOURCE_MOUSE) &&
-                        (event.buttonState and MotionEvent.BUTTON_PRIMARY) != 0
-                    // 鼠标左键走框选/右键菜单，长按菜单只针对触摸。
                     if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) {
                         desktop.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                     }
@@ -116,13 +98,12 @@ class DesktopSelectionController(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val moved = abs(event.x - anchorX) > slop || abs(event.y - anchorY) > slop
-                    if (!active && mouseMarquee && moved) {
-                        // 鼠标按下后一开始拖动就进入框选，无需长按。
+                    if (moved && !active) {
                         desktop.removeCallbacks(longPress)
+                        desktop.parent?.requestDisallowInterceptTouchEvent(true)
                         active = true
                     }
-                    if (!active && !mouseMarquee && moved) desktop.removeCallbacks(longPress)
-                    if (active && (moved || marqueeMoved || event.x != anchorX || event.y != anchorY)) {
+                    if (active && (moved || marqueeMoved)) {
                         marqueeMoved = true
                         box.set(min(anchorX, event.x), min(anchorY, event.y), max(anchorX, event.x), max(anchorY, event.y))
                         updateSelection()
@@ -133,12 +114,11 @@ class DesktopSelectionController(
                     desktop.removeCallbacks(longPress)
                     if (active) desktop.parent?.requestDisallowInterceptTouchEvent(false)
                     val emptyLongPress = active && event.actionMasked == MotionEvent.ACTION_UP &&
-                        !marqueeMoved && !mouseMarquee && !hitsItem(anchorX, anchorY)
+                        !marqueeMoved && !hitsItem(anchorX, anchorY)
                     if (!active && event.actionMasked == MotionEvent.ACTION_UP) {
                         selected.clear(); onSelectionChanged(emptySet()); desktop.performClick()
                     }
                     active = false
-                    mouseMarquee = false
                     marqueeMoved = false
                     redraw()
                     if (emptyLongPress) onEmptyLongPress?.invoke(anchorX, anchorY)
@@ -171,8 +151,10 @@ class DesktopSelectionController(
         selected.clear()
         items().forEach { (id, view) ->
             val origin = IntArray(2); view.getLocationOnScreen(origin)
-            val item = RectF((origin[0] - base[0]).toFloat(), (origin[1] - base[1]).toFloat(),
-                (origin[0] - base[0] + view.width).toFloat(), (origin[1] - base[1] + view.height).toFloat())
+            val side = min(view.width, view.height)
+            val left = origin[0] - base[0] + (view.width - side) / 2f
+            val top = origin[1] - base[1] + (view.height - side) / 2f
+            val item = RectF(left, top, left + side, top + side)
             if (id != RecycleBinStore.ICON_ID && view.isShown && RectF.intersects(box, item)) selected.add(id)
         }
         onSelectionChanged(selected.toSet())

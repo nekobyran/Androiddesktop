@@ -36,6 +36,24 @@ class NativeVideoEditorTest {
     private val context = instrumentation.targetContext
     private val folder = File(context.filesDir, "video-editor-verification").apply { mkdirs() }
 
+    @Test fun blueScreenReplacementPreservesWhiteForeground() {
+        val source = File(folder, "blue-key.mp4")
+        VideoEditorFixture.create(source, blue = true, whiteRightHalf = true)
+        val clip = VideoCompositionFactory.readClip(context, Uri.fromFile(source), source.name)
+        val output = File(folder, "keyed.mp4")
+        export(VideoEditorProject().add(clip.copy(endUs = 800000,
+            chromaKey = io.github.androiddesktop.media.VideoChromaKey.BlueBlack)), output)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(output.path)
+            val frame = requireNotNull(retriever.getFrameAtTime(300000, MediaMetadataRetriever.OPTION_CLOSEST))
+            try {
+                assertTrue(closeColor(Color.BLACK, frame.getPixel(frame.width / 4, frame.height / 2)))
+                assertTrue(closeColor(Color.WHITE, frame.getPixel(3 * frame.width / 4, frame.height / 2)))
+            } finally { frame.recycle() }
+        } finally { retriever.release() }
+    }
+
     @Test
     fun trimSplitReorderMergeExportsRealFramesAndAudioTracks() {
         val source = File(folder, "red-green.mp4"); VideoEditorFixture.create(source)
@@ -58,6 +76,34 @@ class NativeVideoEditorTest {
         assertFrame(output, 1200000, Color.RED)
         assertFrame(output, 1750000, Color.GREEN)
         assertArrayEquals(original, source.readBytes()); assertArrayEquals(originalBlue, blue.readBytes())
+    }
+
+    @Test
+    fun mirrorGrayscaleFillAndMuteReachExportedMp4() {
+        val source = File(folder, "red-white-square.mp4")
+        VideoEditorFixture.create(source, height = 320, whiteRightHalf = true)
+        val clip = VideoCompositionFactory.readClip(context, Uri.fromFile(source), source.name)
+        assertTrue(clip.hasAudio)
+        val project = VideoEditorProject().add(clip.copy(endUs = 800000, muted = true,
+            mirror = true, grayscale = true, fillFrame = true)).setOutputResolution(VideoOutputResolution.HD)
+        val output = File(folder, "effects.mp4")
+        val result = export(project, output)
+        assertFalse(result.hasAudio)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(output.path)
+            val frame = requireNotNull(retriever.getFrameAtTime(300000, MediaMetadataRetriever.OPTION_CLOSEST))
+            try {
+                assertEquals(1280, frame.width)
+                assertEquals(720, frame.height)
+                // A fitted square would have black bars at both sample positions.
+                assertTrue(closeColor(Color.WHITE, frame.getPixel(80, 360)))
+                val gray = frame.getPixel(1200, 360)
+                assertTrue(Color.red(gray) in 25..200)
+                assertTrue(abs(Color.red(gray) - Color.green(gray)) < 12)
+                assertTrue(abs(Color.red(gray) - Color.blue(gray)) < 12)
+            } finally { frame.recycle() }
+        } finally { retriever.release() }
     }
 
     @Test

@@ -18,7 +18,7 @@ import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 
-/** Media3 1.9.1 Composition is shared verbatim by preview and export. */
+/** Media3 Composition is shared verbatim by preview and export. */
 @OptIn(UnstableApi::class)
 object VideoCompositionFactory {
     fun readClip(context: Context, uri: Uri, title: String): VideoClip {
@@ -68,8 +68,13 @@ object VideoCompositionFactory {
             val effects = ArrayList<Effect>(2)
             if (clip.rotationDegrees != 0) effects += ScaleAndRotateTransformation.Builder()
                 .setRotationDegrees(clip.rotationDegrees.toFloat()).build()
-            effects += Presentation.createForWidthAndHeight(output.width, output.height, Presentation.LAYOUT_SCALE_TO_FIT)
+            if (clip.mirror) effects += ScaleAndRotateTransformation.Builder().setScale(-1f, 1f).build()
+            if (clip.chromaKey != VideoChromaKey.Off) effects += ChromaEffect(clip.chromaKey)
+            if (clip.grayscale) effects += androidx.media3.effect.RgbFilter.createGrayscaleFilter()
+            val layout = if (clip.fillFrame) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT
+            effects += Presentation.createForWidthAndHeight(output.width, output.height, layout)
             val builder = EditedMediaItem.Builder(media).setDurationUs(clip.sourceDurationUs)
+                .setRemoveAudio(clip.muted)
                 .setEffects(Effects(emptyList(), effects))
             if (clip.speed != 1f) builder.setSpeed(object : SpeedProvider {
                 override fun getSpeed(timeUs: Long) = clip.speed
@@ -77,7 +82,7 @@ object VideoCompositionFactory {
             })
             builder.build()
         }
-        val tracks = if (project.clips.any { it.hasAudio }) setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO) else setOf(C.TRACK_TYPE_VIDEO)
+        val tracks = if (project.clips.any { it.hasAudio && !it.muted }) setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO) else setOf(C.TRACK_TYPE_VIDEO)
         return Composition.Builder(EditedMediaItemSequence.Builder(tracks).addItems(items).build()).build()
     }
 }

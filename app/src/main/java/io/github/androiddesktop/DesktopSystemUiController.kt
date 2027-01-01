@@ -36,11 +36,9 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnNextLayout
@@ -139,7 +137,7 @@ class DesktopSystemUiController(
     private var runningAppsFocusIndicator: View? = null
     private var runningAppsFocusLayoutListener: View.OnLayoutChangeListener? = null
     private var runningAppsOverflowButton: TextView? = null
-    private var runningAppsMenu: PopupMenu? = null
+    private var runningAppsMenu: KotlinDesignActionMenu.Handle? = null
     private var runningAppButtons = LinkedHashMap<String, ImageButton>()
     private var compactRunningApps = false
     private var visibleRunningLimit = MAX_TOP_BAR_RUNNING_APPS
@@ -432,6 +430,7 @@ class DesktopSystemUiController(
         }
         liveIsland = island
         DesktopNotificationRepository.observe(notificationChanged)
+        DesktopNotificationAccess.reconnect(activity)
         val centerPill = island.view
         centerPill.setOnClickListener { showDateTimePanel(it) }
         clock.setOnClickListener { centerPill.performClick() }
@@ -557,17 +556,12 @@ class DesktopSystemUiController(
             }
         }
         overflow = topBarIconButton(R.drawable.ic_more_horiz_24, activity.desktopText("更多")) { anchor ->
-            PopupMenu(activity, anchor).apply {
-                for (button in listOfNotNull(coreView, batteryView) + buttons.values) {
-                    if (button.visibility == View.GONE) {
-                        menu.add(button.contentDescription).setOnMenuItemClickListener {
-                            button.performClick()
-                            true
-                        }
-                    }
+            val actions = (listOfNotNull(coreView, batteryView) + buttons.values)
+                .filter { it.visibility == View.GONE }
+                .mapIndexed { index, button ->
+                    KotlinDesignActionMenu.Item(index, button.contentDescription.toString()) { button.performClick() }
                 }
-                show()
-            }
+            if (actions.isNotEmpty()) KotlinDesignActionMenu.show(anchor, actions)
         }
         overflow.tag = "topbar-status-overflow"
         controls.addView(overflow)
@@ -612,7 +606,14 @@ class DesktopSystemUiController(
             val gap = bar.gap
             val entryWidth = runningAppEntryWidthPx() + dp(TOP_BAR_BUTTON_SPACING_DP)
             val appCount = if (taskbarEnabled) renderedRunningCount else 0
-            val reserve = minOf(island.preferredWidth(idleWidth), (width - dp(96) - gap * 2).coerceAtLeast(0))
+            // Keep the same direct control-center entry in every layout, even while the island expands.
+            fun cost(view: View) = view.layoutParams.width + dp(TOP_BAR_BUTTON_SPACING_DP)
+            val required = buttons[BarWidget.ControlCenter]?.let { control ->
+                dp(8) + cost(control) + if (priority.size > 1) cost(overflow) else 0
+            } ?: dp(48)
+            val maxSide = ((width - gap * 2 - dp(48)) / 2).coerceAtLeast(0)
+            val reservedSide = required.coerceAtMost(maxSide).coerceAtLeast(dp(48))
+            val reserve = minOf(island.preferredWidth(idleWidth), (width - reservedSide * 2 - gap * 2).coerceAtLeast(0))
             val side = ((width - reserve - gap * 2) / 2).coerceAtLeast(0)
             val slots = ((side - dp(8)).coerceAtLeast(0) / entryWidth)
             val taskSlots = minOf(appCount, slots, MAX_TOP_BAR_RUNNING_APPS + 1)
@@ -655,7 +656,6 @@ class DesktopSystemUiController(
                 bar.post { if (!disposed && dmsBarLayout === bar) refreshRunningApps(force = true) }
             }
             var rightSpace = (side - dp(8)).coerceAtLeast(0)
-            fun cost(view: View) = view.layoutParams.width + dp(TOP_BAR_BUTTON_SPACING_DP)
             val needsOverflow = priority.sumOf { cost(it) } > rightSpace
             overflow.visibility = if (needsOverflow) View.VISIBLE else View.GONE
             if (needsOverflow) rightSpace -= cost(overflow)
@@ -835,47 +835,32 @@ class DesktopSystemUiController(
 
     private fun showRunningAppsMenu(anchor: View, hiddenApps: List<DesktopApp>) {
         runningAppsMenu?.dismiss()
-        runningAppsMenu = PopupMenu(activity, anchor).apply {
-            hiddenApps.forEachIndexed { index, app ->
-                val item = menu.add(android.view.Menu.NONE, index, index, topBarAppMenuLabel(app))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    item.contentDescription = "切换到 ${app.label}"
-                }
+        if (hiddenApps.isEmpty()) return
+        runningAppsMenu = KotlinDesignActionMenu.show(anchor, hiddenApps.mapIndexed { index, app ->
+            KotlinDesignActionMenu.Item(index, topBarAppMenuLabel(app)) {
+                callbacks.focusRunningApp(app.instanceKey, anchor)
+                refreshRunningFocus()
             }
-            setOnMenuItemClickListener { item ->
-                hiddenApps.getOrNull(item.itemId)?.let { app ->
-                    callbacks.focusRunningApp(app.instanceKey, anchor)
-                    refreshRunningFocus()
-                }
-                true
-            }
-            setOnDismissListener { runningAppsMenu = null }
-            show()
-        }
+        }).apply { setOnDismissListener { runningAppsMenu = null } }
     }
-
 
     private fun showLauncherAndRunningAppsMenu(anchor: View, includeSystem: Boolean) {
         runningAppsMenu?.dismiss()
         val apps = callbacks.runningApps()
-        runningAppsMenu = PopupMenu(activity, anchor).apply {
-            menu.add(android.view.Menu.NONE, 0, 0, activity.desktopText("应用启动器"))
-            apps.forEachIndexed { index, app -> menu.add(android.view.Menu.NONE, index + 1, index + 1, topBarAppMenuLabel(app)) }
+        val actions = buildList {
+            add(KotlinDesignActionMenu.Item(0, activity.desktopText("应用启动器")) { callbacks.showLauncher(false) })
+            apps.forEachIndexed { index, app ->
+                add(KotlinDesignActionMenu.Item(index + 1, topBarAppMenuLabel(app)) {
+                    callbacks.focusRunningApp(app.instanceKey, anchor)
+                })
+            }
             if (includeSystem) {
-                menu.add(android.view.Menu.NONE, apps.size + 1, apps.size + 1, activity.desktopText("控制中心"))
-                menu.add(android.view.Menu.NONE, apps.size + 2, apps.size + 2, activity.desktopText("通知中心"))
+                add(KotlinDesignActionMenu.Item(apps.size + 1, activity.desktopText("控制中心")) { showControlCenter(anchor) })
+                add(KotlinDesignActionMenu.Item(apps.size + 2, activity.desktopText("通知中心")) { showNotificationCenter(anchor) })
             }
-            setOnMenuItemClickListener { item ->
-                if (item.itemId == 0) callbacks.showLauncher(false)
-                else when (item.itemId) {
-                    apps.size + 1 -> { if (includeSystem) showControlCenter(anchor) }
-                    apps.size + 2 -> { if (includeSystem) showNotificationCenter(anchor) }
-                    else -> apps.getOrNull(item.itemId - 1)?.let { callbacks.focusRunningApp(it.instanceKey, anchor) }
-                }
-                true
-            }
+        }
+        runningAppsMenu = KotlinDesignActionMenu.show(anchor, actions).apply {
             setOnDismissListener { runningAppsMenu = null }
-            show()
         }
     }
 
@@ -1356,10 +1341,10 @@ class DesktopSystemUiController(
     private fun refreshTopBarNotifications() {
         val notifications = DesktopNotificationRepository.snapshot()
         inbox?.takeIf { it.isShown && topBarPopout.isShowing }?.let {
-            val enabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
-            val visible = if (enabled) notifications else emptyList()
+            val access = DesktopNotificationAccess.state(activity)
+            val visible = if (access == DesktopNotificationAccess.State.Connected) notifications else emptyList()
             DesktopNotificationRepository.markRead(visible)
-            it.render(visible, enabled, silent)
+            it.render(visible, access, silent)
         }
         updateBell(notifications)
         if (activePanelAnchor === dmsBarLayout?.center) topBarPopout.refreshIslandHeader()
@@ -1632,14 +1617,15 @@ class DesktopSystemUiController(
             topBarPopout.dismiss()
             return
         }
+        DesktopNotificationAccess.reconnect(activity)
         val center = NotificationInbox(activity, ::toggleSilent, {
-            handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            handoffFromActivePanel { DesktopNotificationAccess.open(activity) }
         }, { topBarPopout.dismiss(false) })
-        val enabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
-        val entries = if (enabled) DesktopNotificationRepository.snapshot() else emptyList()
+        val access = DesktopNotificationAccess.state(activity)
+        val entries = if (access == DesktopNotificationAccess.State.Connected) DesktopNotificationRepository.snapshot() else emptyList()
         DesktopNotificationRepository.markRead(entries)
         updateBell(entries)
-        center.render(entries, enabled, silent)
+        center.render(entries, access, silent)
         topBarPopout.show(bar, target, center, 416, dmsBarColor, requestedHeightPx = dp(536),
             connectedRadiusDp = callbacks.customization().finderConnectedRadiusDp)
         inbox = center
@@ -1763,7 +1749,7 @@ class DesktopSystemUiController(
             activity.desktopText("领航工作台") to { handoffFromActivePanel { callbacks.openWorkbench() } },
             activity.desktopText("移动模式") to { handoffFromActivePanel { callbacks.openMobileWorkbench() } },
             activity.desktopText("投屏与显示") to { handoffFromActivePanel { callbacks.showDisplayOutput() } },
-            activity.desktopText("通知设置") to { handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } },
+            activity.desktopText("通知设置") to { handoffFromActivePanel { DesktopNotificationAccess.open(activity) } },
             activity.desktopText("启动台") to { handoffFromActivePanel { callbacks.showLauncher(false) } },
             activity.desktopText("显示桌面") to { handoffFromActivePanel { callbacks.showDesktop() } },
             activity.desktopText("搜索") to { handoffFromActivePanel { callbacks.showLauncher(true) } },
@@ -1773,15 +1759,9 @@ class DesktopSystemUiController(
             activity.desktopText("系统性能") to { handoffFromActivePanel { callbacks.openPerformance() } },
             activity.desktopText("核心状态") to { handoffFromActivePanel { callbacks.openCoreSetup() } },
         )
-        PopupMenu(activity, target).apply {
-            items.forEachIndexed { index, (label, action) ->
-                menu.add(0, index, index, label).setOnMenuItemClickListener {
-                    action()
-                    true
-                }
-            }
-            show()
-        }
+        KotlinDesignActionMenu.show(target, items.mapIndexed { index, (label, action) ->
+            KotlinDesignActionMenu.Item(index, label) { action() }
+        })
     }
 
     fun hasOpenTopBarPanel(): Boolean = topBarPopout.isShowing
@@ -1807,7 +1787,12 @@ class DesktopSystemUiController(
             return
         }
         inbox = null
-        val targetAnchor = anchor ?: activePanelAnchor ?: barSurface
+        val targetAnchor = anchor ?: if (title == activity.desktopText("控制中心")) {
+            val bar = dmsBarLayout
+            bar?.findViewWithTag<View>("topbar-ControlCenter")?.takeIf { it.isShown }
+                ?: bar?.findViewWithTag<View>("topbar-status-overflow")?.takeIf { it.isShown }
+                ?: barSurface
+        } else activePanelAnchor ?: barSurface
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(16))

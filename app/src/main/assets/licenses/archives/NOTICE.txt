@@ -1,0 +1,31 @@
+Androiddesktop 归档组件第三方许可声明
+
+以下版本取自 androiddesktop-rust-core 的 Cargo.lock。各组件的源码可从对应版本的 crates.io 页面获取。
+
+Apache License 2.0
+
+下列组件按 Apache License 2.0 分发。许可全文见随包文件 ../agent-layout/Apache-2.0.txt。
+
+tar 0.4.46             https://crates.io/crates/tar/0.4.46
+flate2 1.1.10          https://crates.io/crates/flate2/1.1.10
+bzip2 0.6.1            https://crates.io/crates/bzip2/0.6.1
+lzma-rust2 0.25.0      https://crates.io/crates/lzma-rust2/0.25.0
+sevenz-rust2 0.25.0    https://crates.io/crates/sevenz-rust2/0.25.0
+aes 0.8.4              https://crates.io/crates/aes/0.8.4
+cipher 0.4.4           https://crates.io/crates/cipher/0.4.4
+constant_time_eq 0.3.1 https://crates.io/crates/constant_time_eq/0.3.1
+getrandom 0.3.4        https://crates.io/crates/getrandom/0.3.4
+inout 0.1.4            https://crates.io/crates/inout/0.1.4
+pbkdf2 0.12.2          https://crates.io/crates/pbkdf2/0.12.2
+sha1 0.10.7            https://crates.io/crates/sha1/0.10.7
+zeroize 1.9.2          https://crates.io/crates/zeroize/1.9.2
+
+MIT License
+
+zip 2.6.1              https://crates.io/crates/zip/2.6.1
+版权声明和许可全文见本目录的 zip-MIT.txt。
+
+bzip2-1.0.6
+
+libbz2-rs-sys 0.2.6    https://crates.io/crates/libbz2-rs-sys/0.2.6
+版权声明、许可条件和免责声明见本目录的 libbz2-rs-sys-LICENSE.txt。

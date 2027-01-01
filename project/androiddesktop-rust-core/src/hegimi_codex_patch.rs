@@ -1,7 +1,10 @@
 //! Independent implementation of the OpenAI Codex patch grammar and context search.
 //! Reference: github.com/openai/codex/tree/rust-v0.169.0/codex-rs/apply-patch (Apache-2.0).
 use super::{failure, fd_path, text_file, Project, Result, MAX_FILE};
-use serde_json::{json, Value};
+use serde_json::Value;
+
+#[path = "hegimi_edit_history.rs"]
+pub(super) mod edits;
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -331,7 +334,7 @@ fn unchanged(path: &Path, expected: &(String, Metadata)) -> Result<()> {
     Ok(())
 }
 
-fn commit(project: &Project, plan: &Plan) -> Result<()> {
+fn commit(project: &Project, plan: &Plan, installed: &mut Option<Metadata>) -> Result<()> {
     if let Some(to) = &plan.to {
         let dir = parent(project, to, true)?;
         let target = child(&dir, to)?;
@@ -348,11 +351,12 @@ fn commit(project: &Project, plan: &Plan) -> Result<()> {
         temp.as_file().sync_all().map_err(failure)?;
         if plan.from.as_ref() == Some(to) {
             unchanged(&target, plan.original.as_ref().ok_or("缺少原文")?)?;
-            temp.persist(target).map_err(|e| failure(e.error))?;
+            let file = temp.persist(target).map_err(|e| failure(e.error))?;
+            *installed = Some(file.metadata().map_err(failure)?);
             return Ok(());
         }
-        temp.persist_noclobber(target)
-            .map_err(|e| failure(e.error))?;
+        let file = temp.persist_noclobber(target).map_err(|e| failure(e.error))?;
+        *installed = Some(file.metadata().map_err(failure)?);
     }
     if let (Some(from), Some(expected)) = (&plan.from, &plan.original) {
         let remove = || -> Result<()> {
@@ -372,16 +376,6 @@ fn commit(project: &Project, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn apply(project: &Project, raw: &str) -> Result<Value> {
-    let plans = parse(project, raw)?;
-    let mut changed = Vec::new();
-    for plan in &plans {
-        if let Err(error) = commit(project, plan) {
-            return Ok(
-                json!({"ok":false,"error":error,"changed":changed,"from":plan.from,"to":plan.to}),
-            );
-        }
-        changed.push(json!({"from":plan.from,"to":plan.to}));
-    }
-    Ok(json!({"ok":true,"changed":changed}))
+pub(super) fn apply(project: &Project, raw: &str, args: &Value) -> Result<Value> {
+    edits::execute(project, parse(project, raw)?, args)
 }

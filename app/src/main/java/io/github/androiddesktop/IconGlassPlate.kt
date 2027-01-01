@@ -25,6 +25,7 @@ internal class IconGlassPlate {
     private val matrix = Matrix()
     private val surface = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var lastShape = DesktopAppearance.shape
     private val last = Rect()
     private var owner: Drawable? = null
     private val tick = Runnable { owner?.invalidateSelf() }
@@ -33,13 +34,15 @@ internal class IconGlassPlate {
         val b = icon.bounds
         if (b.isEmpty) return plate
         val view = icon.callback as? View
-        if (last != b) {
+        if (last != b || lastShape != DesktopAppearance.shape) {
+            lastShape = DesktopAppearance.shape
             last.set(b)
             area.set(b)
             plate.set(area)
             plate.inset(area.width() * 0.06f, area.height() * 0.06f)
             clip.rewind()
-            clip.addOval(plate, Path.Direction.CW)
+            val radius = minOf(plate.width(), plate.height()) * lastShape.radius
+            clip.addRoundRect(plate, radius, radius, Path.Direction.CW)
             edge.strokeWidth = (plate.width() * 0.038f).coerceAtLeast(1f)
             edge.shader = SweepGradient(plate.centerX(), plate.centerY(), Material3Tokens.ComposerGradient, null)
         }
@@ -58,7 +61,7 @@ internal class IconGlassPlate {
             }
         }
         surface.color = ColorUtils.setAlphaComponent(Material3Tokens.Surface, effects.alpha(48))
-        canvas.drawOval(plate, surface)
+        canvas.drawPath(clip, surface)
         canvas.restoreToCount(checkpoint)
 
         val animate = view != null && view.hasWindowFocus() && view.isShown && canvas.isHardwareAccelerated &&
@@ -67,7 +70,7 @@ internal class IconGlassPlate {
         val step = if (animate) (now % 4000L) * 120 / 4000L else 0L
         matrix.setRotate(-90f + step * 3f, plate.centerX(), plate.centerY())
         edge.shader?.setLocalMatrix(matrix)
-        canvas.drawOval(plate, edge)
+        canvas.drawPath(clip, edge)
         if (animate) {
             owner = icon
             icon.unscheduleSelf(tick)

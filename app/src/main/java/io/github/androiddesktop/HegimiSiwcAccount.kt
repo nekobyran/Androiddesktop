@@ -46,7 +46,10 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     @Volatile private var message = "尚未连接 ChatGPT"
     @Volatile private var errorCode: String? = null
     private var usageGeneration = -1L
-    private var usageWindows = JSONArray()
+    private var usage = HegimiChatGptQuota()
+    private var quotaMessage: String? = null
+    private var quotaTimestamp = 0L
+    private var quotaFetchGeneration = -1L
     @Volatile private var rateLimit: JSONObject? = null
     @Volatile private var loginServer: ServerSocket? = null
     @Volatile private var attemptId: String? = null
@@ -70,6 +73,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
             shared ?: HegimiSiwcAccount(context).also { shared = it }
         }
         private const val KEY_ALIAS = "hegimi_siwc_credentials_v1"
+        private const val CODEX_USAGE = "https://chatgpt.com/backend-api/wham/usage"
         private const val CODEX_BASE = "https://chatgpt.com/backend-api/codex"
         const val CODEX_MODELS = "$CODEX_BASE/models?client_version=0.169.0"
         const val CODEX_RESPONSES = "$CODEX_BASE/responses"
@@ -163,6 +167,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
                 .put("codex", item.has("codex_account"))
                 .put("active", id == selected).put("connected", enabled))
         }
+        val currentQuota = usage.takeIf { connected && usageGeneration == credentialGeneration }
         val status = when {
             busy && attemptId != null -> "authorizing"
             errorCode != null -> "error"
@@ -174,29 +179,111 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
             .put("errorCode", if (pluginEnabled()) errorCode ?: JSONObject.NULL else "plugin_disabled")
             .put("activeAccountId", selected ?: JSONObject.NULL).put("accounts", items)
             .put("email", current?.optString("email")?.ifBlank { null } ?: JSONObject.NULL)
-            .put("plan", JSONObject.NULL).put("verificationUrl", JSONObject.NULL).put("userCode", JSONObject.NULL)
-            .put("credits", JSONObject().put("kind", "unavailable").put("balance", JSONObject.NULL))
-            .put("windows", if (connected && usageGeneration == credentialGeneration) usageWindows else JSONArray())
+            .put("plan", currentQuota?.plan ?: JSONObject.NULL).put("verificationUrl", JSONObject.NULL).put("userCode", JSONObject.NULL)
+            .put("credits", currentQuota?.credits ?: JSONObject().put("kind", "unavailable").put("balance", JSONObject.NULL))
+            .put("windows", currentQuota?.rows() ?: JSONArray())
+            .put("quotaMessage", quotaMessage ?: JSONObject.NULL)
+            .put("quotaUpdatedAt", quotaTimestamp.takeIf { currentQuota != null && it > 0 } ?: JSONObject.NULL)
+            .put("quotaLoading", quotaFetchGeneration == credentialGeneration)
             .put("usageUrl", protocol.getString("usage_url"))
             .put("showPlanNotice", connected && !prefs.getBoolean("plan_notice_ack", false))
             .put("rateLimit", rateLimit ?: JSONObject.NULL)
     }
 
-    // Header names follow openai/codex, codex-rs/codex-api/src/rate_limits.rs.
-    @Synchronized fun updateUsageWindows(connection: HttpURLConnection) {
-        if (!activeRequests.containsKey(connection)) return
-        val windows = JSONArray()
-        for (window in listOf("primary", "secondary")) {
-            val prefix = "x-codex-$window"
-            val used = connection.getHeaderField("$prefix-used-percent")?.toDoubleOrNull() ?: continue
-            val minutes = connection.getHeaderField("$prefix-window-minutes")?.toIntOrNull() ?: continue
-            if (minutes > 0 && used in 0.0..100.0) {
-                windows.put(JSONObject().put("minutes", minutes).put("remaining", 100.0 - used))
+    fun updateUsageWindows(connection: HttpURLConnection) {
+        acceptUsage(connection, HegimiChatGptQuota.headers(connection))
+    }
+
+    fun updateUsageEvent(connection: HttpURLConnection, event: JSONObject) {
+        acceptUsage(connection, HegimiChatGptQuota.parse(event))
+    }
+
+    @Synchronized private fun acceptUsage(connection: HttpURLConnection, update: HegimiChatGptQuota) {
+        if (!activeRequests.containsKey(connection) || !update.available) return
+        usage = if (usageGeneration == credentialGeneration) usage.merge(update) else update
+        usageGeneration = credentialGeneration
+        quotaTimestamp = System.currentTimeMillis() / 1000
+        quotaMessage = null
+        publish()
+    }
+
+    @Synchronized fun refreshQuota(force: Boolean) {
+        if (!pluginEnabled() || quotaFetchGeneration == credentialGeneration) return
+        val record = try {
+            active() ?: return
+        } catch (_: Exception) {
+            quotaMessage = "无法读取当前登录信息"
+            publish()
+            return
+        }
+        val generation = credentialGeneration
+        if (!record.has("codex_account")) {
+            if (force) {
+                quotaMessage = "ChatGPT 计划额度来自模型响应，可在 ChatGPT 用量页查看"
+                publish()
+            }
+            return
+        }
+        if (record.optLong("expires_at") <= System.currentTimeMillis() + 90_000L) {
+            quotaMessage = "Codex 登录已到期，请在 Codex 更新登录并重新导入"
+            publish()
+            return
+        }
+        if (!force && usageGeneration == generation && usage.windows.isNotEmpty() &&
+            System.currentTimeMillis() / 1000 - quotaTimestamp in 0L..59L) return
+        val expected = record.getString("id")
+        val account = record.getString("codex_account")
+        quotaFetchGeneration = generation
+        quotaMessage = null
+        publish()
+        kotlin.concurrent.thread(name = "hegimi-codex-quota", isDaemon = true) {
+            val failure = try {
+                readQuota(expected, account)
+            } catch (_: java.io.IOException) {
+                "Codex 额度网络请求失败"
+            } catch (_: org.json.JSONException) {
+                "Codex 额度响应格式无效"
+            } catch (_: IllegalStateException) {
+                "当前授权不可用，请检查登录状态"
+            } catch (_: Exception) {
+                "Codex 额度暂不可用"
+            }
+            synchronized(this) {
+                if (generation != credentialGeneration || activeAccountId() != expected) return@synchronized
+                quotaFetchGeneration = -1L
+                quotaMessage = failure
+                publish()
             }
         }
-        usageGeneration = credentialGeneration
-        usageWindows = windows
-        publish()
+    }
+
+    private fun readQuota(expected: String, account: String): String? {
+        val conn = URL(CODEX_USAGE).openConnection() as HttpURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 15_000
+            conn.setRequestProperty("Accept", "application/json")
+            authorizeRequest(conn, expected)
+            when (val status = conn.responseCode) {
+                200 -> Unit
+                401 -> return "Codex 登录已失效，请更新登录并重新导入"
+                403 -> return "当前账号无权限读取 Codex 额度"
+                429 -> return "额度查询过于频繁，请稍后重试"
+                else -> return "Codex 额度请求失败（HTTP $status）"
+            }
+            val body = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val supplied = body.opt("account_id") as? String
+            if (!supplied.isNullOrBlank() && supplied != account) return "额度账号不匹配"
+            val snapshot = HegimiChatGptQuota.parse(body)
+            if (!snapshot.available) return "服务未返回可用额度"
+            acceptUsage(conn, snapshot)
+            return if (snapshot.windows.isEmpty()) "服务未返回额度窗口" else null
+        } finally {
+            finishRequest(conn)
+            conn.disconnect()
+        }
     }
 
     fun reportResponseError(code: String, detail: String) {
@@ -526,6 +613,8 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     }
 
     @Synchronized private fun cancelRequests() {
+        quotaMessage = null
+        quotaFetchGeneration = -1L
         val connections = activeRequests.keys.toList()
         activeRequests.clear()
         if (connections.isNotEmpty()) Thread({ connections.forEach { it.disconnect() } },
@@ -684,7 +773,7 @@ internal class HegimiSiwcAccount private constructor(context: Context) {
     private class SiwcOAuthFailure(val code: String, status: Int) : Exception("授权请求失败（HTTP " + status + "）")
 
     private fun codexHeaders(connection: HttpURLConnection, account: String) {
-        check(connection.url.toString() in setOf(CODEX_MODELS, CODEX_RESPONSES)) { "Codex 服务地址不匹配" }
+        check(connection.url.toString() in setOf(CODEX_MODELS, CODEX_RESPONSES, CODEX_USAGE)) { "Codex 服务地址不匹配" }
         connection.setRequestProperty("ChatGPT-Account-Id", account)
         connection.setRequestProperty("originator", "hegimi")
         connection.setRequestProperty("User-Agent", "Hegimi/" + app.packageManager.getPackageInfo(app.packageName, 0).versionName)

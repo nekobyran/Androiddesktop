@@ -1,7 +1,6 @@
 package io.github.androiddesktop
 
 import android.os.Build
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -33,8 +32,8 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
         }
     }
 
-    private data class Window(val name: String, val used: Double?, val minutes: Int?, val resetsAt: Long?)
-    private data class Credits(val kind: String = "unavailable", val balance: String? = null)
+    private class RpcFailure(val authExpired: Boolean, code: Int?) :
+        Exception(if (authExpired) "Codex 登录需要刷新" else "Codex RPC 请求失败（${code ?: "unknown"}）")
     private class AccountFailure(message: String) : Exception(message)
     private data class State(
         val busy: Boolean = false,
@@ -44,8 +43,7 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
         val plan: String? = null,
         val verificationUrl: String? = null,
         val userCode: String? = null,
-        val credits: Credits = Credits(),
-        val windows: List<Window> = emptyList(),
+        val quota: HegimiChatGptQuota = HegimiChatGptQuota(),
     )
 
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
@@ -73,19 +71,13 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
 
     fun stateJson(): JSONObject {
         val current = state
-        val windows = JSONArray()
-        current.windows.forEach {
-            windows.put(JSONObject().put("name", it.name).put("used", it.used ?: JSONObject.NULL)
-                .put("minutes", it.minutes ?: JSONObject.NULL).put("resetsAt", it.resetsAt ?: JSONObject.NULL))
-        }
         return JSONObject().put("busy", current.busy).put("connected", current.connected)
             .put("message", current.message).put("email", current.email ?: JSONObject.NULL)
             .put("plan", current.plan ?: JSONObject.NULL)
             .put("verificationUrl", current.verificationUrl ?: JSONObject.NULL)
             .put("userCode", current.userCode ?: JSONObject.NULL)
-            .put("credits", JSONObject().put("kind", current.credits.kind)
-                .put("balance", current.credits.balance ?: JSONObject.NULL))
-            .put("windows", windows)
+            .put("credits", current.quota.credits ?: JSONObject().put("kind", "unavailable").put("balance", JSONObject.NULL))
+            .put("windows", current.quota.rows())
     }
 
     private fun publish(value: State) {
@@ -156,65 +148,50 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
                 client = null
                 loginId = null
                 publish(state.copy(busy = false, connected = false, email = null, plan = null,
-                    verificationUrl = null, userCode = null, credits = Credits(), windows = emptyList(),
+                    verificationUrl = null, userCode = null, quota = HegimiChatGptQuota(),
                     message = (error as? AccountFailure)?.message
                         ?: "Codex 账户服务不可用，请检查网络后重试。"))
             }
         }
     }
 
-    private fun readAccount(rpc: Rpc): Boolean {
-        val account = rpc.request("account/read", JSONObject().put("refreshToken", false))
-            .optJSONObject("account")
+    private fun readAccount(rpc: Rpc, refreshToken: Boolean = false): Boolean {
+        val identity = try {
+            rpc.request("account/read", JSONObject().put("refreshToken", refreshToken))
+        } catch (failure: RpcFailure) {
+            if (failure.authExpired && !refreshToken) return readAccount(rpc, true)
+            throw failure
+        }
+        val account = identity.optJSONObject("account")
         if (account?.optString("type") != "chatgpt") {
             publish(State(message = "尚未连接 ChatGPT。"))
             return false
         }
-        val connected = State(connected = true, message = "ChatGPT 已连接；正在读取额度。",
+        val connected = State(connected = true, message = "ChatGPT 已连接，正在读取额度。",
             email = account.stringOrNull("email"), plan = account.stringOrNull("planType"))
         publish(connected)
         try {
             val result = rpc.request("account/rateLimits/read")
-            val limits = result.getJSONObject("rateLimits")
-            val credits = limits.optJSONObject("credits")
-            val creditState = when {
-                credits == null -> Credits()
-                credits.optBoolean("unlimited") -> Credits("unlimited")
-                credits.stringOrNull("balance") != null -> Credits("balance", credits.stringOrNull("balance"))
-                credits.has("hasCredits") && !credits.isNull("hasCredits") && credits.optBoolean("hasCredits") ->
-                    Credits("available")
-                credits.has("hasCredits") && !credits.isNull("hasCredits") -> Credits("none")
-                else -> Credits()
-            }
-            val windows = mutableListOf<Window>()
-            val byId = result.optJSONObject("rateLimitsByLimitId")
-            if (byId == null || byId.length() == 0) addWindows(windows, limits)
-            else {
-                val ids = byId.keys()
-                while (ids.hasNext()) byId.optJSONObject(ids.next())?.let { addWindows(windows, it) }
-            }
-            publish(connected.copy(message = "ChatGPT 已连接，可用于对话和工具。",
-                credits = creditState, windows = windows))
+            val quota = HegimiChatGptQuota.parse(result)
+            publish(connected.copy(quota = quota, message = when {
+                quota.windows.isNotEmpty() -> "ChatGPT 已连接，可用于对话和工具。"
+                quota.credits != null -> "ChatGPT 已连接，服务仅返回点数。"
+                else -> "ChatGPT 已连接，服务未提供额度窗口。"
+            }))
+        } catch (failure: RpcFailure) {
+            if (failure.authExpired && !refreshToken) return readAccount(rpc, true)
+            publish(connected.copy(message = if (failure.authExpired) "额度授权已过期，请重新登录。"
+                else "额度读取失败，${failure.message}"))
+        } catch (_: java.util.concurrent.TimeoutException) {
+            publish(connected.copy(message = "额度读取超时，请稍后重试。"))
         } catch (_: Exception) {
-            publish(connected.copy(message = "ChatGPT 已连接，当前未能读取额度；可刷新重试。"))
+            publish(connected.copy(message = "ChatGPT 已连接，额度响应不可用。"))
         }
         return true
     }
 
-    private fun addWindows(output: MutableList<Window>, limits: JSONObject) {
-        val name = limits.stringOrNull("limitName") ?: limits.stringOrNull("limitId") ?: "Codex"
-        listOf("primary", "secondary").forEach { key ->
-            val window = limits.optJSONObject(key) ?: return@forEach
-            output.add(Window(name, window.numberOrNull("usedPercent")?.toDouble(),
-                window.numberOrNull("windowDurationMins")?.toInt(), window.numberOrNull("resetsAt")?.toLong()))
-        }
-    }
-
     private fun JSONObject.stringOrNull(key: String): String? =
         if (has(key) && !isNull(key)) optString(key).takeIf { it.isNotBlank() } else null
-    private fun JSONObject.numberOrNull(key: String): Number? =
-        if (has(key) && !isNull(key)) opt(key) as? Number else null
-
     @Synchronized private fun connect(): Rpc {
         client?.let { if (it.alive) return it }
         if (!linux.isInstalled()) throw AccountFailure("ASL Linux 环境尚未就绪。")
@@ -226,8 +203,14 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
             extraEnv = mapOf("CODEX_HOME" to CODEX_HOME),
             unsetEnv = removedEnvironment,
         )
-        val rpc = Rpc(process,
+        lateinit var rpc: Rpc
+        rpc = Rpc(process,
             notification = { method, params ->
+                if (method == "account/rateLimits/updated") worker.execute {
+                    if (client !== rpc || !state.connected) return@execute
+                    val update = HegimiChatGptQuota.parse(params)
+                    if (update.available) publish(state.copy(quota = state.quota.merge(update)))
+                }
                 if (method == "account/login/completed") worker.execute {
                     if (params.stringOrNull("loginId") != loginId || loginId == null) return@execute
                     loginId = null
@@ -373,7 +356,12 @@ internal class HegimiCodexAccount private constructor(private val linux: LinuxEn
                 if (params != null) request.put("params", params)
                 send(request)
                 val reply = result.get(60, TimeUnit.SECONDS)
-                check(!reply.has("error"))
+                reply.optJSONObject("error")?.let { error ->
+                    val detail = error.optString("message")
+                    val unauthorized = error.optInt("code") == 401 || error.optJSONObject("data")?.optInt("httpStatusCode") == 401 ||
+                        Regex("""(?i)\b401\b|unauthorized|token.expired""").containsMatchIn(detail)
+                    throw RpcFailure(unauthorized, (error.opt("code") as? Number)?.toInt())
+                }
                 return reply.getJSONObject("result")
             } finally {
                 pending.remove(id)

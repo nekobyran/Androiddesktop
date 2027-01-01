@@ -145,7 +145,7 @@ internal class HegimiWorkspacePlugins(
         when (plugin) {
             FILES -> when (op) {
                 "pick" -> pick { uri, name ->
-                    if (uri != null && name != null && live(id, FILES)) read(id, uri, name, 0, true)
+                    if (uri != null && name != null && live(id, FILES)) openSelection(id,uri,name)
                 }
                 "read" -> {
                     val (uri, title) = workspace.document(id, ref) ?: return notice("文件不属于此会话。", true)
@@ -168,6 +168,21 @@ internal class HegimiWorkspacePlugins(
         }
     }
 
+    fun openSelection(id:String,uri:Uri,title:String) {
+        if(!live(id,FILES))return
+        if (io.github.androiddesktop.browser.BrowserLocalPage.matches(title)) {
+            showPage(id,uri.toString())
+        } else read(id,uri,title,0,true)
+    }
+
+    fun showPage(id:String,address:String) {
+        if(!live(id,FILES)) return
+        if(!enabled(BROWSER))return notice("请先启用浏览器插件",true)
+        val panel=ensureBrowser() ?: return notice("当前窗口没有浏览器",true)
+        panel.openUrlInNewTab(address)
+        emit(JSONObject().put("event","workspace-page-open").put("sessionId",id))
+    }
+
     private fun read(id: String, uri: Uri, title: String, page: Int, show: Boolean) {
         cancelRead()
         val job = Thread({
@@ -181,7 +196,8 @@ internal class HegimiWorkspacePlugins(
                 readJob = null
                 result.onSuccess { preview ->
                     val ref = workspace.document(id, uri, preview.getString("title"), preview.getString("kind"), preview.getInt("pages"))
-                    if (show) update()
+                    if (show || preview.optString("kind")=="html") update()
+                    if (preview.optString("kind")=="html")return@onSuccess showPage(id,preview.getString("address"))
                     emit(preview.put("event", "workspace-file").put("sessionId", id).put("artifactId", ref).put("show", show))
                 }.onFailure { error ->
                     val text = if (error is IllegalArgumentException) error.message.orEmpty()

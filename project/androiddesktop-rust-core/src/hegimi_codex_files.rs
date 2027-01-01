@@ -462,15 +462,26 @@ fn inspect(project: &Project, name: &str, args: &Value) -> Result<Value> {
 fn invoke(root: &str, name: &str, raw: &str) -> Result<String> {
     static WRITE: Mutex<()> = Mutex::new(());
     let args: Value = serde_json::from_str(raw).map_err(|_| "文件参数格式无效")?;
+    if name == "__edit_root" {
+        return patch::edits::root(&args);
+    }
     let project = Project::open(root)?;
     let result = match name {
+        "__edit_review" | "__ide_write" => {
+            let _guard = WRITE.lock().map_err(|_| "文件写入锁不可用")?;
+            if name == "__edit_review" {
+                patch::edits::review(&project, &args)?
+            } else {
+                patch::edits::write_ide(&project, &args)?
+            }
+        }
         "apply_patch" => {
             let _guard = WRITE.lock().map_err(|_| "文件写入锁不可用")?;
             let raw = match (args.get("patch"), args.get("input")) {
                 (Some(v), None) | (None, Some(v)) => v.as_str().ok_or("补丁必须是文本")?,
                 _ => return Err("请提供唯一的补丁文本".into()),
             };
-            patch::apply(&project, raw)?
+            patch::apply(&project, raw, &args)?
         }
         "list_dir" | "read_file" | "grep_files" => inspect(&project, name, &args)?,
         _ => return Err("未知文件操作".into()),

@@ -1,6 +1,9 @@
 /* Screenshot markers use normalized positions, as in Easy Annotation:
  * https://github.com/emagarotto/easy-annotation */
 import { revealPage } from "./agent-motion.js";
+import { agentInfo, agentMark } from "./official-agents.js";
+import { renderReply } from "./official-replies.js";
+import { decorateReply } from "./official-reply-tools.js";
 import { installWorkbench } from "./official-workbench.js";
 
 (() => {
@@ -21,7 +24,7 @@ import { installWorkbench } from "./official-workbench.js";
   const status = { running: "运行中", completed: "已完成", failed: "失败", closed: "已关闭" };
   const pageUrl = (item) => item.kind === "browser" && /^https?:\/\//i.test(item.subtitle) ? item.subtitle : "";
 
-  function create({ send, icon, notice, connect, switchConversation, fill, spawn, imageViewsNode, sidebarToggle, isSidebarOpen = () => false, onOpenChange = () => {} }) {
+  function create({ send, icon, notice, confirmAction, connect, switchConversation, fill, spawn, imageViewsNode, sidebarToggle, isSidebarOpen = () => false, onOpenChange = () => {} }) {
     const workspace = document.querySelector(".workspace");
     const panel = el("aside", "agent-workspace");
     panel.setAttribute("aria-label", "工作区");
@@ -31,6 +34,7 @@ import { installWorkbench } from "./official-workbench.js";
     let state = null;
     let selected = "";
     let selectedAgent = "";
+    let completedPage=1;
     let section = "objects";
     let editing = null;
     let adding = false;
@@ -166,7 +170,8 @@ import { installWorkbench } from "./official-workbench.js";
         bar.append(button("‹", () => { selectedAgent = ""; render(); }, "aw-back"));
         const title = el("div", "aw-object-title");
         title.append(el("strong", "", selectedSession.title || "子代理"), el("small", "", selectedSession.busy ? "运行中" : "空闲"));
-        bar.append(title, button("打开完整对话", () => { setOpen(false); switchConversation(String(selectedSession.id)); }));
+        title.querySelector("small").textContent=agentInfo(selectedSession);
+        bar.append(agentMark(el,selectedSession.id),title, button("打开完整对话", () => { setOpen(false); switchConversation(String(selectedSession.id)); }));
         container.append(bar);
         const messages = el("div", "aw-agent-messages");
         const sessionMessages = selectedSession.messages || [];
@@ -185,6 +190,10 @@ import { installWorkbench } from "./official-workbench.js";
             detail.append(el("summary", "", `${message.role === "tool_result" ? "工具结果" : "工具活动"}${message.toolName ? ` · ${message.toolName}` : ""}`));
             detail.append(el("pre", "aw-agent-tool-output", [message.toolArgs, message.text].filter(Boolean).join("\n")));
             entry = detail;
+          } else if(message.role==="assistant") {
+            const helpers={make:el,button,icon,notice};
+            entry=message.presentation?.length?renderReply(message,helpers):el("article","message message-assistant",message.text);
+            decorateReply({...helpers,send,confirmAction},entry,selectedSession,index);
           } else {
             entry = el("article", `aw-agent-message aw-agent-${message.role}`);
             entry.append(el("span", "aw-agent-role", message.role === "user" ? "用户" : "子代理"), el("p", "", message.text));
@@ -192,6 +201,12 @@ import { installWorkbench } from "./official-workbench.js";
           entry.dataset.messageKey = `${index}:${message.role}`;
           entry.dataset.messageValue = JSON.stringify(message);
           messages.append(entry);
+        }
+        if(selectedSession.busy && selectedSession.partial) {
+          const live=el("article","aw-agent-live",selectedSession.partial);
+          live.dataset.messageKey="live";
+          live.dataset.messageValue=selectedSession.partial;
+          messages.append(live);
         }
         if (!messages.childElementCount) {
           const empty = el("p", "aw-empty", "暂无消息。");
@@ -208,13 +223,21 @@ import { installWorkbench } from "./official-workbench.js";
       if (spawn) container.append(button("新建子代理", spawn, "aw-button aw-agent-spawn"));
       if (!sessions.length) { container.append(el("p", "aw-empty", "此对话暂无子代理。")); return; }
       const list = el("div", "aw-list");
-      sessions.forEach((item) => {
-        const row = button("", () => { selectedAgent = String(item.id); render(); }, "aw-item");
-        row.append(icon("plugin"));
-        const text = el("span", "aw-item-copy");
-        text.append(el("strong", "", item.title || "子代理"), el("small", "", item.busy ? "运行中" : "空闲"));
-        row.append(text, el("span", "aw-chevron", "›")); list.append(row);
-      });
+      const completed=sessions.filter(s=>!s.busy && ["已完成","运行失败","已中断"].includes(s.agentStatus));
+      const ongoing=sessions.filter(s=>!completed.includes(s));
+      for(const [name,items] of [["活动",ongoing],["已完成",completed]]) {
+        if(!items.length)continue;
+        list.append(el("strong","aw-section-heading",name+" · "+items.length));
+        const visible=items===completed?items.slice(0,completedPage*12):items;
+        for(const item of visible) {
+          const row=button("",()=>{selectedAgent=String(item.id);render();},"aw-item");
+          const text=el("span","aw-item-copy");
+          text.append(el("strong","",item.title||"子智能体"),el("small","",agentInfo(item)));
+          row.append(agentMark(el,item.id),text,el("span","aw-chevron","›"));
+          list.append(row);
+        }
+        if(visible.length<items.length)list.append(button("显示更多",()=>{completedPage++;render();},"aw-button"));
+      }
       container.append(list);
     }
     function renderObjects(container) {
@@ -401,8 +424,8 @@ import { installWorkbench } from "./official-workbench.js";
           selected = ""; selectedAgent = ""; editing = null; adding = false;
           previews.clear(); requested.clear();
         }
-        const sessionPreviews = next.sessions?.map(({ id, title, parentSessionId, subagent, busy, messages }) =>
-          [id, title, parentSessionId, subagent, busy, String(id) === selectedAgent ? messages : null]);
+        const sessionPreviews = next.sessions?.map(({ id, title, parentSessionId, subagent, busy, messages, agentModel, agentEffort, agentStatus }) =>
+          [id,title,parentSessionId,subagent,busy,agentModel,agentEffort,agentStatus,String(id)===selectedAgent?messages:null]);
         state = next;
         if (!plugins.enabled(section) || (selected && !current())) {
           section = "objects";
@@ -423,6 +446,15 @@ import { installWorkbench } from "./official-workbench.js";
         if (String(event.sessionId) !== String(state?.sessionId) || !requested.delete(id)) return;
         previews.set(id, { pageUrl: previews.get(id)?.pageUrl, image: event.image || "", error: event.error || "" });
         render();
+      },
+      openAgent(id) { selectedAgent=id; open("agents"); },
+      agentDelta(event) {
+        const child=state.sessions.find(s=>s.id===event.sessionId);
+        if(!child?.busy)return;
+        child.partial=(child.partial||"").slice(0,event.start)+event.delta;
+        if(section!=="agents"||!opened||selectedAgent!==event.sessionId)return;
+        const text=panel.querySelector(".aw-agent-live");
+        if(text)text.textContent=child.partial;else render();
       },
       panel, choose, open, close() { setOpen(false); }, toggle() { setOpen(!opened); },
     };

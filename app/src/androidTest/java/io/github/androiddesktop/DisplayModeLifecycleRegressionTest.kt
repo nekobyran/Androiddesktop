@@ -206,6 +206,13 @@ class DisplayModeLifecycleRegressionTest {
             var value = ""
             scenario.onActivity { activity ->
                 val context = android.view.ContextThemeWrapper(activity, R.style.AppTheme)
+                val root = activity.findViewById<FrameLayout>(android.R.id.content)
+                val before = root.childCount
+                activity.controls.picker()
+                assertEquals(before + 1, root.childCount)
+                assertTrue(root.getChildAt(before) is BorderlessDesktopWindow)
+                assertTrue(activity.controls.dismiss())
+                assertEquals(before, root.childCount)
                 val body = View(context)
                 val layer = activity.findViewById<FrameLayout>(android.R.id.content)
                 val count = layer.childCount
@@ -305,6 +312,12 @@ class DisplayModeLifecycleRegressionTest {
                     dialog.show()
                     val desktop = mode == DesktopDisplayMode.Desktop
                     assertEquals(desktop, body.rootView === activity.window.decorView)
+                    if (desktop) {
+                        val frame = generateSequence(body as View?) { it.parent as? View }
+                            .filterIsInstance<BorderlessDesktopWindow>().first()
+                        assertTrue(frame.clipToOutline)
+                        assertTrue(frame.visibleCornerRadius() > activity.resources.displayMetrics.density * 2)
+                    }
                     assertEquals(desktop, generateSequence(body as View?) { it.parent as? View }
                         .any { it is BorderlessDesktopWindow })
                     dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()

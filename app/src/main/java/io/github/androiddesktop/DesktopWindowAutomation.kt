@@ -213,6 +213,52 @@ object DesktopWindowAutomation {
             .put("down_handled", down).put("up_handled", up).toString())
     }
 
+    fun tapScreenshot(
+        frame: BorderlessDesktopWindow,
+        embedded: EmbeddedAppSurfaceView?,
+        displayCapture: Boolean,
+        args: JSONObject,
+        done: (ShellCommandResult) -> Unit,
+    ) {
+        val display = embedded?.automationDisplaySize()
+        if (embedded != null && display == null) {
+            return done(ShellCommandResult(false, "窗口显示会话不可用"))
+        }
+        val width = if (displayCapture) display!!.width else frame.width
+        val height = if (displayCapture) display!!.height else frame.height
+        if (args.optInt("screenshot_width") != width || args.optInt("screenshot_height") != height) {
+            return done(ShellCommandResult(false, "窗口尺寸已变化，请重新截图"))
+        }
+        val x = args.getInt("x")
+        val y = args.getInt("y")
+        if (embedded == null) {
+            val origin = frame.contentPointToLocal(0, 0)
+            val content = frame.getChildAt(0)
+            if (x < origin.x || y < origin.y || x >= content.right - content.paddingRight ||
+                y >= content.bottom - content.paddingBottom) {
+                return done(ShellCommandResult(false, "点击位置不在窗口内容区"))
+            }
+            val point = JSONObject().put("x", x - origin.x.toInt()).put("y", y - origin.y.toInt())
+            return done(interact(frame, "tap", point))
+        }
+        val point = JSONObject().put("coordinate_space", "display")
+        if (displayCapture) {
+            point.put("x", x).put("y", y)
+        } else {
+            // Match the destination rectangle used by NiriWindowMotion.captureLiveSnapshot.
+            val window = IntArray(2).also(frame::getLocationInWindow)
+            val surface = IntArray(2).also(embedded::getLocationInWindow)
+            val localX = x - (surface[0] - window[0])
+            val localY = y - (surface[1] - window[1])
+            if (localX !in 0 until embedded.width || localY !in 0 until embedded.height) {
+                return done(ShellCommandResult(false, "点击位置不在应用画面内"))
+            }
+            point.put("x", localX.toLong() * display!!.width / embedded.width)
+                .put("y", localY.toLong() * display.height / embedded.height)
+        }
+        embedded.performAutomation("tap", point, done)
+    }
+
     private fun touch(frame: BorderlessDesktopWindow, action: String, args: JSONObject): ShellCommandResult {
         if (!args.has("x") || !args.has("y")) return ShellCommandResult(false, "错误：需要内容坐标 x 和 y")
         if (action == "swipe" && (!args.has("end_x") || !args.has("end_y"))) {

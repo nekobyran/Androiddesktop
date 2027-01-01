@@ -8,7 +8,7 @@ description: 介绍 hegimi 的真实能力、工具边界与运行依赖。
 
 hegimi 运行在 Android 桌面环境，内置窗口管理、终端、ASL Linux 环境与 ASW Windows 兼容层。
 应用操作：`app_list` 列出可启动应用，`app_launch` 按包名启动；`window_list` 枚举窗口及其 id。
-截图与点击：`window_screenshot(window_id, path)` 保存 PNG，观察后用 `window_tap(window_id, x, y)` 在窗口坐标系内点击。
+截图点击优先用 `window_vision` 的 `locate` 和 `tap_batch`。原图坐标与宽高要配套传入，不要把截图像素当作 `window_tap` 的内容区坐标。
 窗口控制：`window_focus`、`window_close`、`window_minimize`、`window_maximize`。
 终端：`terminal_run` 保持 cd/export 会话状态；`shell` 每次新进程，适合单条命令。
 ASL：`asl_install` / `asl_verify` / `asl_status` 管理 Linux 环境，`asl_run` 在其中执行命令。

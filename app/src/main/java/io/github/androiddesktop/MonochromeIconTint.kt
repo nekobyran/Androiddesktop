@@ -131,6 +131,7 @@ object MonochromeIconTint {
         color: Int = Material3Tokens.OnPrimaryContainer,
         resources: android.content.res.Resources? = null,
     ): Drawable? = of(key, source, color, resources, Material3Tokens.PrimaryContainer)
+        ?.let { if (enabled) it else DesktopAppearance.icon(it) }
 
     fun of(
         key: String,
@@ -144,7 +145,7 @@ object MonochromeIconTint {
         if (!enabled || SvgAppIconRenderer.isThemedIcon(source)) return copyOf(source, resources)
         val glass = contentOnlyEnabled && backplateColor != null
         val ink = if (glass) Material3Tokens.OnSurface else color
-        val cacheKey = "$glass|$ink|$backplateColor|${System.identityHashCode(source)}|$key"
+        val cacheKey = "${DesktopAppearance.shape}|$glass|$ink|$backplateColor|${System.identityHashCode(source)}|$key"
         val hit = cache.get(cacheKey)?.takeIf { it.source === source }
         val glyph = hit?.drawable
             ?: render(source, ink, backplateColor, glass)?.also { cache.put(cacheKey, Glyph(source, it)) }

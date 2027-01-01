@@ -68,14 +68,41 @@ internal class HegimiCodexFiles(context: Context, private val bus: ShellCommandB
             require(listing.success && JSONObject(listing.output).optString("path") == root) { "文件管理器未授权该目录" }
     }
 
-    fun invoke(name: String, args: JSONObject, folders: List<String>): String? {
+    /** Host-only review. The caller supplies current read or write grants after confirmation. */
+    fun review(sessionId: String, editId: String, roots: List<String>, undo: Boolean): JSONObject {
+        return try {
+            require(sessionId.isNotBlank() && editId.isNotBlank()) { "缺少会话或编辑编号" }
+            check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { "须在工作线程查看或撤销编辑" }
+            val args = JSONObject().put("session", sessionId).put("edit_id", editId).put("undo", undo).toString()
+            val root = HegimiCodexFilesNative.invoke("", "__edit_root", args)
+            val path = File(root)
+            if (root in roots) {
+                checkRoot(root)
+            } else {
+                val guest = HegimiIdeTools.BASE + "/" + path.name
+                require(guest in roots && HegimiIdeTools.validProject(HegimiIdeTools.workspace(bus), path)) {
+                    "项目目录授权已失效"
+                }
+            }
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            JSONObject(HegimiCodexFilesNative.invoke(root, "__edit_review", args))
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw error
+        } catch (error: Exception) {
+            JSONObject().put("ok", false).put("diff", "").put("error", error.message ?: "编辑记录不可用")
+        }
+    }
+
+    fun invoke(name: String, args: JSONObject, folders: List<String>, sessionId: String = ""): String? {
         if (name !in names) return null
         return try {
             val root = args.optString("root").ifBlank { folders.firstOrNull().orEmpty() }
             require(root.isNotBlank() && root in folders) { "请先选择当前项目的实际目录" }
             checkRoot(root)
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            HegimiCodexFilesNative.invoke(root, name, args.toString())
+            if (name == "apply_patch") HegimiCodexFilesNative.edit(root, name, args, sessionId)
+            else HegimiCodexFilesNative.invoke(root, name, args.toString())
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             throw error
@@ -87,7 +114,13 @@ internal class HegimiCodexFiles(context: Context, private val bus: ShellCommandB
     private fun File.mapComponents() = path.lowercase().split(File.separatorChar)
 }
 
-private object HegimiCodexFilesNative {
+internal object HegimiCodexFilesNative {
+    fun edit(root: String, name: String, args: JSONObject, sessionId: String): String {
+        val request = JSONObject(args.toString()).put("_session", sessionId)
+            .put("_batch", java.util.UUID.randomUUID().toString())
+        return invoke(root, name, request.toString())
+    }
+
     init { System.loadLibrary("androiddesktop_core") }
     @JvmStatic external fun invoke(root: String, name: String, args: String): String
 }

@@ -184,11 +184,14 @@ function startTabDrag(event, item, id) {
   if (event.button !== 0 || browserDrag) return;
   const rect = item.getBoundingClientRect();
   browserDrag = { id, item, pointerId: event.pointerId, x: event.clientX, y: event.clientY, rect,
-    started: event.timeStamp, mouse: event.pointerType === "mouse", dragging: false, lastMove: 0 };
+    started: event.timeStamp, mouse: event.pointerType === "mouse", dragging: false, frame: 0, outside: false,
+    scrollStart: item.parentElement.scrollLeft, scrolling: false,
+    slots: Array.from($("browser-tabs").children, node => ({ node, rect: node.getBoundingClientRect() })) };
   item.setPointerCapture(event.pointerId);
   item.addEventListener("pointermove", moveTabDrag);
   item.addEventListener("pointerup", endTabDrag);
   item.addEventListener("pointercancel", cancelTabDrag);
+  item.addEventListener("lostpointercapture", cancelTabDrag);
 }
 
 function dragParams(event, drag) {
@@ -201,25 +204,39 @@ function moveTabDrag(event) {
   const drag = browserDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-  if (!drag.dragging && Math.hypot(dx, dy) > 7 && (drag.mouse || event.timeStamp - drag.started >= 350 || Math.abs(dy) > 12)) drag.dragging = true;
-  if (!drag.dragging) return;
+  if (!drag.dragging && !drag.scrolling) {
+    if (Math.hypot(dx, dy) <= 7) return;
+    const strip = drag.item.parentElement;
+    drag.scrolling = !drag.mouse && event.timeStamp - drag.started < 350 &&
+      Math.abs(dx) > Math.abs(dy) && strip.scrollWidth > strip.clientWidth + 1;
+    drag.dragging = !drag.scrolling;
+  }
+  if (drag.scrolling) {
+    drag.item.parentElement.scrollLeft = drag.scrollStart - dx;
+    return;
+  }
   event.preventDefault();
   drag.item.classList.add("dragging");
-  const limit = Math.max(1, window.innerWidth * .55);
-  const damp = (value, max, strength) => Math.abs(value) <= max ? value : Math.sign(value) * (max + (Math.abs(value) - max) * strength);
-  let followX = damp(dx, limit, .38);
-  let bestDistance = 26;
-  for (const neighbor of $("browser-tabs").children) {
-    if (neighbor === drag.item) continue;
-    const slot = neighbor.getBoundingClientRect().left - drag.rect.left;
-    const distance = followX - slot;
-    if (Math.abs(distance) < bestDistance) {
-      bestDistance = Math.abs(distance);
-      followX -= distance * (1 - bestDistance / 26);
-    }
-  }
-  drag.item.style.transform = `translate(${followX}px, ${damp(dy, 96, .5)}px)`;
-  if (event.timeStamp - drag.lastMove >= 60) { drag.lastMove = event.timeStamp; browserRequest("browser.tab.drag", dragParams(event, drag)); }
+  const horizontal = Math.abs(dx) > Math.abs(dy);
+  const overSource = event.clientX >= 0 && event.clientX < window.innerWidth;
+  drag.outside = drag.outside ? !overSource || Math.abs(dy) > 30 : Math.abs(dy) > Math.max(52, Math.abs(dx) * .65);
+  const followX = horizontal && !drag.outside ? dx : 0;
+  const from = drag.slots.findIndex(slot => slot.node === drag.item);
+  const step = drag.rect.width + (parseFloat(getComputedStyle($("browser-tabs")).columnGap) || 0);
+  drag.toIndex = Math.min(drag.slots.length - 1, Math.max(0, from + Math.round(followX / step)));
+  drag.slots.forEach(({ node }, index) => {
+    if (node === drag.item) return;
+    const shift = index > from && index <= drag.toIndex ? -step :
+      index < from && index >= drag.toIndex ? step : 0;
+    node.style.transform = shift ? "translateX(" + shift + "px)" : "";
+  });
+  drag.item.style.opacity = drag.outside ? "0" : "";
+  drag.item.style.transform = "translateX(" + followX + "px)";
+  drag.latest = dragParams(event, drag);
+  if (!drag.frame) drag.frame = requestAnimationFrame(() => {
+    drag.frame = 0;
+    if (browserDrag === drag) browserRequest("browser.tab.drag", drag.latest);
+  });
 }
 
 function clearTabDrag(settleImmediately = false) {
@@ -228,7 +245,10 @@ function clearTabDrag(settleImmediately = false) {
   drag.item.removeEventListener("pointermove", moveTabDrag);
   drag.item.removeEventListener("pointerup", endTabDrag);
   drag.item.removeEventListener("pointercancel", cancelTabDrag);
-  if (settleImmediately && drag.dragging) drag.item.style.transition = "none";
+  drag.item.removeEventListener("lostpointercapture", cancelTabDrag);
+  cancelAnimationFrame(drag.frame);
+  for (const { node } of drag.slots) node.style.transform = "";
+  drag.item.style.opacity = "";
   drag.item.classList.remove("dragging"); drag.item.style.transform = "";
   browserDrag = null;
   return drag;
@@ -237,15 +257,11 @@ function clearTabDrag(settleImmediately = false) {
 function endTabDrag(event) {
   const drag = clearTabDrag(true);
   if (!drag) return;
+  if (drag.scrolling) return;
   if (!drag.dragging) return void browserRequest("browser.tab.select", { id: drag.id });
   const params = dragParams(event, drag);
-  const center = drag.rect.left + drag.rect.width / 2 + params.dx;
-  params.toIndex = Array.from($("browser-tabs").children).filter(node => node !== drag.item && center > node.getBoundingClientRect().left + node.getBoundingClientRect().width / 2).length;
-  // Let the source paint its restored tab before the native drop changes window focus.
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    drag.item.style.removeProperty("transition");
-    browserRequest("browser.tab.drop", params);
-  }));
+  params.toIndex = drag.toIndex;
+  browserRequest("browser.tab.drop", params);
 }
 
 function cancelTabDrag() { if (clearTabDrag()) browserRequest("browser.tab.cancel"); }

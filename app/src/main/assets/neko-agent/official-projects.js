@@ -1,4 +1,7 @@
-export function installProjects({ $, button, icon, make, send, getState, confirmAction, renderSessions }) {
+import { installOrganizer, symbol } from "./official-thread-actions.js";
+
+export function installProjects(ui) {
+  const { $, button, icon, make, send, getState, confirmAction, renderSessions }=ui;
   const directory = $("session-list");
   const collapsed = new Set(JSON.parse(localStorage.getItem("hegimi.project.closed") || "[]"));
   let ticket = 0, receive;
@@ -7,7 +10,7 @@ export function installProjects({ $, button, icon, make, send, getState, confirm
     const b = button("",fn,"project-action");
     b.title = label;
     b.setAttribute("aria-label",label);
-    b.append(icon(image));
+    b.append(symbol(image,icon));
     return b;
   }
   function expand(id, yes) {
@@ -33,13 +36,12 @@ export function installProjects({ $, button, icon, make, send, getState, confirm
     return b;
   }
   function edit(project, attach) {
-    const modal = make(attach ? "dialog" : "section","project-dialog");
+    const modal = make("section","project-dialog");
     const previous = document.activeElement;
     const close = () => {
       receive = null;
-      if (attach && modal.open) modal.close();
       modal.remove();
-      if (!attach) {
+      {
         directory.hidden = false;
         previous?.focus({preventScroll:true});
       }
@@ -115,11 +117,8 @@ export function installProjects({ $, button, icon, make, send, getState, confirm
     modal.append(header);
     if (!attach) modal.append(make("label","","项目名称"),field,make("label","","源文件夹"));
     modal.append(area,save);
-    if (attach) {
-      modal.onclose=close;
-      document.body.append(modal);
-      window.showAppWindow(modal);
-    } else {
+    {
+      if(attach && $("sidebar").hidden)ui.showSidebar();
       directory.hidden=true;
       directory.before(modal);
       modal.addEventListener("keydown",event=>{
@@ -237,6 +236,15 @@ export function installProjects({ $, button, icon, make, send, getState, confirm
     return update;
   }
 
+  const organizer=installOrganizer({...ui,pinned,archive:id=>setArchived(id,true),expand});
+  window.addEventListener("storage",e=>{
+    const target=e.key==="hegimi.pinned"?pinned:e.key==="hegimi.archived"?archived:null;
+    if(!target)return;
+    target.clear();
+    for(const id of JSON.parse(e.newValue||"[]"))target.add(id);
+    directory.dataset.rendered="";
+    renderSessions();
+  });
   let sorted = localStorage.getItem("hegimi.project.sort")==="name";
   function render(entries, rows, search) {
     clearDeleted(getState().sessions);
@@ -252,46 +260,69 @@ export function installProjects({ $, button, icon, make, send, getState, confirm
 
 
     function entryRow(entry,index) {
-      const id=String(entry.id);
       const item=make("div","session-item");
       const controls=make("div","session-actions");
-      const pin = action(pinned.has(id) ? "取消置顶" : "置顶", "pin", () => {
-        if (pinned.has(id)) pinned.delete(id);
-        else pinned.add(id);
-        localStorage.setItem("hegimi.pinned", JSON.stringify([...pinned]));
-        render(entries, rows, search);
+      const open=organizer.row(rows[index],entry);
+      const more=action("对话菜单","more",e=>{
+        const rect=e.currentTarget.getBoundingClientRect();
+        open(rect.left,rect.bottom);
       });
-      pin.setAttribute("aria-pressed", String(pinned.has(id)));
-      controls.append(pin, action("归档", "archive", () => {
-        setArchived(id, true);
-        render(entries, rows, search);
-      }));
+      if(pinned.has(String(entry.id)))controls.append(icon("pin"));
+      controls.append(more);
       item.append(rows[index],controls);
       return item;
     }
-    const sessions=entries.map((entry,i)=>({entry,i})).sort((a,b)=>
+    const sessions=entries.map((entry,i)=>({entry,i})).filter(({entry})=>!archived.has(String(entry.id))).sort((a,b)=>
       Number(pinned.has(String(b.entry.id)))-Number(pinned.has(String(a.entry.id))));
-    for (const p of projects) {
+    function buildProject(p,container) {
       const list=make("div","project-sessions");
-      for (const {entry,i} of sessions) {
-        if ((entry.projectId||"default")!==p.id) continue;
-        if (!archived.has(String(entry.id))) list.append(entryRow(entry,i));
+      list.dataset.dropProject=p.id;
+      for(const {entry,i} of sessions) {
+        if((entry.projectId||"default")!==p.id || organizer.group("threads",entry.id)) continue;
+        list.append(entryRow(entry,i));
       }
-      if (search && !list.childElementCount) continue;
+      if(search && !list.childElementCount)return;
       const line=make("div","project-line");
-      line.append(disclosure(p.id,p.name,"folder",list,search),
-        action("项目设置","more",()=>edit(p)),action("在此项目中新聊天","plus",()=>{
-          expand(p.id,true);
-          dispatch("start",{id:p.id});
-        }));
-      body.append(line,list);
+      line.dataset.dropProject=p.id;
+      const label=disclosure(p.id,p.name,"folder",list,search);
+      const open=organizer.project(label,p,()=>edit(p));
+      line.append(label,action("项目设置与分区","more",e=>{
+        const rect=e.currentTarget.getBoundingClientRect();
+        open(rect.left,rect.bottom);
+      }),action("在此项目中新聊天","plus",()=>{
+        expand(p.id,true);
+        dispatch("start",{id:p.id});
+      }));
+      container.append(line,list);
     }
+    for (const group of organizer.groups()) {
+      const block=make("section","project-section");
+      const section=make("div","section-threads");
+      const line=make("div","project-line section-header");
+      line.dataset.dropSection=group.id;
+      section.dataset.dropSection=group.id;
+      for (const p of projects) if(organizer.group("projects",p.id)===group.id)buildProject(p,section);
+      for (const {entry,i} of sessions) if(organizer.group("threads",entry.id)===group.id)section.append(entryRow(entry,i));
+      if(search && !section.childElementCount)continue;
+      line.append(disclosure("group-"+group.id,group.name,"chevron",section,search),
+        action("分区设置","more",e=>{
+          const rect=e.currentTarget.getBoundingClientRect();
+          organizer.groupMenu(group,rect.left,rect.bottom);
+        }));
+      block.append(line,section);
+      body.append(block);
+    }
+    for (const p of projects) if(!organizer.group("projects",p.id))buildProject(p,body);
     if (search && !body.childElementCount) body.append(make("div","session-empty","没有匹配的会话"));
-    top.append(disclosure("root","项目","chevron",body,search),sort,action("创建项目","plus",()=>edit()));
+    top.dataset.dropSection="";
+    top.append(disclosure("root","项目","chevron",body,search),sort,
+      action("新建分区","group",()=>organizer.newGroup()),action("创建项目","plus",()=>edit()));
     directory.replaceChildren(top,body);
   }
   function reveal(id) {
     expand("root",true);
+    const section=organizer.group("projects",id);
+    if(section)expand("group-"+section,true);
     expand(id,true);
   }
   return {render, reveal, archivePage, pick:attach=>edit(null,attach), receive:event=>receive?.(event)};

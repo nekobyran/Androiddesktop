@@ -5,9 +5,13 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,6 +27,65 @@ import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class WindowTitleEffectsClipTest {
+    @Test
+    fun titleBarResizeStripDragAreaAndButtonsDoNotOverlap() {
+        val actions = mutableListOf<String>()
+        lateinit var frame: BorderlessDesktopWindow
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        try {
+            scenario.onActivity { activity ->
+                val density = activity.resources.displayMetrics.density
+                frame = BorderlessDesktopWindow(
+                    context = activity,
+                    windowId = 1,
+                    onFocusRequested = {},
+                    onMinimizeRequested = { actions.add("minimize") },
+                    onFullscreenRequested = { actions.add("fullscreen") },
+                    onCloseRequested = { actions.add("close") },
+                    onBoundsChanged = { _, _ -> },
+                    onMoveFinished = { _, _ -> actions.add("move") },
+                    onResizeFinished = { _, _ -> actions.add("resize") },
+                    chromeStyle = DesktopWindowChromeStyle.TitleBar,
+                    titleBarHeightDp = 32,
+                )
+                activity.setContentView(FrameLayout(activity).apply {
+                    addView(frame, FrameLayout.LayoutParams((280 * density).roundToInt(), (220 * density).roundToInt()))
+                })
+            }
+            awaitFrames(scenario)
+            scenario.onActivity { activity ->
+                val bar = (0 until frame.childCount).map(frame::getChildAt)
+                    .single { it.contentDescription == "androiddesktop-window-titlebar" } as ViewGroup
+                val strip = (4 * frame.resources.displayMetrics.density).roundToInt()
+                val distance = ViewConfiguration.get(activity).scaledTouchSlop + 1f
+                fun drag(child: View, y: Int) {
+                    val x = bar.left + child.left + child.width / 2f
+                    val down = SystemClock.uptimeMillis()
+                    fun send(action: Int, dy: Float) {
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, bar.top + y + dy, 0)
+                        try {
+                            assertTrue(frame.dispatchTouchEvent(event))
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+                    send(MotionEvent.ACTION_DOWN, 0f)
+                    send(MotionEvent.ACTION_MOVE, distance)
+                    send(MotionEvent.ACTION_UP, distance)
+                }
+                val title = bar.getChildAt(0)
+                drag(title, strip - 1)
+                drag(title, strip)
+                // At minimum bar height the buttons extend into the top strip.
+                for (index in 1 until bar.childCount) drag(bar.getChildAt(index), strip - 1)
+            }
+            awaitFrames(scenario)
+            assertEquals(listOf("resize", "move", "minimize", "fullscreen", "close"), actions)
+        } finally {
+            scenario.close()
+        }
+    }
+
     @Test
     fun titleEffectsDoNotCoverContentBelowTitleBar() {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)

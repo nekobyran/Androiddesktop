@@ -83,11 +83,12 @@ export function runningSummary(state, session) {
     parts.push(label + " " + finished.length + " 项已返回");
   }
   if (issues.length) parts.push(issues.length + " 项需检查");
-  if (state.question) parts.push("等待你的回答");
+  if (state.actions?.policy?.approvals?.length) parts.push("等待审批");
+  else if (state.question) parts.push("等待你的回答");
   else if (running.length) {
     const tasks = [...new Set(running.map(row=>names[row.name] || row.name))];
     parts.push("正在" + tasks.slice(0,2).join("、") + (running.length > 1 ? "（并行 " + running.length + " 项）" : ""));
-  } else parts.push("正在整理结果");
+  }
   return parts.join(" · ");
 }
 

@@ -16,7 +16,6 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import io.github.androiddesktop.DesktopCoreNative
 import io.github.androiddesktop.DesktopFeedback
@@ -191,7 +190,8 @@ internal class ArchiveDialogs(
                 }
                 val archive = request.optString("archive")
                 val action = request.optString("action")
-                if (archive.isNotEmpty() && action in setOf("list", "extract") &&
+                if (action == "batch") ArchiveBatch.run(request, listener)
+                else if (archive.isNotEmpty() && action in setOf("list", "extract") &&
                     RarArchiveCommand.supports(File(archive))) {
                     RarArchiveCommand.execute(request, listener)
                 } else {
@@ -291,66 +291,36 @@ internal class ArchiveDialogs(
         ))
     }
 
-    /** [preselect] 为批量操作带入的预勾选路径（不存在的路径自动忽略）。 */
-    fun create(
-        directory: String,
-        entries: List<AndroidFileManagerController.FileEntry>,
-        preselect: List<String> = emptyList(),
-        onCreated: (File) -> Unit = {},
-    ) {
-        if (closed) return
-        val name = createDesktopMaterialTextField(activity, "ZIP 文件名", "压缩文件.zip")
-        // 预勾选只保留当前条目列表中真实存在的路径，避免带入已失效项。
-        val selection = entries.filter { it.path in preselect }.mapTo(linkedSetOf()) { it.path }
-        val column = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(name.layout)
-            addView(TextView(activity).apply { text = if (preselect.isEmpty()) "选择文件或文件夹，不勾选时创建空 ZIP" else "选择要压缩的文件或文件夹" })
-            addView(listView("archive-create-list").apply {
-                adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-                    override fun getItemCount() = entries.size
-                    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                        val checkbox = MaterialCheckBox(activity).apply {
-                            minHeight = dp(48)
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                            layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                        }
-                        return object : RecyclerView.ViewHolder(checkbox) {}
-                    }
-                    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-                        val entry = entries[position]
-                        (holder.itemView as MaterialCheckBox).apply {
-                            setOnCheckedChangeListener(null)
-                            text = entry.name
-                            contentDescription = "archive-select-${entry.path}"
-                            isChecked = selection.contains(entry.path)
-                            setOnCheckedChangeListener { _, checked ->
-                                if (checked) selection.add(entry.path) else selection.remove(entry.path)
-                            }
-                        }
-                    }
-                }
-            })
+    fun batch(request: JSONObject, complete: (JSONObject) -> Unit) {
+        execute("批量处理", request, refreshOnStop = true) {
+            onChanged()
+            complete(it)
         }
-        host.showDesktopMaterialDialog(DesktopMaterialDialogSpec(title = "创建 ZIP", content = column,
-            negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
-            positiveAction = DesktopMaterialDialogAction("create", "创建", dismissAfterClick = false) { handle ->
-                val filename = name.input.text?.toString()?.trim().orEmpty()
-                if ((selection.isEmpty() && preselect.isNotEmpty()) || filename.isEmpty() || filename == "." || filename == ".." || filename.contains('/') || filename.contains('\\')) {
-                    onError("创建 ZIP", IllegalArgumentException("请选择项目并填写有效文件名"))
-                } else {
-                    handle.dismiss()
-                    val target = File(directory, if (filename.endsWith(".zip", true)) filename else "$filename.zip")
-                    val request = JSONObject().put("action", "create").put("sources", JSONArray(selection.toList()))
-                        .put("allowEmpty", preselect.isEmpty()).put("destination", target.absolutePath)
-                    execute("创建 ZIP", request, refreshOnStop = true) {
-                        DesktopFeedback.show(activity.window.decorView, "ZIP 已创建")
-                        onCreated(target)
-                        onChanged()
-                    }
-                }
-            }, preferredHeightDp = 500))
+    }
+
+    fun pack(target: File, paths: List<String>, level: Int, password: String = "", complete: () -> Unit) {
+        val request = JSONObject().put("action", "create").put("sources", JSONArray(paths))
+            .put("destination", target.absolutePath).put("allowEmpty", paths.isEmpty()).put("level", level)
+        if (password.isNotEmpty()) request.put("password", password)
+        execute("创建压缩包", request, refreshOnStop = true) {
+            onChanged()
+            passwordArchive = target.absolutePath
+            passwordValue = password
+            complete()
+        }
+    }
+
+    fun contents(archive: File, ready: (JSONObject) -> Unit) {
+        execute("读取压缩包", JSONObject().put("action", "list").put("archive", archive.absolutePath), done = ready)
+    }
+
+    fun extract(archive: File, directory: String, entry: String?, complete: () -> Unit) {
+        val request = JSONObject().put("action", "extract").put("archive", archive.absolutePath)
+            .put("destination", directory).put("entry", entry)
+        execute("解压文件", request, refreshOnStop = true, partialExtraction = true) {
+            onChanged()
+            complete()
+        }
     }
 
     fun browse(archive: File, initialDirectory: String, displayTitle: String? = null) {
@@ -422,7 +392,7 @@ internal class ArchiveDialogs(
             preferredHeightDp = 500))
     }
 
-    private fun openEntry(archive: File, entry: String) {
+    fun openEntry(archive: File, entry: String) {
         if (closed) return
         val cache = File(activity.cacheDir, "file_manager_open/archive/${UUID.randomUUID()}")
         if (!cache.mkdirs()) { onError("打开压缩包文件", IllegalStateException("无法创建缓存目录")); return }

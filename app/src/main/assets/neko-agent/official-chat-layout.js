@@ -223,6 +223,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
     cancelAnimationFrame(refreshFrame);
     if (!mounted) workspace.close();
     active = tab;
+    if(tab)requestAnimationFrame(()=>tab.node.scrollIntoView({block:"nearest",inline:"nearest"}));
     viewer.replaceChildren();
     const native = tab?.kind==="background" || (tab?.kind==="files" && !tab.file);
     viewer.hidden = !native && tab?.kind!=="terminal";
@@ -250,8 +251,10 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
   const runtimeName = make("span");
   runtimeButton.append(icon("hegimi"), runtimeName);
   const add = control("plus", "新建标签页", () => newTab());
-  strip.append(runtimeButton, add);
-  const names = {browser:"浏览器",agents:"侧边聊天",files:"文件",terminal:"终端",objects:"会话活动",goals:"目标与计划",windows:"窗口",notes:"批注",journal:"执行记录",references:"会话资料"};
+  strip.append(runtimeButton);
+  add.classList.add("ins-add");
+  strip.after(add);
+  const names = {browser:"浏览器",agents:"子智能体",files:"文件",terminal:"终端",objects:"会话活动",goals:"目标与计划",windows:"窗口",notes:"批注",journal:"执行记录",references:"会话资料"};
   function dock(kind, file) {
     if (restoringFile) return;
     const key = kind + (file?.id || "");
@@ -277,7 +280,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
     };
     tab.node.append(pick, control("close", "关闭标签页", tab.close));
     tabs.push(tab);
-    add.before(tab.node);
+    strip.append(tab.node);
     if (tab.kind==="background") { revealInspector(); mounted=false; }
     select(tab,mounted);
     if (!panel.hidden && !tab.kind && matchMedia("(pointer:fine)").matches) input.focus();
@@ -427,6 +430,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
     document.removeEventListener("visibilitychange",layoutSurface);
     if (sessionId) send("inspector-layout",{sessionId,rect:null});
     viewer.remove();
+    add.remove();
     strip.remove();
     home.remove();
     panel.classList.remove("ins-start");

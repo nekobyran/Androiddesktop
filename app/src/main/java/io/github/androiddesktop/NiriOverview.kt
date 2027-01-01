@@ -448,7 +448,7 @@ internal class NiriOverview(
             }
             image.post {
                 if (image.isAttachedToWindow && !closing && image.drawable === pendingIcon) {
-                    image.setImageDrawable(external)
+                    image.setImageDrawable(DesktopAppearance.icon(external))
                 }
             }
         }

@@ -140,7 +140,7 @@ class RemoteExtendedDesktopActivity : Activity() {
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val app = apps[position]
-            holder.icon.setImageDrawable(app.loadIcon(packageManager))
+            holder.icon.setImageDrawable(DesktopAppearance.icon(app.loadIcon(packageManager)))
             holder.label.text = app.loadLabel(packageManager)
             holder.card.setOnClickListener { launchApplication(displayId, app.activityInfo.packageName) }
         }

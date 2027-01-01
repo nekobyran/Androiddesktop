@@ -271,6 +271,11 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 }
                 if (mobileLauncher) setPageTransformer(pageTransformer)
                 registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                    override fun onPageScrollStateChanged(state: Int) {
+                        val moving = state != ViewPager2.SCROLL_STATE_IDLE
+                        launcherPagedAdapter.setScrolling(moving)
+                    }
+
                     override fun onPageSelected(position: Int) {
                         updateLauncherPageIndicator(position)
                         Log.i("AndroiddesktopLauncher", "pageSelected position=$position pages=${launcherPagedAdapter.itemCount}")
@@ -1344,6 +1349,13 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
         with(hostActivity) {
             if (!isDesktopBlurTargetInitialized) return
 
+            // Allocate the visible page and its neighbours before the first drag,
+            // not on each transition between dragging and settling.
+            if (isLauncherPagerInitialized) {
+                launcherPagedAdapter.cachePages(launcherPager.getChildAt(0) as RecyclerView,
+                    enabled && launcherPager.visibility == View.VISIBLE)
+            }
+
             launcherBlurAnimator?.cancel()
             launcherBlurAnimator = null
             launcherChromeBlurAnimator?.cancel()
@@ -1498,7 +1510,7 @@ internal fun MainActivity.DesktopHost.applyIconTheme(reload: Boolean = false) {
     scheduleLauncherIconRefresh()
 }
 
-/** Coalesced full refresh after new icons land: at most one rebind per frame. */
+/** Coalesce icon arrivals and leave moving pages intact until the pager settles. */
 internal fun MainActivity.DesktopHost.scheduleLauncherIconRefresh() {
     with(launcherState) {
         with(hostActivity) {
@@ -1508,10 +1520,10 @@ internal fun MainActivity.DesktopHost.scheduleLauncherIconRefresh() {
                 rootLayer.postOnAnimation {
                     launcherIconRefreshPosted = false
                     if (isFinishing || isDestroyed) return@postOnAnimation
-                    if (isLauncherPagedAdapterInitialized) launcherPagedAdapter.notifyDataSetChanged()
+                    val keys = iconPreloader.takeChanges()
+                    if (isLauncherPagedAdapterInitialized) launcherPagedAdapter.refreshIcons(keys)
                     if (isLauncherListAdapterInitialized) launcherListAdapter.notifyDataSetChanged()
                     if (launcherUnifiedVisible) launcherUnifiedAdapter?.notifyDataSetChanged()
-                    val keys = iconPreloader.takeChanges()
                     refreshChangedDockIcons(keys)
                     desktopSystemUi?.refreshRunningIcons(keys)
                     windowApps.forEach { (id, app) ->
@@ -1540,6 +1552,17 @@ internal fun MainActivity.DesktopHost.resolveLauncherIconFast(app: DesktopApp, t
             return monochromeIcon(key, svg, tint)
         }
         val fallback = DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
+        if (android.os.Build.VERSION.SDK_INT >= 26 && PinnedShortcutStore.isShortcut(app.packageName)) {
+            launcherExecutor.execute {
+                runCatching { pinnedShortcutStore.icon(app) }.onSuccess { drawable ->
+                    if (drawable != null) {
+                        iconPreloader.publishShortcut(key, drawable)
+                        scheduleLauncherIconRefresh()
+                    }
+                }.onFailure { android.util.Log.w("DesktopShortcut", "Shortcut icon unavailable", it) }
+            }
+            return fallback
+        }
         if (app.packageName.isEmpty() || isFileManagerApp(app) || isSettingsApp(app)) {
             return monochromeIcon(key, fallback, tint)
         }

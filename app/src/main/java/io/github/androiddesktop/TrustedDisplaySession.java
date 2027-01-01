@@ -18,6 +18,7 @@ import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaCodec;
@@ -179,6 +180,22 @@ final class TrustedDisplaySession implements AutoCloseable {
         this.acceptThread.setDaemon(true);
     }
 
+    private static VirtualDisplay createAppDisplay(String name, int width, int height,
+            int density, Surface surface, int flags, int fps) throws Exception {
+        DisplayManager manager = displayManager();
+        if (Build.VERSION.SDK_INT >= 34) {
+            // The shared encoder budget can rise after another window closes.
+            // Do not pin the display to the smaller creation-time allocation.
+            android.view.Display host = manager.getDisplay(android.view.Display.DEFAULT_DISPLAY);
+            float refresh = host == null ? fps : Math.max(fps, host.getRefreshRate());
+            VirtualDisplayConfig.Builder config = new VirtualDisplayConfig.Builder(name, width, height, density)
+                    .setFlags(flags).setRequestedRefreshRate(refresh);
+            if (surface != null) config.setSurface(surface);
+            return manager.createVirtualDisplay(config.build());
+        }
+        return manager.createVirtualDisplay(name, width, height, density, surface, flags);
+    }
+
     // Local Binder clients can give the display compositor the real window
     // Surface. There is no stream, encoder lease or decoder in this mode.
     static TrustedDisplaySession createSurfaceDisplay(int width, int height, int density, int fps) throws Exception {
@@ -189,9 +206,9 @@ final class TrustedDisplaySession implements AutoCloseable {
         boolean trusted = ShellContext.INSTANCE.checkPermission(
                 ADD_TRUSTED_DISPLAY_PERMISSION, Process.myPid(), uid) == PackageManager.PERMISSION_GRANTED;
         int flags = buildDisplayFlags(trusted);
-        VirtualDisplay display = displayManager().createVirtualDisplay(
+        VirtualDisplay display = createAppDisplay(
                 "Androiddesktop-local-" + Process.myPid() + "-" + System.nanoTime(),
-                width, height, density, null, flags);
+                width, height, density, null, flags, fps);
         if (display == null) throw new IllegalStateException("direct display creation rejected");
         return new TrustedDisplaySession(width, height, density, fps, false, trusted, false,
                 null, null, display, null, display.getDisplay().getDisplayId(), flags, null);
@@ -303,6 +320,8 @@ final class TrustedDisplaySession implements AutoCloseable {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            if (Build.VERSION.SDK_INT >= 29) format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             if (replayRemoteGop) format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -313,14 +332,14 @@ final class TrustedDisplaySession implements AutoCloseable {
                     ADD_TRUSTED_DISPLAY_PERMISSION, Process.myPid(), ownerUid)
                     == PackageManager.PERMISSION_GRANTED;
             final int flags = buildDisplayFlags(trusted);
-            display = displayManager().createVirtualDisplay(
+            display = createAppDisplay(
                     (trusted ? "Androiddesktop-trusted-" : "Androiddesktop-shell-")
                             + Process.myPid() + "-" + System.nanoTime(),
                     width,
                     height,
                     density,
                     inputSurface,
-                    flags
+                    flags, fps
             );
                             if (display == null) {
                 throw new IllegalStateException("DisplayManager.createVirtualDisplay returned null flags=0x" + Integer.toHexString(flags));

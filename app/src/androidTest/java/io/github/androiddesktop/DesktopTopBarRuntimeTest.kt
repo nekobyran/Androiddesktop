@@ -235,7 +235,7 @@ class DesktopTopBarRuntimeTest {
         check: (MainActivity, DesktopCustomizationStore, DesktopSystemUiController) -> Unit,
     ) {
         val context = instrumentation.targetContext
-        assumeTrue(context.packageName.endsWith(".nyxuribar"))
+        assumeTrue(context.packageName.endsWith(".nyxuribar") || context.packageName.endsWith(".fitkeys"))
         val store = DesktopCustomizationStore(context)
         val original = store.load()
         val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
@@ -320,6 +320,71 @@ class DesktopTopBarRuntimeTest {
         await("notification expanded") { onMainValue {
             readField<View?>(controller, "dateTimeDashView")?.isShown == true
         } }
+    }
+
+    @Test
+    fun liveInboxDelivery() = withIslandDesktop { activity, _, controller ->
+        val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+        onMain { bar.findViewWithTag<View>("topbar-Notifications").performClick() }
+        await("listener connected") { onMainValue {
+            DesktopNotificationAccess.state(activity) == DesktopNotificationAccess.State.Connected
+        } }
+        val inbox = readField<NotificationInbox>(controller, "inbox")
+        val marker = "DesktopInbox" + SystemClock.uptimeMillis()
+        fun message() = DesktopNotificationRepository.snapshot().singleOrNull {
+            it.packageName == "com.android.shell" && it.title == marker && it.text == marker
+        }
+        val command = "cmd notification post -t $marker $marker $marker"
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(command)
+        ).use { it.readBytes() }
+        try {
+            await("system test notification received") { message() != null }
+            await("live notification card") { onMainValue {
+                val card = inbox.findViewWithTag<View>("inbox-group-com.android.shell")
+                card != null && card.isShown && card.width > 0
+            } }
+        } finally {
+            onMain { message()?.let { DesktopNotificationRepository.dismissVisible(listOf(it)) } }
+        }
+        await("live notification removal") { message() == null }
+    }
+
+    @Test
+    fun fullWidthCenterAndControlsShareConnectedSurface() = withIslandDesktop(configure = {
+        it.copy(finderLayoutStyle = DesktopTopBarLayoutStyle.FullWidth, finderConnectedRadiusDp = 23,
+            barWidgets = TopBarWidgets(), finderSurfaceStyle = DesktopSurfaceStyle.Gaussian)
+    }) { activity, _, controller ->
+        val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+        val popup = readField<Lazy<DmsConnectedPopout>>(controller, "topBarPopout\$delegate")
+        val control = bar.findViewWithTag<View>("topbar-ControlCenter")
+        await("full-width control center") { onMainValue {
+            bar.layoutStyle == DesktopTopBarLayoutStyle.FullWidth && control.isShown && control.width > 0 &&
+                bar.center.width > 0 && activity.hasWindowFocus()
+        } }
+        fun surface() = readField<View?>(popup.value, "surfaceView")
+        fun awaitPanel(title: String) = await(title) { onMainValue {
+            readField<String?>(controller, "activePanelTitle") == activity.desktopText(title) &&
+                readField<android.animation.ValueAnimator?>(popup.value, "bodyAnimator") == null
+        } }
+        onMain { check(control.performClick()) }
+        awaitPanel("控制中心")
+        lateinit var shared: View
+        onMain {
+            shared = requireNotNull(surface())
+            check(bar.center.performClick())
+        }
+        awaitPanel("日期与时间")
+        onMain {
+            check(surface() === shared)
+            check(!readField<Boolean>(popup.value, "segmented"))
+            check(readField<IslandContour?>(popup.value, "contour") == null)
+            val radius = readField<Float>(popup.value, "radiusPx")
+            check(kotlin.math.abs(radius - 23f * bar.resources.displayMetrics.density) < 0.5f)
+            check(control.performClick())
+        }
+        awaitPanel("控制中心")
+        onMain { check(surface() === shared) }
     }
 
     @Test
@@ -445,7 +510,7 @@ class DesktopTopBarRuntimeTest {
                 DesktopNotificationRepository.Entry("mock$i", app, label, title, detail,
                     now - i * 180000L, now, (10 - i).toLong(), null)
             }
-            onMain { inbox.render(data, true, false) }
+            onMain { inbox.render(data, DesktopNotificationAccess.State.Connected, false) }
             fun inboxSettled() = onMainValue {
                 val card = requireNotNull(panel())
                 !AppMotion.isRunning(card) && !card.isLayoutRequested && inbox.height == card.height
@@ -463,7 +528,7 @@ class DesktopTopBarRuntimeTest {
             await("expanded height") { inboxSettled() && inbox.height > foldedHeight }
             instrumentation.waitForIdleSync()
             capture("expanded", inbox)
-            onMain { inbox.render(emptyList(), true, false) }
+            onMain { inbox.render(emptyList(), DesktopNotificationAccess.State.Connected, false) }
             instrumentation.waitForIdleSync()
             await("empty height") { inboxSettled() && inbox.height == (292 * inbox.resources.displayMetrics.density).roundToInt() }
             instrumentation.waitForIdleSync()

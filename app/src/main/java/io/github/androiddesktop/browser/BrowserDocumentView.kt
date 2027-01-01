@@ -24,19 +24,22 @@ import kotlin.math.sqrt
 internal class BrowserDocumentView(
     context: Context,
     private val address: String,
+    internal val html: String? = null,
+    private val openLink: (String) -> Unit = {},
     private val titleChanged: (String) -> Unit,
 ) : LinearLayout(context) {
     private val queue = Executors.newSingleThreadExecutor()
     private val pageLabel = TextView(context).apply { setTextColor(Material3Tokens.OnSurface) }
     private val content = ScrollView(context)
     private val bar = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private var pageView: android.webkit.WebView? = null
     private var pdf: PdfRenderer? = null
     private var page = 0
     private var pages = 0
     private var zoom = 1f
     @Volatile private var closed = false
     private var loading = true
-    private val cookie = if (BrowserLocalFiles.isLocal(address)) null else CookieManager.getInstance().getCookie(address)
+    private val cookie = if (html!=null || BrowserLocalFiles.isLocal(address)) null else CookieManager.getInstance().getCookie(address)
 
     init {
         orientation = VERTICAL
@@ -57,7 +60,19 @@ internal class BrowserDocumentView(
         showText("正在打开文件…")
         queue.execute {
             try {
-                val source = BrowserDocumentSource.open(context, address, cookie)
+                val source = if (html==null) BrowserDocumentSource.open(context, address, cookie) else null
+                if (source==null || BrowserLocalPage.matches(source.title,source.mimeType)) {
+                    post {
+                        if(!closed) {
+                            titleChanged(source?.title ?: "HTML 预览")
+                            removeAllViews()
+                            val page=BrowserLocalPage.create(context,source,html,openLink)
+                            pageView=page
+                            addView(page,LayoutParams(-1,-1))
+                        }
+                    }
+                    return@execute
+                }
                 val fd = source.openDescriptor()
                 if (closed) return@execute fd.close()
                 if (source.isPdf) {
@@ -153,6 +168,8 @@ internal class BrowserDocumentView(
     fun dispose() {
         if (closed) return
         closed = true
+        pageView?.let { removeView(it); it.stopLoading(); it.destroy() }
+        pageView=null
         queue.execute { pdf?.close() }
         queue.shutdown()
     }

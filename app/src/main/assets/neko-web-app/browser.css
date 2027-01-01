@@ -22,8 +22,8 @@
 .tabs::-webkit-scrollbar, #saved-links::-webkit-scrollbar { display:none; }
 .tab {
   position:relative; width:228px; flex:0 1 228px; min-width:110px; height:35px; border-radius:16px 16px 0 0;
-  padding:0 6px 0 12px; gap:9px; font-size:13px; user-select:none; touch-action:pan-x;
-  color:var(--on-surface-variant); transition:transform 200ms cubic-bezier(.2,.8,.2,1), background 120ms ease;
+  padding:0 6px 0 12px; gap:9px; font-size:13px; user-select:none; touch-action:none;
+  color:var(--on-surface-variant); transition:transform 280ms cubic-bezier(.22,1.48,.36,1), background 120ms ease;
 }
 .tab[aria-selected=true] { background:var(--surface); color:var(--on-surface); z-index:1; }
 .tab[aria-selected=false]:hover { background:var(--hover); }
@@ -297,3 +297,4 @@
   background:color-mix(in srgb,var(--surface-container) 84%,transparent);
 }
 .media-home .start-brand { padding:8px 18px; }
+@media (prefers-reduced-motion: reduce) { .tab { transition: none; } }

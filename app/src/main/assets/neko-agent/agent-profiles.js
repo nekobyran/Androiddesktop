@@ -1,3 +1,4 @@
+import { modelOrder } from "./official-agents.js";
 export function installAgentProfiles({ $, make, button, controls, send, showDialog, getState, activeSession, openSettings }) {
   const select = make("select", "composer-control profile-select");
   select.setAttribute("aria-label", "当前主代理");
@@ -110,7 +111,7 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
       rendered = listKey();
       const group = make("section", "settings-group");
       const tabs = make("div", "profile-tabs");
-      for (const [key, label] of [["primary", "主代理"], ["subagent", "子代理"]]) {
+      for (const [key, label] of [["primary", "主代理"], ["subagent", "子智能体模板"]]) {
         const tab = button(label, () => {
           kind = key;
           listProfiles();
@@ -131,6 +132,10 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
         const label = button("", () => edit(profile, builtin), "settings-row-label");
         label.append(make("strong", "", profile.name), make("p", "muted",
           (primary ? "AGENTS.md" : "subagent.md") + (builtin ? " · 内置" : "") + (selected ? " · 当前使用" : "")));
+        if (!primary) {
+          const chain=profile.routes?.map(r=>[r.model,r.effort].filter(Boolean).join(" · ")).join(" → ");
+          label.querySelector("p").textContent=chain || "继承主智能体的模型和档位";
+        }
         row.append(label);
         if (primary && current && !current.subagent && !selected) {
           row.append(button("使用", () => send("select-profile", { id: profile.id })));
@@ -173,6 +178,7 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
       source.spellcheck = false;
       source.value = profile?.markdown || "";
       const initial = source.value;
+      const order=kind==="subagent"?modelOrder({make,button,state,profile,change:()=>changed()}):null;
       const preview = make("article", "profile-preview");
       const scroll = make("div", "profile-scroll");
       const toggle = button("", () => display(source.hidden));
@@ -200,11 +206,11 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
           known: new Set(state.profiles.map(item => item.id)),
         };
         changed();
-        send("save-profile", { id: target, kind, name: pending.name, markdown: pending.markdown });
+        send("save-profile", { id: target, kind, name: pending.name, markdown: pending.markdown,routes:order?.routes||[] });
       }
       const save = button("保存", () => submit(id), "small primary");
       function changed() {
-        const dirty = !id || name.value.trim() !== profile.name || source.value !== initial;
+        const dirty = !id || name.value.trim() !== profile.name || source.value !== initial || order?.dirty();
         save.disabled = !!pending || !!conflict || !dirty || !name.value.trim();
         duplicate.hidden = !conflict || !!pending;
         duplicate.disabled = !name.value.trim();
@@ -212,9 +218,15 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
         status.classList.toggle("profile-conflict", !!conflict && !pending);
         const text = pending ? "正在保存…" : conflict || (dirty
           ? "未保存 · 保存后从使用该人格的下一轮对话生效"
-          : "已保存 · 修改仅影响后续对话轮次");
+          : "已保存 · 当前任务将在下次模型请求时读取修改");
         if (message.textContent !== text) message.textContent = text;
       }
+      window.addEventListener("profile-save-failed",()=>{
+        if(!editor.isConnected)return;
+        pending=null;
+        changed();
+        message.textContent="保存失败，请检查候选模型与档位";
+      },{once:true});
       editing = next => {
         if (pending && next.profiles.some(item =>
           (pending.id ? item.id === pending.id : !pending.known.has(item.id)) &&
@@ -225,13 +237,14 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
         if (!id) return;
         const latest = next.profiles.find(item => item.id === id);
         conflict = !latest ? "保存冲突 · 该人格已删除，草稿未保存" :
-          latest.name !== profile.name || latest.markdown !== profile.markdown || latest.kind !== profile.kind
+          latest.name !== profile.name || latest.markdown !== profile.markdown || latest.kind !== profile.kind || JSON.stringify(latest.routes)!==JSON.stringify(profile.routes)
             ? "保存冲突 · 该人格已在其他位置修改，草稿未保存。返回列表可查看最新版本" : "";
         if (conflict && pending?.id) pending = null;
         changed();
       };
       source.oninput = name.oninput = changed;
       bar.append(back, make("span", "profile-filename", filename), name, toggle, button("取消", () => listProfiles()), save);
+      if(order)scroll.append(order.box);
       scroll.append(source, preview);
       editor.append(bar, status, scroll);
       mount.replaceChildren(editor);
