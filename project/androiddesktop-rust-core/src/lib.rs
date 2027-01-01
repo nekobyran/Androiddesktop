@@ -29,6 +29,7 @@ mod niri;
 mod niri_drag;
 mod niri_gesture;
 mod segment_raster;
+mod stage_layout;
 mod stage_parallel;
 mod shell_sampler;
 mod workspaces;

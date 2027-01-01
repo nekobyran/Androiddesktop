@@ -374,7 +374,6 @@ androidComponents {
 }
 
 dependencies {
-    implementation(project(":stage"))
     compileOnly(project(":hidden-api-stubs"))
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(files("libs/ainavol-embedded-agent-v1-api24.aar"))

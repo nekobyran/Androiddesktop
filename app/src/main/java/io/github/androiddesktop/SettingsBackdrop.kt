@@ -22,6 +22,10 @@ internal class SettingsBackdrop(
     private val iconLayer = WallpaperLayerDrawable(icons)
     private var blur: CroppedBlurView? = null
     private var wallpaperOnly = true
+    private var imageId: String? = null
+    private var imageLayer: BlurTarget? = null
+    private var radius = 0f
+    private var currentBlur = false
     private val mapping = Matrix()
     private val bounds = RectF()
     private val below = ArrayList<BorderlessDesktopWindow>()
@@ -39,9 +43,24 @@ internal class SettingsBackdrop(
         sources.clear()
     }
 
-    fun apply(style: PanelAppearance) {
-        val visible = style.backgroundOpacity < 100 && style.blurEnabled
-        if (!visible || wallpaperOnly != style.wallpaperOnly) {
+    private fun attachLayer(view: View, image: Boolean) {
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        // Freeze capture and automation expect the content host at index zero.
+        if (surface is BorderlessDesktopWindow) {
+            view.translationZ = if (image) -2f else -1f
+            surface.addView(view, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            surface.addView(view, if (image || imageLayer == null) 0 else 1, FrameLayout.LayoutParams(-1, -1))
+        }
+    }
+
+    fun apply(image: String?, blurEnabled: Boolean, radiusDp: Int, onlyWallpaper: Boolean) {
+        val requested = radiusDp * surface.resources.displayMetrics.density
+        // The legacy RenderScript blur accepts at most 25 px.
+        val pixels = if (android.os.Build.VERSION.SDK_INT < 31) minOf(25f, requested) else requested
+        val visible = blurEnabled && pixels > 0f
+        currentBlur = visible
+        if (!visible || wallpaperOnly != onlyWallpaper || image != imageId || radius != pixels) {
             releaseSources()
             blur?.let {
                 it.drawBelow = null
@@ -49,21 +68,41 @@ internal class SettingsBackdrop(
             }
             blur = null
         }
+        wallpaperOnly = onlyWallpaper
+        radius = pixels
+        if (image != imageId) {
+            imageLayer?.let(surface::removeView)
+            imageLayer = null
+            imageId = image
+            if (image != null) {
+                val target = BlurTarget(surface.context)
+                val photo = android.widget.ImageView(surface.context)
+                target.addView(photo, FrameLayout.LayoutParams(-1, -1))
+                imageLayer = target
+                attachLayer(target, image = true)
+                val metrics = surface.resources.displayMetrics
+                val edge = maxOf(metrics.widthPixels, metrics.heightPixels).coerceAtMost(2048)
+                photo.showWallpaperPreview(image, (edge / metrics.density).toInt().coerceAtLeast(1)) {
+                    if (imageLayer === target) {
+                        DesktopFeedback.show(surface, surface.context.desktopText("无法加载窗口壁纸，已改用桌面背景"))
+                        apply(null, currentBlur, (radius / metrics.density).toInt(), wallpaperOnly)
+                    }
+                }
+            }
+        }
         if (!visible || blur != null) return
-        wallpaperOnly = style.wallpaperOnly
         blur = CroppedBlurView(surface.context).also {
-            it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            it.drawBelow = ::drawWindows
-            it.setupWith(wallpaper, 1f, false).setOverlayColor(Color.TRANSPARENT).setBlurRadius(22f)
-            surface.addView(it, 0, FrameLayout.LayoutParams(-1, -1))
+            if (imageLayer == null) it.drawBelow = ::drawWindows
+            it.setupWith(imageLayer ?: wallpaper, 1f, false).setOverlayColor(Color.TRANSPARENT).setBlurRadius(pixels)
+            attachLayer(it, image = false)
         }
     }
 
-    // Always omit settings frames, even when multiple settings windows overlap.
+    // Exclude all blur readers so a stacking change cannot create a RenderNode cycle.
     private fun drawWindows(canvas: Canvas) {
         val layer = blur ?: return
         if (android.os.Build.VERSION.SDK_INT < 31 || !layer.isShown) return releaseSources()
-        val owner = (surface.parent?.parent as? BorderlessDesktopWindow) ?: return
+        val owner = surface as? BorderlessDesktopWindow ?: (surface.parent?.parent as? BorderlessDesktopWindow) ?: return
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0 || owner.windowId != windowId) return
         // The separate icon layer excludes settings itself, so it cannot feed back into its own blur.
@@ -81,7 +120,7 @@ internal class SettingsBackdrop(
             val frame = workspace.getChildAt(i) as? BorderlessDesktopWindow ?: continue
             if (frame.visibility != View.VISIBLE || frame.alpha <= 0f) continue
             if (frame.z > owner.z || frame.z == owner.z && i >= ownerIndex) continue
-            if (isSettings(frame.windowId)) continue
+            if (frame.hasWindowBlur || isSettings(frame.windowId)) continue
             mapWindow(frame, layer)
             bounds.set(0f, 0f, frame.width.toFloat(), frame.height.toFloat())
             mapping.mapRect(bounds)

@@ -1,0 +1,283 @@
+package io.github.androiddesktop
+
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnLayout
+import com.google.android.material.color.DynamicColors
+import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.CroppedBlurView
+import kotlin.math.roundToInt
+
+/** Native stage host. Each card owns one of the desktop's existing display sessions. */
+class StageActivity : AppCompatActivity() {
+    internal val board = StageViewport()
+    internal val panes = mutableListOf<StagePane>()
+    internal val prefs by lazy { getSharedPreferences("desktop.stage.v1", MODE_PRIVATE) }
+    internal val repository by lazy { LauncherAppRepository(this) }
+    internal val density get() = resources.displayMetrics.density
+    internal fun dp(value: Int) = (value * density).roundToInt()
+    internal lateinit var config: DesktopCustomization
+    internal lateinit var root: FrameLayout
+    internal lateinit var scene: StageCanvas
+    internal lateinit var backdrop: BlurTarget
+    internal lateinit var controls: StageControls
+    internal var focus = 0
+    internal var maximized: StagePane? = null
+    internal var active = false
+    internal var dividerDrag = false
+    private lateinit var base: Context
+    private lateinit var wallpaper: DesktopWallpaperController
+    private lateinit var area: FrameLayout
+    private lateinit var image: ImageView
+    private var revision = -1L
+    private var restoring = true
+    private val appearance by lazy { WindowAppearanceStore(this) }
+    internal val focused get() = panes.getOrNull(focus)
+
+    override fun attachBaseContext(newBase: Context) {
+        base = newBase
+        super.attachBaseContext(GlobalUiScale.wrap(newBase))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        config = DesktopCustomizationStore(this).load()
+        if (config.colorSource == DesktopColorSource.System) DynamicColors.applyToActivityIfAvailable(this)
+        else if (android.os.Build.VERSION.SDK_INT >= 30) {
+            config.colorScheme.applyTo(this, if (config.colorSource == DesktopColorSource.Wallpaper)
+                config.wallpaperColorSeedArgb else config.customColorSeedArgb)
+        }
+        Material3Tokens.bind(this)
+        Material3Tokens.surfaces = config.surfaces
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        root = FrameLayout(this)
+        backdrop = BlurTarget(this)
+        root.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+        val wallpaperHost = FrameLayout(this)
+        backdrop.addView(wallpaperHost, FrameLayout.LayoutParams(-1, -1))
+        wallpaper = DesktopWallpaperController(this, wallpaperHost) {}
+        image = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        backdrop.addView(image, FrameLayout.LayoutParams(-1, -1))
+        area = FrameLayout(this)
+        root.addView(area, FrameLayout.LayoutParams(-1, -1))
+        scene = StageCanvas(this)
+        area.addView(scene, FrameLayout.LayoutParams(-1, -1))
+        controls = StageControls(this, area)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            area.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        board.select(StageMode.entries.getOrElse(prefs.getInt("mode", 0)) { StageMode.Stage })
+        board.template = prefs.getInt("template", -1)
+        setContentView(root)
+        refreshAppearance()
+        scene.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) arrange(false)
+        }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    controls.dismiss() -> Unit
+                    maximized != null -> maximize(null)
+                    else -> leave()
+                }
+            }
+        })
+        restore()
+    }
+
+    private fun refreshAppearance() {
+        val next = DesktopCustomizationStore(this).load()
+        val stamp = appearance.revision()
+        if (revision == stamp && next == config) return
+        revision = stamp
+        config = next
+        Material3Tokens.surfaces = config.surfaces
+        val look = appearance.resolve(STAGE_PACKAGE)
+        val photo = look.image
+        wallpaper.apply(config, config.wallpaperRenderSettings())
+        image.setImageDrawable(null)
+        if (photo != null) image.showWallpaperPreview(photo, maxOf(resources.configuration.screenWidthDp, resources.configuration.screenHeightDp))
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val radius = look.radiusDp * density
+            backdrop.setRenderEffect(if (config.surfaces.blurEnabled && config.surfaces.globalBlurAll && look.blur && radius > 0f)
+                android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP) else null)
+        }
+        controls.refresh()
+    }
+
+    private fun restore() {
+        val saved = prefs.getString("apps", "").orEmpty().split('|').filter(String::isNotBlank)
+        val selected = prefs.getInt("focus", 0)
+        CoreIoDispatcher.execute {
+            val catalog = repository.loadCached().apps.associateBy { it.instanceKey }
+            val apps = saved.mapNotNull { catalog[it] }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (panes.isEmpty()) apps.forEach { add(it, refresh = false) }
+                restoring = false
+                focus = selected.coerceIn(0, maxOf(0, panes.lastIndex))
+                scene.doOnLayout {
+                    arrange(false)
+                    controls.refresh()
+                    if (panes.isEmpty()) controls.picker()
+                }
+            }
+        }
+    }
+
+    internal fun save() {
+        if (restoring) return
+        prefs.edit().putInt("mode", board.mode.ordinal).putInt("template", board.template)
+            .putString("apps", panes.joinToString("|") { it.app.instanceKey })
+            .putInt("focus", focus).apply()
+    }
+
+    internal fun add(app: DesktopApp, refresh: Boolean = true) {
+        val existing = panes.indexOfFirst { it.app.instanceKey == app.instanceKey }
+        if (existing >= 0) {
+            choose(existing)
+            return
+        }
+        if (refresh && panes.size >= board.mode.limit) {
+            DesktopFeedback.show(root, "当前模式最多显示 ${board.mode.limit} 个应用，请先关闭窗口或切换模式")
+            return
+        }
+        val pane = StagePane(this, app, GlobalUiScale.profile(base, DesktopDisplayMode.Android))
+        panes.add(pane)
+        scene.addView(pane, FrameLayout.LayoutParams(1, 1))
+        if (refresh) {
+            maximized = null
+            choose(panes.lastIndex)
+        }
+    }
+
+    internal fun close(pane: StagePane) {
+        val index = panes.indexOf(pane)
+        if (index < 0) return
+        if (pane == maximized) maximized = null
+        board.forget(pane.app.instanceKey)
+        panes.removeAt(index)
+        pane.motion.stop()
+        scene.removeView(pane)
+        if (index < focus || focus > panes.lastIndex) focus = maxOf(0, focus - 1)
+        choose(focus)
+        if (panes.isEmpty()) controls.picker()
+    }
+
+    internal fun choose(index: Int, center: Boolean = true) {
+        if (index !in panes.indices && panes.isNotEmpty()) return
+        focus = index
+        if (index >= board.mode.limit) {
+            java.util.Collections.swap(panes, index, board.mode.limit - 1)
+            focus = board.mode.limit - 1
+        }
+        if (maximized != null) maximized = focused
+        if (center && board.mode == StageMode.Ribbon) board.scroll = -1
+        if (center && board.mode == StageMode.Infinite) {
+            board.overview = false
+            board.camera.fill(0f)
+        }
+        arrange()
+        controls.refresh()
+        save()
+    }
+
+    internal fun changeMode(next: StageMode) {
+        maximized = null
+        board.select(next)
+        choose(focus)
+    }
+
+    internal fun maximize(pane: StagePane?) {
+        maximized = pane
+        if (pane != null) focus = panes.indexOf(pane)
+        arrange()
+        controls.refresh()
+    }
+
+    internal fun arrange(animate: Boolean = true, interactive: Boolean = false) {
+        if (scene.width == 0 || scene.height == 0) return
+        val mode = board.mode
+        val n = minOf(panes.size, mode.limit)
+        val space = scene.height - if (maximized == null && mode != StageMode.Classic) dp(62) else 0
+        val width = scene.width
+        val height = maxOf(1, space)
+        val frames = board.frames(panes.take(n).map { it.app.instanceKey }, focus, width, height, density)
+        val play = animate && !AppMotion.reducedMotion(this)
+        val horizontalRail = height > width && width / density < 600
+        panes.forEachIndexed { i, pane ->
+            val front = pane == maximized
+            val target = if (front) Rect(0, 0, width, scene.height) else frames.getOrNull(i)
+            val visible = target != null && !target.isEmpty && (maximized == null || front)
+            pane.showSession(visible && active, i == focus)
+            if (!visible || target == null) {
+                pane.visibility = View.INVISIBLE
+                pane.motion.stop()
+                return@forEachIndexed
+            }
+            pane.visibility = View.VISIBLE
+            val side = i != focus && (mode == StageMode.Stage || mode == StageMode.Classic || mode == StageMode.Panorama)
+            if (!interactive) pane.configure(mode, side, i == focus, front)
+            pane.bounds.set(target)
+            val tilted = mode == StageMode.Stage && side
+            pane.motion.place(target, if (tilted && horizontalRail) 34f else 0f,
+                if (tilted && !horizontalRail) 28f else 0f, play, interactive)
+        }
+        if (!interactive) {
+            focused?.bringToFront()
+            panes.filter { it.pinned && mode == StageMode.Desktop }.forEach { it.bringToFront() }
+            scene.updateDividers(frames)
+        }
+    }
+
+    internal fun leave() {
+        save()
+        finish()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        active = true
+        refreshAppearance()
+        wallpaper.onResume()
+        arrange(false)
+    }
+
+    override fun onPause() {
+        active = false
+        save()
+        panes.forEach { it.showSession(false, false) }
+        wallpaper.onPause()
+        super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        controls.refresh()
+        scene.post { arrange(false) }
+    }
+
+    override fun onDestroy() {
+        panes.forEach { it.motion.stop(); it.session.releaseSession() }
+        wallpaper.dispose()
+        super.onDestroy()
+    }
+}

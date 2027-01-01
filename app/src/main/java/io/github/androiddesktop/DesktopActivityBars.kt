@@ -457,6 +457,9 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
                 host = rootLayer,
                 direction = customization.bottomBarDirection,
                 showClock = customization.bottomBarShowClock,
+                commandTray = if (customization.bottomBarLayoutStyle == DesktopBottomBarLayoutStyle.TripleIsland) {
+                    { entry -> commandButton(entry, variableWidth = true) }
+                } else null,
                 showSystemInfo = customization.bottomBarShowSystemInfo,
                 batteryText = ::currentBatteryText,
                 barForAnchor = { anchor ->
@@ -523,7 +526,9 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
             context = this,
             config = customization,
             holder = holder,
-            makeIsland = makeIsland,
+            makeIsland = if (customization.bottomBarLayoutStyle == DesktopBottomBarLayoutStyle.TripleIsland) {
+                { inner -> inner }
+            } else makeIsland,
             leftContent = systemGroup,
             centerContent = bottomBarAppsRow,
             rightContent = trayGroup,
@@ -572,7 +577,7 @@ private fun MainActivity.DesktopHost.taskbarButton(label: String, vertical: Bool
             ).apply {
                 if (vertical) bottomMargin = dp(3) else rightMargin = dp(3)
             }
-        }
+        }.let { commandButton(it) }
 }
 
 internal fun MainActivity.DesktopHost.refreshBottomBarApps() {
@@ -623,7 +628,7 @@ internal fun MainActivity.DesktopHost.refreshBottomBarApps() {
             }
             if (hidden.isNotEmpty()) {
                 val hiddenCount = hidden.sumOf { it.second.size }
-                row.addView(TextView(this).apply {
+                val overflow = TextView(this).apply {
                     text = "+$hiddenCount"
                     textSize = 11f
                     setTextColor(Material3Tokens.OnSurfaceVariant)
@@ -643,7 +648,8 @@ internal fun MainActivity.DesktopHost.refreshBottomBarApps() {
                     ).apply {
                         if (vertical) bottomMargin = dp(3) else rightMargin = dp(3)
                     }
-                })
+                }
+                row.addView(commandButton(overflow))
             }
         }
     }
@@ -682,6 +688,9 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
             iconView(app, iconSize).apply { (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = 0 },
             FrameLayout.LayoutParams(dp(iconSize), dp(iconSize), Gravity.CENTER),
         )
+        if (customization.bottomBarLayoutStyle == DesktopBottomBarLayoutStyle.TripleIsland) {
+            return commandButton(item, running = true, multiple = ids.size > 1).apply { isSelected = focused }
+        }
         val barLong = dp(14)
         val barShort = dp(3)
         item.addView(
@@ -712,6 +721,7 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
 private fun MainActivity.DesktopHost.setBottomBarFocus(item: FrameLayout, focused: Boolean, vertical: Boolean) {
     with(hostActivity) {
         item.isSelected = focused
+        if (item is CommandCenterButton) return
         val color = if (focused) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainerHighest
         item.background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(color, 96), dp(10))
         val bar = item.getChildAt(1)

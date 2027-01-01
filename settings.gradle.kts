@@ -16,6 +16,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Androiddesktop"
-include(":app", ":stage", ":hidden-api-stubs")
-project(":stage").projectDir = file("project/stage")
+include(":app", ":hidden-api-stubs")
 project(":hidden-api-stubs").projectDir = file("project/stage/hidden-api-stubs")

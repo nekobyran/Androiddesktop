@@ -208,6 +208,7 @@ data class PanelAppearance(
     val backgroundOpacity: Int = 100,
     val blurEnabled: Boolean = true,
     val wallpaperOnly: Boolean = true,
+    val globalBlurAll: Boolean = true,
 ) {
     fun alpha(localPercent: Int = 100): Int =
         (255 * localPercent.coerceIn(0, 100) * backgroundOpacity.coerceIn(0, 100) + 5000) / 10000
@@ -454,6 +455,7 @@ class DesktopCustomizationStore(context: Context) {
                 prefs.getInt("surface_background_opacity", backgroundOpacity).coerceIn(0, 100),
                 prefs.getBoolean("surface_blur_enabled", blurEnabled),
                 prefs.getBoolean("surface_wallpaper_only", wallpaperOnly),
+                prefs.getBoolean("surface_global_blur_all", globalBlurAll),
             )
         },
 
@@ -685,6 +687,7 @@ class DesktopCustomizationStore(context: Context) {
             .putInt("surface_background_opacity", value.surfaces.backgroundOpacity)
             .putBoolean("surface_blur_enabled", value.surfaces.blurEnabled)
             .putBoolean("surface_wallpaper_only", value.surfaces.wallpaperOnly)
+            .putBoolean("surface_global_blur_all", value.surfaces.globalBlurAll)
 
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
             .putString(PREF_COLOR_SCHEME, value.colorScheme.id)
