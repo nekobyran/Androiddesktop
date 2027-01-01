@@ -81,6 +81,54 @@ class DesktopFileDragIntegrationTest {
         }
     }
 
+    @Test fun confirmDesktopMoveIntoRealDirectory() {
+        check(context.packageName.endsWith(".chromeqa"))
+        context.getSharedPreferences(DesktopOnboardingOverlay.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).commit()
+        preservingDesktop {
+            val store = desktopStore()
+            val directory = File(context.filesDir, "documents/drop-${UUID.randomUUID()}").apply { mkdirs() }
+            val source = File(directory, "真实文档.txt").apply { writeText("test 123") }
+            val destination = File(directory, "目标").apply { mkdirs() }
+            val id = store.addFile(source.absolutePath, source.name, null, 0, 0)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                lateinit var frame: BorderlessDesktopWindow
+                lateinit var panel: TabbedFileManagerPanel
+                scenario.onActivity {
+                    host = field(it, "desktopHost")
+                    host.desktopItemHost.arrange()
+                    host.desktopItemHost.refresh(false)
+                    host.addWindow(host.fileManagerApp(), DisplayMode.PlaceholderSurface, "应用文档", allowDuplicate = true,
+                        fileInitialTab = io.github.androiddesktop.files.FileTabTransfer(destination.absolutePath))
+                    panel = host.fileManagerPanels.values.last()
+                    frame = host.columnViews.getValue(host.fileManagerPanels.keys.last()) as BorderlessDesktopWindow
+                }
+                await("directory ready") { onMain { panel.locationPath == destination.absolutePath && frame.isShown } }
+                SystemClock.sleep(850)
+                onMainAction {
+                    val workspace = host.windowLayer
+                    frame.applyWindowBounds(Rect(workspace.width / 2, 0, workspace.width, workspace.height))
+                }
+                instrumentation.waitForIdleSync()
+                drag(onMainValue { host.desktopItemHost.selectionViews().getValue(id) }, center(panel), mouse = true)
+                var action: View? = null
+                await("copy or move dialog") {
+                    onMain {
+                        action = descendants(host.rootLayer).filterIsInstance<android.widget.TextView>()
+                            .firstOrNull { it.text.toString() == "移动到此处" && it.isShown }
+                        action != null
+                    }
+                }
+                onMainAction { requireNotNull(action).performClick() }
+                val moved = File(destination, source.name)
+                await("move updates shortcut") { store.load().single { it.id == id }.filePath == moved.absolutePath }
+                assertFalse(source.exists())
+                assertEquals("test 123", moved.readText())
+            }
+        }
+    }
+
     @Test fun mobileFolderPreviewEditResizeAndOpen() {
         check(context.packageName.endsWith(".chromeqa"))
         context.getSharedPreferences(DesktopOnboardingOverlay.PREFS_NAME, Context.MODE_PRIVATE)
