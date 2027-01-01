@@ -123,7 +123,10 @@ internal class DmsConnectedPopout(
             hardRemoveOverlay()
         }
         val layout = bar as? DesktopTopBarLayout
-        val island = layout != null && anchor === layout.center
+        // A continuous bar owns one connected surface, including its clock and notification anchor.
+        val island = layout != null && anchor === layout.center &&
+            (layout.layoutStyle == DesktopTopBarLayoutStyle.TripleSection ||
+                layout.layoutStyle == DesktopTopBarLayoutStyle.Floating)
         val useCard = island || layout?.layoutStyle == DesktopTopBarLayoutStyle.TripleSection
         if (overlay != null && (segmented != useCard || island != fromIsland || (!showing && !useCard))) hardRemoveOverlay()
         segmented = useCard

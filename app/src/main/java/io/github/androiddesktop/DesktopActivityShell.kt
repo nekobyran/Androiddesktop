@@ -1154,6 +1154,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             val backdropChanged = previous.surfaces != updated.surfaces || revision != windowAppearanceRevision
             windowAppearanceRevision = revision
             if (backdropChanged) {
+                (desktopLayer.getChildAt(0) as? DesktopSelectionBackdrop)?.refreshStyle()
                 settingsPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
             }
             if (backdropChanged || previous.terminalAppearance() != updated.terminalAppearance()) {

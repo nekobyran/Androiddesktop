@@ -1296,7 +1296,7 @@ class DesktopItemHost(
         return store.load().asSequence().filter { it.parentFolderId == null && it.id != sourceId }
             .mapNotNull { record ->
                 val view = itemViews[record.id] ?: return@mapNotNull null
-                if (layerX !in view.x..(view.x + view.width) || layerY !in view.y..(view.y + view.height)) return@mapNotNull null
+                if (!view.containsDropPoint(layerX, layerY)) return@mapNotNull null
                 record to hypot(layerX - view.x - view.width / 2f, layerY - view.y - view.height / 2f)
             }.minByOrNull { it.second }?.first
     }
@@ -1754,7 +1754,7 @@ class DesktopItemHost(
                         view.animate().cancel()
                         interruptedMobileReflows[view] = refreshGeneration
                         currentRecord(recordId)?.let { current ->
-                            rebaseMobileItem(view, current.x + layer.paddingLeft, current.y + layer.paddingTop)
+                            rebaseGridItem(view, current.x + layer.paddingLeft, current.y + layer.paddingTop)
                         }
                         view.alpha = 1f
                     }
@@ -1836,7 +1836,7 @@ class DesktopItemHost(
                     if (dragged) {
                         val source = currentRecord(recordId)
                         val target = hoverTargetId?.let(::currentRecord)
-                        clearHoverAndGiveWay(recordId)
+                        clearHoverAndGiveWay(recordId, hoverTargetId)
                         if (source != null) {
                             val bin = recycleBinView
                             val groupDrag = isMobileSelectionActive() && recordId in selectedIds
@@ -1848,7 +1848,7 @@ class DesktopItemHost(
                                 } else {
                                     listOf(source)
                                 }
-                                clearHoverAndGiveWay(recordId)
+                                clearHoverAndGiveWay(recordId, hoverTargetId)
                                 hoverTargetId = null
                                 moveToRecycleBin(moving)
                             } else if (groupDrag || (recordId in selectedIds && selectedIds.size > 1)) {
@@ -1880,16 +1880,10 @@ class DesktopItemHost(
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     if (dragged) dockDrop(view, null, 0f, 0f, false)
-                    if (dragged || !mobileDrag()) clearHoverAndGiveWay(recordId)
+                    if (dragged || !mobileDrag()) clearHoverAndGiveWay(recordId, hoverTargetId)
                     currentRecord(recordId)?.let { current ->
-                        if (mobileDrag()) {
-                            view.elevation = 0f
-                            settleItem(view, (current.x + layer.paddingLeft).toFloat(), (current.y + layer.paddingTop).toFloat())
-                        } else {
-                            view.animate().x(current.x.toFloat()).y(current.y.toFloat()).scaleX(1f).scaleY(1f)
-                                .setDuration(AppMotion.duration(context, MotionTokens.StateMs))
-                                .setInterpolator(MotionTokens.EaseOut).start()
-                        }
+                        view.elevation = 0f
+                        settleItem(view, (current.x + layer.paddingLeft).toFloat(), (current.y + layer.paddingTop).toFloat())
                     }
                     if (dragged || dragBlur) {
                         restoreItems(view)
@@ -1916,7 +1910,7 @@ class DesktopItemHost(
                 item.animate().cancel()
                 interruptedMobileReflows[item] = refreshGeneration
                 records[id]?.let { current ->
-                    rebaseMobileItem(item, current.x + layer.paddingLeft, current.y + layer.paddingTop)
+                    rebaseGridItem(item, current.x + layer.paddingLeft, current.y + layer.paddingTop)
                 }
             }
         }
@@ -2057,6 +2051,11 @@ class DesktopItemHost(
             rawY >= location[1] - pad && rawY <= location[1] + bin.height + pad
     }
 
+    private fun View.containsDropPoint(px: Float, py: Float): Boolean {
+        val half = min(width, height) / 2f
+        return kotlin.math.abs(px - x - width / 2f) <= half && kotlin.math.abs(py - y - height / 2f) <= half
+    }
+
     private fun findDropTarget(sourceId: String, centerX: Float, centerY: Float): DesktopItemRecord? {
         val source = currentRecord(sourceId) ?: return null
         if (source.id == RecycleBinStore.ICON_ID || source.kind == DesktopItemKind.Folder || source.parentFolderId != null) return null
@@ -2122,13 +2121,17 @@ class DesktopItemHost(
     private fun setHoverTarget(id: String?, active: Boolean) {
         val target = id?.let(itemViews::get) ?: return
         val scale = if (active) 1.12f else 1f
-        if (active) target.animate().translationX(0f).translationY(0f)
+        if (active && mobileDrag()) target.animate().translationX(0f).translationY(0f)
         target.animate().scaleX(scale).scaleY(scale)
             .setDuration(AppMotion.duration(context, MotionTokens.StateMs))
             .setInterpolator(MotionTokens.EaseOut).start()
     }
 
-    private fun clearHoverAndGiveWay(sourceId: String) {
+    private fun clearHoverAndGiveWay(sourceId: String, hoverTargetId: String?) {
+        if (!mobileDrag()) {
+            setHoverTarget(hoverTargetId, false)
+            return
+        }
         itemViews.forEach { (id, item) ->
             if (id != sourceId) {
                 item.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
@@ -2203,7 +2206,15 @@ class DesktopItemHost(
                     settleItem(sourceView, (dropX + layer.paddingLeft).toFloat(), (dropY + layer.paddingTop).toFloat())
                     android.util.Log.i("AndroiddesktopDesktopItems", "dragMove id=${source.id} x=$dropX y=$dropY")
                 } else {
-                    // 目标格被占用就地对调：占位者回到源图标原来的格子。
+                    if (!mobileDrag()) {
+                        val targetView = itemViews[occupant.id]
+                        val centerX = sourceView.x + sourceView.width / 2f
+                        val centerY = sourceView.y + sourceView.height / 2f
+                        if (targetView?.containsDropPoint(centerX, centerY) != true) {
+                            settleItem(sourceView, (source.x + layer.paddingLeft).toFloat(), (source.y + layer.paddingTop).toFloat())
+                            return
+                        }
+                    }
                     store.move(occupant.id, source.x, source.y)
                     store.move(source.id, dropX, dropY)
                     settleItem(sourceView, (dropX + layer.paddingLeft).toFloat(), (dropY + layer.paddingTop).toFloat())
@@ -2237,8 +2248,8 @@ class DesktopItemHost(
         }
     }
 
-    /** Keep the visual position while changing the layout origin to the saved mobile grid cell. */
-    private fun rebaseMobileItem(view: View, left: Int, top: Int) {
+    /** Keep the visual position while changing the layout origin to the saved grid cell. */
+    private fun rebaseGridItem(view: View, left: Int, top: Int) {
         val visualX = view.x
         val visualY = view.y
         val params = view.layoutParams as FrameLayout.LayoutParams
@@ -2267,8 +2278,8 @@ class DesktopItemHost(
             reflowAnimations.remove(view)?.cancel()
             view.animate().cancel()
             interruptedMobileReflows[view] = refreshGeneration
-            rebaseMobileItem(view, x.roundToInt(), y.roundToInt())
         }
+        rebaseGridItem(view, x.roundToInt(), y.roundToInt())
         val distance = (hypot(x - view.x, y - view.y) / 800f).coerceIn(0f, 1f)
         val remaining = 1f - distance
         val duration = if (mobile) (500f * (1f - remaining * remaining * remaining)).toLong().coerceAtLeast(100L)

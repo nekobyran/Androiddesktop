@@ -361,7 +361,11 @@ class NiriTileDragTest {
                 }
                 main {
                     assertEquals(original, manager.snapshot())
-                    send(MotionEvent.ACTION_CANCEL, x, y)
+                    val grab = requireNotNull(field(host.tileDrag, "grab"))
+                    assertNotNull(field(grab, "destination"))
+                    send(MotionEvent.ACTION_MOVE, x, layer.height / 2f)
+                    assertNull("No insertion far from a gap", field(grab, "destination"))
+                    send(MotionEvent.ACTION_UP, x, layer.height / 2f)
                     assertFalse(host.tileDrag.active)
                     assertEquals(original, manager.snapshot())
                     assertEquals(1f, frame.alpha, 0f)

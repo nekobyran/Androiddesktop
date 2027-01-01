@@ -23,11 +23,16 @@ internal class DesktopFileActions(private val desktop: MainActivity.DesktopHost)
             showMenu(it.width / 2f, it.height / 2f)
             true
         }
+        val backdrop = DesktopSelectionBackdrop(desktop, desktop.shellLayoutState.wallpaperBlurTarget)
+        desktop.desktopLayer.addView(backdrop, 0, android.widget.FrameLayout.LayoutParams(-1, -1))
         DesktopSelectionController(
             desktop.desktopLayer,
             desktop.desktopItemHost::selectionViews,
             { desktop.desktopWindowModeActive() },
-            desktop.desktopItemHost::setSelectedItems,
+            { selection ->
+                desktop.desktopItemHost.setSelectedItems(selection)
+                backdrop.select(selection)
+            },
         ).apply {
             onEmptyLongPress = ::showMenu
             onEmptyContextClick = ::showMenu

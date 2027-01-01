@@ -168,7 +168,7 @@ class DesktopSelectionAndDropTest {
                 store = DesktopItemStore(isolated)
                 val apps = listOf(DesktopApp("A", "test.first", "A", ""), DesktopApp("B", "test.second", "B", ""))
                 layer = FrameLayout(activity)
-                activity.addContentView(layer, ViewGroup.LayoutParams(900, 900))
+                activity.addContentView(layer, ViewGroup.LayoutParams(900, 600))
                 host = DesktopItemHost(activity, layer, layer, BlurTarget(activity), BlurTarget(activity), store,
                     { apps }, { id -> apps.find { it.instanceKey == id } }, { ColorDrawable(Color.BLUE) },
                     { _, _ -> }, { _, _, _ -> }, activity, gridColumns = { 4 }, gridRows = { 4 },
@@ -184,17 +184,29 @@ class DesktopSelectionAndDropTest {
             scenario.onActivity { host.arrange() }
             SystemClock.sleep(400)
             fun record(id: String) = store.load().first { it.id == id }
-            fun drag(id: String, to: String) {
+            fun drag(id: String, to: String, offsetX: Float = 0f) {
                 val source = host.selectionViews().getValue(id)
                 val target = host.selectionViews().getValue(to)
                 val down = SystemClock.uptimeMillis()
-                val dx = target.x - source.x
+                val dx = target.x - source.x + offsetX
                 val dy = target.y - source.y
                 send(source, down, MotionEvent.ACTION_DOWN, 0f, 0f)
                 send(source, down, MotionEvent.ACTION_MOVE, dx, dy)
                 assertFalse(host.javaClass.getDeclaredField("dragBlur").apply { isAccessible = true }.getBoolean(host))
                 send(source, down, MotionEvent.ACTION_UP, dx, dy)
             }
+            scenario.onActivity {
+                val source = record(first)
+                val target = record(second)
+                val view = host.selectionViews().getValue(second)
+                assertTrue(view.width > view.height)
+                // 落点在目标格内、中心正方形外，向桌面内侧偏移以避免边界裁剪。
+                val offset = (view.width + view.height) / 4f
+                drag(first, second, if (view.x + view.width / 2f < layer.width / 2f) offset else -offset)
+                assertEquals(source.x to source.y, record(first).let { it.x to it.y })
+                assertEquals(target.x to target.y, record(second).let { it.x to it.y })
+            }
+            SystemClock.sleep(350)
             scenario.onActivity {
                 val before = record(second)
                 drag(first, second)
