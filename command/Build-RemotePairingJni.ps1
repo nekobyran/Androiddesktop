@@ -52,6 +52,7 @@ $targets = @(
     @{ Rust = 'x86_64-linux-android'; Abi = 'x86_64'; Linker = 'x86_64-linux-android24-clang.cmd' }
 )
 
+if ($env:ANDROIDDESKTOP_ARM64_ONLY -eq '1') { $targets = $targets | Where-Object Abi -eq 'arm64-v8a' }
 foreach ($target in $targets) {
     $linker = Join-Path $toolBin $target.Linker
     if (-not (Test-Path -LiteralPath $linker -PathType Leaf)) { throw "NDK linker missing: $linker" }

@@ -50,3 +50,9 @@
 /app/src/main/assets/licenses/agent-layout/* -text -whitespace
 
 /app/src/chromiumLayout/* -text -whitespace
+
+# Preserve PaperFly Stage v2.3.0 source bytes and bundled notices on Windows.
+/project/stage/src/** -text
+/project/stage/hidden-api-stubs/src/** -text
+/project/stage/wireless-adb/src/** -text
+/project/stage/LICENSE -text

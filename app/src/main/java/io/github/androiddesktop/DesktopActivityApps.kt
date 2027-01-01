@@ -44,9 +44,18 @@ internal val MainActivity.DesktopHost.mobileLibrary: MobileDrawerLibrary
         applicationsState.drawerLibrary = it
     }
 
+internal const val STAGE_PACKAGE = "io.github.androiddesktop.internal.stage"
+
 internal fun MainActivity.DesktopHost.openAppFromChrome(app: DesktopApp, launchAnchor: View? = null) {
     if (customization.displayMode == DesktopDisplayMode.Android) mobileLibrary.recordLaunch(app)
     with(hostActivity) {
+        if (app.packageName == STAGE_PACKAGE) {
+            toggleLauncher(false)
+            toggleStartMenu(false)
+            startActivity(Intent(hostActivity, cn.paperfly.workbench.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
         if (app.userId != android.os.Process.myUid() / 100_000) {
             if (!desktopWindowModeActive() && app.userId in launcherProfiles.knownProfileIds) {
                 toggleLauncher(false)
@@ -874,7 +883,10 @@ internal fun MainActivity.DesktopHost.syncRunningAppLabels(apps: List<DesktopApp
 /** 内置自有应用（设置/文件/浏览器/文档/表格/市场/终端/Agent/四个媒体编辑器），顺序固定。 */
 internal fun MainActivity.DesktopHost.defaultBuiltinDesktopApps(): List<DesktopApp> = with(hostActivity) {
     listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp(), spreadsheetApp(), marketApp(), terminalApp(), agentApp(), ideApp(), captureApp(), aswApp(), remoteHostApp()) +
-            BuiltinMediaKind.entries.map(::mediaApp)
+            BuiltinMediaKind.entries.map(::mediaApp) +
+            if (Build.VERSION.SDK_INT >= 29 && customization.displayMode == DesktopDisplayMode.Android) {
+                listOf(DesktopApp(desktopText("台前调度"), STAGE_PACKAGE, "▤", desktopText("多任务平铺、连排分屏与多窗口")))
+            } else emptyList()
 }
 
 internal fun MainActivity.DesktopHost.builtinDesktopApps(): List<DesktopApp> = with(hostActivity) {

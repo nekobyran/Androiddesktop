@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="portrait_menu_title">窗口适配</string>
+    <string name="portrait_follow_workbench">跟随工作台</string>
+    <string name="portrait_prefer_window">竖窗</string>
+    <string name="window_adapt_title">窗口适配</string>
+    <string name="window_mode_auto">自动推荐</string>
+    <string name="window_mode_portrait">手机竖窗 (9:16)</string>
+    <string name="window_mode_moderate">适中平板 (3:4)</string>
+    <string name="window_mode_landscape">横向窗口 (16:9)</string>
+    <string name="window_mode_fill">跟随窗口铺满</string>
+    <string name="window_scale_entry">内容大小：%1$s</string>
+    <string name="window_scale_title">内容大小</string>
+    <string name="window_scale_compact">紧凑</string>
+    <string name="window_scale_standard">标准</string>
+    <string name="window_scale_large">放大</string>
+</resources>

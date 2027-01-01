@@ -1279,6 +1279,8 @@
   "Windows 应用": "Windows apps",
   "共享 Linux 环境中的 Windows 应用": "Windows apps sharing the Linux environment",
   "电脑窗口": "PC windows",
+  "台前调度": "Stage Manager",
+  "多任务平铺、连排分屏与多窗口": "Tiling, scrolling split screen and floating windows",
   "查看连接电脑共享的窗口": "View windows shared by a connected PC",
   "Windows 应用启动失败": "Failed to launch Windows app",
   "添加到桌面失败": "Failed to add to desktop",

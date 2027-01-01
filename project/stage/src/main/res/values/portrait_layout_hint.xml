@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="portrait_hint_narrow">横屏空间较窄，可改用竖窗显示</string>
+    <string name="portrait_hint_small">竖窗显示偏小，可用全屏腾出高度</string>
+    <string name="portrait_hint_wait_for_ime">输入时保留原窗口大小。请先保存输入内容，收起键盘后窗口会自动适配。</string>
+    <string name="portrait_hint_expandable">当前为竖窗模式，可尝试横屏铺满</string>
+    <string name="portrait_hint_use_portrait">使用竖窗</string>
+    <string name="portrait_hint_keep_current">保持现状</string>
+    <string name="portrait_hint_try_fill">尝试横屏铺满</string>
+    <string name="portrait_hint_keep_portrait">保持竖窗</string>
+    <string name="portrait_hint_fullscreen">开启工作台全屏</string>
+    <string name="portrait_hint_dismiss">关闭</string>
+</resources>

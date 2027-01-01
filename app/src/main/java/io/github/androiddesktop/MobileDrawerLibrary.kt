@@ -70,7 +70,9 @@ internal class MobileDrawerLibrary(private val host: MainActivity.DesktopHost) {
             val initials = MobileDrawerPinyin.initials(app.label).lowercase(Locale.ROOT)
             var score = 0
             for (term in terms) {
-                score += tokenScore(term, label, initials, packageName) ?: return@mapNotNull null
+                score += tokenScore(term, label, initials, packageName)
+                    ?: if (app.packageName == STAGE_PACKAGE && StageSearchTerms.contains(term)) 7
+                    else return@mapNotNull null
             }
             SearchMatch(app, score)
         }.sortedWith(
@@ -617,6 +619,7 @@ internal class MobileDrawerLibrary(private val host: MainActivity.DesktopHost) {
     )
 
     private companion object {
+        const val StageSearchTerms = "台前调度 多任务平铺 连排分屏 全景屏 pc 多窗口 无限屏 怀旧服 纸飞 paperfly stage manager"
         val Whitespace = Regex("\\s+")
         const val SearchLaunchDebounceMs = 300L
         const val FavoriteItemId = 6101

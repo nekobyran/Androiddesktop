@@ -69,6 +69,10 @@ object SvgAppIconRenderer {
         "M14,2 H6 C4.9,2 4,2.9 4,4 v16 c0,1.1 0.9,2 2,2 h12 c1.1,0 2,-0.9 2,-2 V8 Z",
         "M8,12 h8 v1.8 h-8 Z M8,15.4 h5 v1.8 h-5 Z",
     ))
+    private val STAGE = Glyph(listOf(
+        "M2,5 h5 v4 H2 Z M2,10 h5 v4 H2 Z M2,15 h5 v4 H2 Z M9,4 h13 v16 H9 Z",
+        "M11,6 h9 v2 h-9 Z",
+    ))
     /** 应用市场：店铺/购物袋轮廓 + 提手。 */
     private val MARKET = Glyph(listOf(
         "M5,8 h14 l-1.2,11 C17.7,20.1 16.9,21 16,21 H8 c-0.9,0 -1.7,-0.9 -1.8,-2 Z",
@@ -151,6 +155,7 @@ object SvgAppIconRenderer {
         packageName.endsWith(".media.video") -> VIDEO
         packageName.endsWith(".media.image") -> IMAGE
         packageName.endsWith(".media.text") -> TEXT
+        packageName == STAGE_PACKAGE -> STAGE
         packageName.endsWith(".market") -> MARKET
         packageName.endsWith(".terminal") -> TERMINAL
         packageName == "io.github.androiddesktop.internal.ide" -> IDE

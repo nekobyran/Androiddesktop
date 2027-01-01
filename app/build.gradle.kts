@@ -18,7 +18,7 @@ android {
                 applicationId = "io.github.androiddesktop"
         minSdk = 24
         targetSdk = 36
-        versionCode = 208
+        versionCode = rootProject.extra["desktopVersionCode"] as Int
         versionName = "0.9.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -47,7 +47,11 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            if (providers.gradleProperty("stageArm64Only").isPresent) {
+                include("arm64-v8a")
+            } else {
+                include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            }
             isUniversalApk = false
         }
     }
@@ -371,6 +375,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation(project(":stage"))
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(files("libs/ainavol-embedded-agent-v1-api24.aar"))
     implementation(files("libs/ainavol-model-picker-v1-api24.aar"))

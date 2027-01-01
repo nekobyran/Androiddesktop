@@ -1,0 +1,45 @@
+<resources>
+    <string name="stage_drop_target">松手传到%1$s</string>
+    <string name="stage_applying_output">正在试切 %1$s\n原输出 %2$s · 等待系统确认…</string>
+    <string name="stage_confirm_output">已切换到 %1$s\n请检查外屏画面，%2$d 秒后自动恢复原输出。</string>
+    <string name="stage_confirm_refresh_upgrade">这台显示器在当前分辨率下支持更高刷新率，已切换到 %1$s。\n外屏画面正常请点「保留」，%2$d 秒后自动恢复原输出。</string>
+    <string name="stage_physical">切回原屏</string>
+    <string name="stage_dock_show">展开 Dock</string>
+    <string name="stage_dock_hide">收起 Dock</string>
+    <string name="stage_back_from_tiles">返回台前调度</string>
+    <string name="stage_back_home">返回工作台首页</string>
+    <string name="stage_switch_mode">切换工作台和多任务模式</string>
+    <string name="stage_switch_mode_unavailable">模式切换，暂不可用</string>
+    <string name="stage_menu">菜单</string>
+    <string name="stage_menu_description">工作台菜单</string>
+    <string name="stage_menu_current_app">工作台菜单，当前应用：%1$s</string>
+    <string name="stage_menu_tooltip">工作台菜单 · %1$s</string>
+    <string name="stage_workspace_fullscreen">工作台全屏</string>
+    <string name="external_output_sharp">清晰 · %1$d</string>
+    <string name="external_output_choices">其他档位 · %1$d</string>
+    <string name="stage_leave_workspace_fullscreen">退出工作台全屏</string>
+    <string name="stage_leave_fullscreen">退出全屏</string>
+    <string name="app_picker_sort_label">%1$s ▾</string>
+    <string name="stage_parallel_picker_target">调入应用时替换「%1$s」所在格位</string>
+    <string name="stage_parallel_picker_choose_target">选择应用后，再指定要替换的格位</string>
+    <string name="stage_hyper_picker_replace">替换应用 · %1$s</string>
+    <string name="secure_window_banner_title">当前页面受系统保护</string>
+    <string name="secure_window_banner_ime_title">当前安全键盘受系统保护</string>
+    <string name="secure_window_banner_detail">虚拟屏无法显示受保护内容，可在原屏幕完成操作后返回</string>
+    <string name="secure_window_banner_action">在原屏幕打开</string>
+    <string name="secure_window_banner_dismiss">忽略</string>
+    <string name="secure_window_dismiss_hint">仍受保护时，可从工作台主菜单切回原屏</string>
+    <string name="dock_open_on_physical">在原屏幕打开</string>
+    <string name="transfer_send_to">发送到 %1$s</string>
+    <string name="ime_compat_banner_overflow_title">检测到键盘宽度超出窗口</string>
+    <string name="ime_compat_banner_known_title">键盘边缘可能被裁切</string>
+    <string name="ime_compat_banner_detail">对齐可能使应用重新加载，请先保存内容。可在「背景与输入法」中更改。</string>
+    <string name="ime_compat_banner_detail_clamp_height">对齐可能使应用重新加载，请先保存内容。竖屏时键盘下方或窗口上下可能留空。</string>
+    <string name="ime_compat_height_notice">输入法宽度对齐使主窗上下留边\n在「背景与输入」中选「默认」</string>
+    <string name="ime_compat_banner_enable">开启宽度对齐</string>
+    <string name="ime_compat_banner_keep_native">保持 1:1</string>
+    <string name="stage_custom_rail_summary">自定义 · %1$s</string>
+    <item name="stage_direct_style" type="id" />
+    <item type="id" name="desktop_window_menu" />
+    <item name="stage_floating_dock" type="id" />
+</resources>

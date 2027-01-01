@@ -1,0 +1,90 @@
+plugins { id 'com.android.library' }
+
+def hostId = 'io.github.androiddesktop'
+def debugSuffix = providers.gradleProperty('nekoAppIdSuffix').getOrElse('.dev')
+
+android {
+    namespace 'cn.paperfly.workbench'
+    compileSdk 36
+    defaultConfig {
+        minSdk 29
+        targetSdk 36
+        consumerProguardFiles 'consumer-rules.pro'
+        buildConfigField 'int', 'VERSION_CODE', rootProject.ext.desktopVersionCode.toString()
+        buildConfigField 'String', 'VERSION_NAME', '"2.3.0"'
+        buildConfigField 'String', 'FEEDBACK_ORIGIN', '""'
+        buildConfigField 'String', 'REMINDER_ORIGIN', '""'
+        buildConfigField 'String', 'UPDATE_ORIGIN', '""'
+    }
+    buildTypes {
+        debug {
+            buildConfigField 'String', 'APPLICATION_ID', groovy.json.JsonOutput.toJson(hostId + debugSuffix)
+        }
+        release {
+            buildConfigField 'String', 'APPLICATION_ID', groovy.json.JsonOutput.toJson(hostId)
+        }
+    }
+    buildFeatures {
+        aidl true
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    compileOnly project(':hidden-api-stubs')
+    implementation project(':wireless-adb')
+    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.84'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+    compileOnly 'androidx.annotation:annotation:1.9.1'
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def packageName = variant.buildType == 'debug' ? hostId + debugSuffix : hostId
+        def prepareScript = tasks.register("prepare${variant.name.capitalize()}StageActivation", PrepareStageActivation) {
+            template.set(layout.projectDirectory.file('src/activate.sh'))
+            hostPackage.set(packageName)
+        }
+        def assembleSources = tasks.register("assemble${variant.name.capitalize()}StageSources", AssembleStageSources) {
+            parts.set(layout.projectDirectory.dir('src/parts'))
+        }
+        variant.sources.java.addGeneratedSourceDirectory(assembleSources, { it.outputDirectory })
+        variant.sources.assets.addGeneratedSourceDirectory(prepareScript, { it.outputDirectory })
+    }
+}
+
+abstract class PrepareStageActivation extends DefaultTask {
+    @InputFile abstract RegularFileProperty getTemplate()
+    @Input abstract Property<String> getHostPackage()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction
+    void generate() {
+        def script = template.get().asFile.getText('UTF-8').replace('\r\n', '\n')
+        outputDirectory.file('activate.sh').get().asFile.setText(
+            script.replace('cn.paperfly.workbench |', hostPackage.get() + ' |'), 'UTF-8')
+    }
+}
+
+// Keep upstream nested classes, callbacks and animation code in their original order.
+abstract class AssembleStageSources extends DefaultTask {
+    @InputDirectory @PathSensitive(PathSensitivity.RELATIVE) abstract DirectoryProperty getParts()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction
+    void assemble() {
+        def target = outputDirectory.dir('cn/paperfly/workbench').get().asFile
+        target.mkdirs()
+        ['StageActivity', 'LiveWindowEngine'].each { type ->
+            def files = parts.dir(type).get().asFile.listFiles().findAll { it.name.endsWith('.java.inc') }
+            new File(target, type + '.java').withOutputStream { stream ->
+                files.sort { it.name }.each { fragment -> stream.write(fragment.bytes) }
+            }
+        }
+    }
+}
