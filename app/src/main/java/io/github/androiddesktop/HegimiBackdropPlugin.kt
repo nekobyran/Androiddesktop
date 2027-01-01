@@ -50,6 +50,10 @@ internal class HegimiBackdropPlugin(
     private val desktop get() = (host.context as? MainActivity)?.onboardingBlurTarget
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         if (enabled) {
+            if (windowTint != null) {
+                pluginOverride = true
+                active = null
+            }
             render()
             changed()
         }
@@ -66,6 +70,22 @@ internal class HegimiBackdropPlugin(
     private var layerRadius = 0
     private var blur: BlurViewFacade? = null
     private var active: Boolean? = null
+    private var windowTint: Int? = null
+
+    private var windowImage: String? = null
+    private var pluginOverride = false
+    private val useWindow get() = windowTint != null && !pluginOverride &&
+        (windowImage != null || !enabled || (source != "custom" && source != "video"))
+
+    fun setWindowBackdrop(alpha: Int?, image: String?) {
+        if (windowTint == alpha && windowImage == image) return
+        windowTint = alpha
+        windowImage = image
+        pluginOverride = false
+        active = null
+        render()
+        changed()
+    }
     @Volatile private var thumbnail: ByteArray? = null
 
     fun preview(): ByteArray? = thumbnail
@@ -88,6 +108,10 @@ internal class HegimiBackdropPlugin(
     }
 
     fun state(): JSONObject {
+        if (useWindow) {
+            return JSONObject().put("source", "window").put("effect", "off").put("active", true)
+                .put("available", true).put("wallpaper", true).put("blur", 0)
+        }
         val available = source != "none" || desktop != null
         return JSONObject().put("loading", loading).put("effect", effect).put("source", source).put("blur", radius)
             .put("wallpaper", source != "none").put("available", available)
@@ -254,6 +278,16 @@ internal class HegimiBackdropPlugin(
     }
 
     private fun render() {
+        val tint = windowTint.takeIf { useWindow }
+        if (tint != null) {
+            if (imageTarget != null || layer != null || imageKey != null) clearImage()
+            if (active != true) {
+                active = true
+                host.setBackgroundColor(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Surface, tint))
+                web.setBackgroundColor(Color.TRANSPARENT)
+            }
+            return
+        }
         val key = if (!enabled) null else when (source) {
             "builtin" -> BUILTIN
             "custom" -> prefs.getString("file", null)

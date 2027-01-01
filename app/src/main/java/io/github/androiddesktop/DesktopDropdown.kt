@@ -599,7 +599,7 @@ internal object DesktopDropdown {
                 setSingleLine()
                 textSize = 14f
                 gravity = Gravity.CENTER_VERTICAL
-                hint = context.desktopText("搜索字体")
+                hint = context.desktopText("搜索")
                 contentDescription = hint
                 setTextColor(Material3Tokens.OnSurface)
                 setHintTextColor(Material3Tokens.OnSurfaceVariant)

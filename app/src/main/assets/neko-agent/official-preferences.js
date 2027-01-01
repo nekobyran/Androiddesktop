@@ -230,7 +230,7 @@ export function preferencePage(page, ui) {
       effect.options[2].disabled=!bg.glassAvailable || bg.source==="video";
       blurRow.hidden = !bg.available || bg.effect !== "gaussian";
       if (!adjusting) showRadius(bg.blur);
-      wallpaper.querySelector("p").textContent=({builtin:"hegimi 内置 · 森之绽放",custom:"自选图片",video:"自选 MP4 视频 · 静音循环",none:"未使用壁纸"})[bg.source];
+      wallpaper.querySelector("p").textContent=({window:"跟随窗口外观",builtin:"hegimi 内置 · 森之绽放",custom:"自选图片",video:"自选 MP4 视频 · 静音循环",none:"未使用壁纸"})[bg.source];
       wallpaper.lastChild.disabled=!bg.wallpaper;
     };
   }

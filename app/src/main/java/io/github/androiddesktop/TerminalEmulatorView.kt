@@ -110,7 +110,8 @@ class TerminalEmulatorView(context: Context) : View(context) {
     private var savedCursorCol = 0
 
     /** 由宿主设置的终端底色（透明模式会传入半透明色）。 */
-    private var backgroundColor = 0xFF0E120E.toInt()
+    private val defaultBackground = 0xFF0E120E.toInt()
+    private var backgroundColor = defaultBackground
 
     private enum class State { GROUND, ESC, CSI, OSC, STRING, STRING_ESC, CHARSET }
 
@@ -748,7 +749,11 @@ class TerminalEmulatorView(context: Context) : View(context) {
                 var bg = cell.bg
                 if (cell.flags and FLAG_REVERSE != 0) {
                     val tmp = fg
-                    fg = if (bg == DEFAULT_BG) backgroundColor else bg
+                    fg = when {
+                        bg != DEFAULT_BG -> bg
+                        backgroundColor == Color.TRANSPARENT -> defaultBackground
+                        else -> backgroundColor
+                    }
                     bg = tmp
                 }
                 if (bg != DEFAULT_BG) {

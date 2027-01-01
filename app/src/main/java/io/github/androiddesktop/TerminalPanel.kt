@@ -320,6 +320,7 @@ class TerminalPanel(
 
     /** 主代理可在设置面板中微调随机外观时设置。 */
     fun updateAppearance(newValue: TerminalAppearance) {
+        if (appearance == newValue) return
         appearance = newValue
         applyAppearance()
     }

@@ -53,6 +53,8 @@ class BorderlessDesktopWindow(
     private val minWidthPx get() = dp(280)
     private val minHeightPx get() = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    internal var updateBackdrop: ((DesktopCustomization) -> Unit)? = null
+    internal var hasWindowBlur = false
     private val contentHost = WindowEffectContent(context)
     private var backdropNode: android.graphics.RenderNode? = null
     private val backdropReaders = mutableSetOf<Int>()

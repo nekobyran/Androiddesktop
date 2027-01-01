@@ -112,7 +112,7 @@ internal fun MainActivity.DesktopHost.openAppInDesktopWindow(app: DesktopApp, la
 internal fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAnchor: View?, pseudoDirect: Boolean) {
     with(hostActivity) {
         val intent = if (app.packageName == STAGE_PACKAGE) {
-            cn.paperfly.workbench.StageBridge.stageIntent(hostActivity)
+            Intent(hostActivity, StageActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } else resolveAndroidLauncherIntent(app.packageName)
         if (intent == null) {
             DesktopFeedback.show(rootLayer, getString(R.string.android_app_launch_failed, app.label))

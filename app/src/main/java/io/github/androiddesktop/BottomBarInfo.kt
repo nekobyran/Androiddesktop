@@ -24,6 +24,7 @@ internal class BottomBarInfo(
     private val direction: DesktopBarDirection,
     showClock: Boolean,
     showSystemInfo: Boolean,
+    private val commandTray: ((TextView) -> View)? = null,
     private val batteryText: () -> String,
     private val barForAnchor: (View) -> View,
 ) : LinearLayout(context) {
@@ -48,7 +49,7 @@ internal class BottomBarInfo(
         if (showClock) {
             clockView = TextView(context).apply {
                 text = DesktopClockFormat.time(context, System.currentTimeMillis())
-                textSize = 12f
+                textSize = if (commandTray != null) 9f else 12f
                 setTextColor(Material3Tokens.OnSurface)
                 gravity = Gravity.CENTER
                 contentDescription = context.getString(R.string.bottom_bar_clock_description)
@@ -57,7 +58,7 @@ internal class BottomBarInfo(
                 setOnClickListener { showCard(this, clock = true) }
                 minimumWidth = dp(56)
                 minimumHeight = dp(48)
-            }.also { addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48))) }
+            }.also(::addEntry)
         }
         if (showSystemInfo) {
             statusView = TextView(context).apply {
@@ -71,7 +72,15 @@ internal class BottomBarInfo(
                 minimumWidth = dp(58)
                 minimumHeight = dp(48)
                 setOnClickListener { showCard(this, clock = false) }
-            }.also { addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48))) }
+            }.also(::addEntry)
+        }
+    }
+
+    private fun addEntry(entry: TextView) {
+        if (commandTray == null) {
+            addView(entry, LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)))
+        } else {
+            addView(commandTray.invoke(entry))
         }
     }
 
