@@ -226,11 +226,16 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         var down = 0f
         val board = host.board
         val preset = board.effectiveTemplate(minOf(host.panes.size, 4), workHeight > width)
-        val key = if (vertical) {
-            if (preset in 6..9 && preset != 7 && x > width / 2) 3 else 0
-        } else when {
-            preset in 10..11 && y > workHeight / 2 -> 4
-            preset == 10 || preset == 2 || preset == 7 && x > width / 2 -> 2
+        // Identity comes from the pane preceding the divider, even after it crosses the midpoint.
+        val key = if (vertical) when (preset) {
+            6, 8 -> if (index == 1) 3 else 0
+            9 -> if (index == 2) 3 else 0
+            else -> 0
+        } else when (preset) {
+            10 -> if (index == 2) 4 else 2
+            11 -> if (index == 1) 4 else 1
+            7 -> if (index == 1) 2 else 1
+            2 -> 2
             else -> 1
         }
         val start = if (vertical) x else y
@@ -271,7 +276,25 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                         weights[slot + 1] = pair - left
                         board.setGroupWeights(ids, weights)
                         delta = (left - before[slot]) * span
-                    } else board.splits[key] = (start + delta) / extent
+                    } else {
+                        val thirds = if (vertical) preset == 6 || preset == 8 || preset == 9 else preset == 10 || preset == 11
+                        val second = key == 3 || key == 4
+                        val gap = host.dp(4)
+                        val margin = if (vertical) host.dp(6) else 0
+                        val usable = maxOf(1, extent - 2 * margin - gap * if (thirds) 2 else 1)
+                        val offset = margin + gap * if (second) 1.5f else .5f
+                        val fraction = (start + delta - offset) / usable
+                        board.splits[key] = when {
+                            !thirds -> fraction.coerceIn(.28f, .72f)
+                            second -> {
+                                val firstKey = if (vertical) 0 else if (preset == 10) 2 else 1
+                                val firstShare = board.splits[firstKey].takeIf { it.isFinite() } ?: (1f / 3)
+                                fraction.coerceIn((firstShare + .18f).coerceIn(.36f, .82f), .82f)
+                            }
+                            else -> fraction.coerceIn(.18f, .56f)
+                        }
+                        delta = offset + usable * board.splits[key] - start
+                    }
                     if (vertical) grip.translationX = delta else grip.translationY = delta
                     if (!pending) {
                         pending = true
