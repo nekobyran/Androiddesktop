@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.util.Log
 import android.view.Gravity
@@ -222,7 +221,6 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                     hostActivity.desktopText("启动台"),
                     R.drawable.ic_launchpad_apps_24,
                     dockContentColor,
-                    iconDrawable = SvgAppIconRenderer.launcherDrawable(),
                 ) { toggleLauncher() },
             )
 
@@ -1272,8 +1270,6 @@ private fun MainActivity.DesktopHost.dockButton(
     label: String,
     iconRes: Int,
     iconTint: Int,
-    packageName: String = "",
-    iconDrawable: Drawable? = null,
     onClick: () -> Unit,
 ): View {
     with(hostActivity) {
@@ -1305,20 +1301,12 @@ private fun MainActivity.DesktopHost.dockButton(
             },
         )
         val icon = ImageView(this).apply {
-            if (iconDrawable != null) {
-                // 启动台图标改为 SVG 渲染（SvgAppIconRenderer，Material 3 动态配色），
-                // 本身带动态色底/前景，不能再叠加单色 tint。
-                setImageDrawable(iconDrawable)
-            } else {
-                setImageResource(iconRes)
-                applyEntryIconTint(this, iconRes, iconTint)
-            }
+            setImageResource(iconRes)
+            applyEntryIconTint(this, iconTint)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = label
         }
-        if (label == hostActivity.desktopText("启动台") && iconDrawable == null) {
-            dockLauncherIcon = icon
-        }
+        dockLauncherIcon = icon
         box.addView(
             icon,
             FrameLayout.LayoutParams(geometry.iconSizePx, geometry.iconSizePx, dockItemGravity()).apply {
@@ -1327,23 +1315,15 @@ private fun MainActivity.DesktopHost.dockButton(
         )
         // 启动台/设置/桌面这类系统入口不再画倒影，避免 Dock 底部出现一条深色竖条。
         box.layoutParams = geometry.slot(customization.activeDockDirection.vertical)
-                registerDockMagnificationItem(box, icon, glow, if (packageName.isEmpty()) -1 else dockWindowIdFor(DesktopCoreNative.desktopAppIdentity(packageName, android.os.Process.myUid() / 100_000)), label)
+        registerDockMagnificationItem(box, icon, glow, -1, label)
         return box
-    }
-}
-
-/** 该包名当前打开的窗口 id，用于 Dock 悬停预览与点击还原；优先返回已最小化的窗口。 */
-private fun MainActivity.DesktopHost.dockWindowIdFor(identity: String): Int {
-    with(hostActivity) {
-        val ids = windowApps.entries.filter { it.value.instanceKey == identity && it.key !in closingWindowIds }.map { it.key }
-        return (if (customization.dockMinimizeToAppIcon) ids.lastOrNull { it in minimizedWindowIds } else null) ?: ids.lastOrNull() ?: -1
     }
 }
 
 private fun MainActivity.DesktopHost.refreshDockLauncherContentColor(surfaceColor: Int) {
     with(hostActivity) {
         val icon = dockLauncherIcon ?: return
-        val wallpaperColor = sampleWallpaperColorBehind(dockGlass) ?: return
+        val wallpaperColor = sampleWallpaperColorBehind(icon) ?: return
         val actualBackground = ColorUtils.compositeColors(surfaceColor, wallpaperColor)
         val onSurfaceContrast = ColorUtils.calculateContrast(Material3Tokens.OnSurface, actualBackground)
         val surfaceContrast = ColorUtils.calculateContrast(Material3Tokens.Surface, actualBackground)

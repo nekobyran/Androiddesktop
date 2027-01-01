@@ -75,7 +75,7 @@ class MonochromeIconTintTest {
         val source = BitmapDrawable(null, singleColorGlyph(Color.WHITE))
         val themed = MonochromeIconTint.appIcon("test:themed-backplate", source) as BitmapDrawable
         val builtin = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
-        SvgAppIconRenderer.launcherDrawable().apply {
+        requireNotNull(SvgAppIconRenderer.drawableFor("io.github.androiddesktop.internal.settings")).apply {
             setBounds(0, 0, 128, 128)
             draw(Canvas(builtin))
         }

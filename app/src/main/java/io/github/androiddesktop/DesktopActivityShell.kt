@@ -245,7 +245,9 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 onProperties = ::showDesktopItemProperties,
                 openHomeSettings = { page, anchor -> openSettingsPage(page, anchor) },
                 setDockHidden = { hidden ->
-                    bottomBar?.let { bar ->
+                    if (customization.mobileDockActive) {
+                        setDesktopChromeSuppressed(hidden || launcherChromeSuppressed)
+                    } else bottomBar?.let { bar ->
                         bar.animate().cancel()
                         if (!hidden) bar.visibility = View.VISIBLE
                         bar.animate().alpha(if (hidden) 0f else 1f)

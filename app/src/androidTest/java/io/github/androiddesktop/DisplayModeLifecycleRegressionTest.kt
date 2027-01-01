@@ -64,6 +64,15 @@ class DisplayModeLifecycleRegressionTest {
                     assertTrue(host.dockHolder.isShown)
                     assertEquals(DesktopBarDirection.Bottom, host.customization.activeDockDirection)
                     assertTrue(host.dockHolder.findViewWithTag<View>("mobile-dock-pin").isShown)
+                    val glyph = requireNotNull(host.dockLauncherIcon?.drawable)
+                    val raster = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+                    val originalBounds = glyph.copyBounds()
+                    glyph.setBounds(0, 0, 120, 120)
+                    glyph.draw(android.graphics.Canvas(raster))
+                    glyph.bounds = originalBounds
+                    assertEquals(0, android.graphics.Color.alpha(raster.getPixel(44, 60)))
+                    assertTrue(android.graphics.Color.alpha(raster.getPixel(60, 60)) > 0)
+                    raster.recycle()
                     host.togglePinnedDockApp(host.settingsApp())
                 }
                 scenario.recreate()
