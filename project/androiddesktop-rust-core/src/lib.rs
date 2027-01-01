@@ -27,6 +27,7 @@ mod hegimi_memory;
 mod hegimi_codex_files;
 mod hegimi_goals;
 mod hegimi_markdown;
+mod keymap_macro;
 mod niri;
 mod niri_drag;
 mod niri_gesture;

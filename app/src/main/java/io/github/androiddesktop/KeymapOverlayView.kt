@@ -1,255 +1,267 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.hypot
+import android.view.ViewTreeObserver
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import kotlin.math.roundToInt
 
-/**
- * 需求 17（新增）：叠在内嵌应用内容之上的键位映射覆盖层。
- *
- * 设计要点：
- *  - 覆盖层本身不拦截普通触摸（只在自己的控件矩形内 consume）；
- *  - 控件坐标用归一化比例保存，窗口缩放后位置依然正确；
- *  - 编辑态可拖动控件改写位置，双击切回运行态；
- *  - 输入注入交给宿主（[Injector]），本层不直接依赖 PrivilegedCoreClient。
- */
-class KeymapOverlayView(
+/** Each button owns its own touch stream. Unoccupied space passes through to the embedded view. */
+internal class KeymapOverlayView(
     context: Context,
-    private var profile: KeymapProfile,
-) : View(context) {
+    private val app: DesktopApp,
+    private val embedded: EmbeddedAppSurfaceView,
+    private val layer: FrameLayout,
+    private val focused: () -> Boolean,
+    private val reloadAll: () -> Unit,
+) : FrameLayout(context), ViewTreeObserver.OnPreDrawListener {
+    private fun dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
+    private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val rail = ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        addView(column, LayoutParams(-1, -2))
+    }
+    private var sender: KeymapTouchSender? = null
+    private val engine = KeymapMacroEngine { pointer, action, x, y ->
+        sender?.send(pointer, action, x, y)
+    }
+    private var profile: KeymapProfile? = null
+    private var applied: KeymapProfile? = null
+    private val viewport = android.graphics.Rect()
+    private var placing = false
+    private var running = false
+    private val screen = IntArray(2)
+    private val origin = IntArray(2)
 
-    /** 宿主提供的输入注入能力；坐标是应用内容区的像素坐标。 */
-    interface Injector {
-        fun tap(x: Int, y: Int)
-        fun touch(down: Boolean, x: Int, y: Int)
-        fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int)
-        fun key(keyCode: Int, down: Boolean)
+    init {
+        isMotionEventSplittingEnabled = true
+        clipChildren = true
     }
 
-    private var injector: Injector? = null
-    private var editMode = false
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        color = Color.WHITE
-    }
-    private val rects = HashMap<String, RectF>()
-    private var activeControl: KeymapControl? = null
-    private var activeRect: RectF? = null
-    private var downRawX = 0f
-    private var downRawY = 0f
-    private var dragging = false
-    private var joystickTouchId = -1
-    private var joystickCenterX = 0f
-    private var joystickCenterY = 0f
-
-    fun attach(injector: Injector) {
-        this.injector = injector
-        invalidate()
+    fun configure() {
+        KeymapEditorPanel.showFor(context, app, embedded.keymapResolution(), reloadAll) { draft ->
+            engine.cancelAll()
+            placing = true
+            profile = draft
+            render()
+        }
     }
 
-    fun setEditMode(enabled: Boolean) {
-        editMode = enabled
-        invalidate()
+    fun reload(force: Boolean = false) {
+        val saved = KeymapStore.load(context, app.packageName)
+        if (!force && saved == applied) return
+        engine.cancelAll()
+        placing = false
+        applied = saved
+        profile = saved?.takeIf { it.enabled && it.controls.isNotEmpty() }
+        val locked = profile?.takeIf { p -> p.controls.any { it.type == KeymapControl.TYPE_MACRO } }
+        embedded.setKeymapResolution(locked?.width ?: 0, locked?.height ?: 0)
+        render()
     }
 
-    fun updateProfile(next: KeymapProfile) {
-        profile = next
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        sender = KeymapTouchSender(context, { embedded.currentState.displayId }) { error ->
+            engine.cancelAll()
+            DesktopFeedback.show(this, error)
+        }
+        reload(force = true)
+        viewTreeObserver.addOnPreDrawListener(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(this)
+        engine.cancelAll()
+        sender?.close()
+        sender = null
+        rail.visibility = INVISIBLE
+        layer.post { if (!isAttachedToWindow) layer.removeView(rail) }
+        super.onDetachedFromWindow()
+    }
+
+    private fun render() {
+        removeAllViews()
+        column.removeAllViews()
+        rail.visibility = INVISIBLE
+        val p = profile ?: return
+        p.controls.forEachIndexed { index, control ->
+            val button = keyView(index, control)
+            if (!placing && control.outside) {
+                column.addView(button, LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(6) })
+            } else {
+                addView(button, LayoutParams(1, 1))
+            }
+        }
+        if (placing) {
+            val actions = LinearLayout(context)
+            fun action(label: String, click: () -> Unit) {
+                actions.addView(BuiltinMaterialActions.text(context).apply {
+                    text = label
+                    setOnClickListener { click() }
+                })
+            }
+            actions.background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, 24)
+            action("取消") { reload(force = true) }
+            action("完成定位") {
+                KeymapStore.save(context, requireNotNull(profile))
+                reload(force = true)
+                reloadAll()
+            }
+            addView(actions, LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        }
+        if (column.childCount > 0) post {
+            if (isAttachedToWindow && rail.parent == null) layer.addView(rail, LayoutParams(dp(48), 1))
+        }
         requestLayout()
-        invalidate()
     }
 
-    fun currentProfile(): KeymapProfile = profile
-
-    private fun controlRect(control: KeymapControl): RectF {
-        val size = (minOf(width, height) * control.sizeRatio).coerceAtLeast(dp(36).toFloat())
-        val cx = control.xRatio * width
-        val cy = control.yRatio * height
-        return RectF(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val side = minOf(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val index = child.tag as? Int ?: continue
+            val key = profile?.controls?.get(index) ?: continue
+            val size = (side * key.sizeRatio).roundToInt().coerceAtLeast(dp(36))
+            child.layoutParams.width = size
+            child.layoutParams.height = size
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        rects.clear()
-        profile.controls.forEach { rects[it.id] = controlRect(it) }
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        textPaint.textSize = dp(12).toFloat()
-        profile.controls.forEach { control ->
-            val rect = rects.getOrPut(control.id) { controlRect(control) }
-            val alpha = (control.opacity.coerceIn(0.1f, 1f) * 255).toInt()
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb(alpha, 255, 255, 255)
-            when (control.type) {
-                KeymapControl.TYPE_DPAD -> drawDpad(canvas, rect, alpha)
-                KeymapControl.TYPE_JOYSTICK -> drawJoystick(canvas, rect, alpha)
-                KeymapControl.TYPE_MOUSE_LOOK -> drawLookPad(canvas, rect, alpha)
-                KeymapControl.TYPE_SWIPE_FIRE -> drawSwipe(canvas, rect, alpha)
-                else -> canvas.drawCircle(rect.centerX(), rect.centerY(), rect.width() / 2f, paint)
-            }
-            val label = control.label.ifBlank { control.type }
-            canvas.drawText(label, rect.centerX(), rect.centerY() + dp(4), textPaint)
-            if (editMode) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = dp(2).toFloat()
-                paint.color = Color.argb(220, 124, 92, 255)
-                canvas.drawRect(rect, paint)
-                paint.style = Paint.Style.FILL
-            }
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        embedded.keymapViewport(viewport)
+        if (viewport.isEmpty) viewport.set(0, 0, width, height)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val index = child.tag as? Int ?: continue
+            val key = profile?.controls?.get(index) ?: continue
+            child.x = viewport.left + key.xRatio * viewport.width() - child.width / 2f
+            child.y = viewport.top + key.yRatio * viewport.height() - child.height / 2f
         }
     }
 
-    private fun drawDpad(canvas: Canvas, rect: RectF, alpha: Int) {
-        paint.color = Color.argb(alpha, 255, 255, 255)
-        val cw = rect.width() / 3f
-        canvas.drawRect(rect.left + cw, rect.top, rect.left + cw * 2, rect.bottom, paint)
-        canvas.drawRect(rect.left, rect.top + cw, rect.right, rect.top + cw * 2, paint)
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) engine.cancelAll()
     }
 
-    private fun drawJoystick(canvas: Canvas, rect: RectF, alpha: Int) {
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(3).toFloat()
-        paint.color = Color.argb(alpha, 255, 255, 255)
-        canvas.drawCircle(rect.centerX(), rect.centerY(), rect.width() / 2f, paint)
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb((alpha * 0.7f).toInt(), 255, 255, 255)
-        canvas.drawCircle(rect.centerX(), rect.centerY(), rect.width() / 4f, paint)
+    override fun onPreDraw(): Boolean {
+        if (profile == null && !running) return true
+        val active = profile != null && isShown && focused() && hasWindowFocus()
+        if (running && !active) engine.cancelAll()
+        running = active
+        if (rail.parent == null) return true
+        val external = active && column.childCount > 0
+        rail.visibility = if (external) VISIBLE else INVISIBLE
+        if (!external) return true
+        getLocationOnScreen(screen)
+        layer.getLocationOnScreen(origin)
+        val left = screen[0] - origin[0]
+        val right = left + width + dp(6)
+        val span = dp(48)
+        val x = if (right + span <= layer.width) right else (left - dp(54)).coerceAtLeast(0)
+        rail.x = x.toFloat()
+        rail.y = (screen[1] - origin[1]).toFloat()
+        if (rail.layoutParams.height != height) rail.layoutParams = LayoutParams(span, height)
+        var ancestor: View = this
+        while (ancestor.parent is View && ancestor.parent !== layer) ancestor = ancestor.parent as View
+        rail.z = ancestor.z + 1f
+        return true
     }
 
-    private fun drawLookPad(canvas: Canvas, rect: RectF, alpha: Int) {
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(2).toFloat()
-        paint.color = Color.argb(alpha, 255, 255, 255)
-        canvas.drawRoundRect(rect, dp(12).toFloat(), dp(12).toFloat(), paint)
-        paint.style = Paint.Style.FILL
+    private fun point(key: KeymapControl, dx: Float = 0f, dy: Float = 0f): Pair<Int, Int>? {
+        val (w, h) = embedded.keymapResolution()
+        if (w == 0 || h == 0 || viewport.isEmpty) return null
+        val p = profile ?: return null
+        if (p.controls.any { it.type == KeymapControl.TYPE_MACRO } && (w != p.width || h != p.height)) return null
+        val x = ((key.xRatio + dx / viewport.width()) * w).roundToInt().coerceIn(0, w - 1)
+        val y = ((key.yRatio + dy / viewport.height()) * h).roundToInt().coerceIn(0, h - 1)
+        return x to y
     }
 
-    private fun drawSwipe(canvas: Canvas, rect: RectF, alpha: Int) {
-        paint.color = Color.argb(alpha, 255, 255, 255)
-        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                val hit = hitTest(event.x, event.y) ?: return false
-                activeControl = hit.first
-                activeRect = hit.second
-                downRawX = event.x
-                downRawY = event.y
-                dragging = false
-                if (editMode) {
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                } else {
-                    handleControlDown(hit.first, hit.second)
-                }
-                invalidate()
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val control = activeControl ?: return false
-                if (editMode && !dragging && hypot(event.x - downRawX, event.y - downRawY) > dp(6)) {
-                    dragging = true
-                }
-                if (editMode && dragging) {
-                    val ratioX = (event.x / width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    val ratioY = (event.y / height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    profile = profile.copy(
-                        controls = profile.controls.map {
-                            if (it.id == control.id) it.copy(xRatio = ratioX, yRatio = ratioY) else it
-                        },
-                    )
-                    rects[control.id] = controlRect(profile.controls.first { it.id == control.id })
-                    invalidate()
-                } else if (!editMode) {
-                    handleControlMove(control, event)
-                }
-                return true
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val control = activeControl ?: return false
-                if (editMode) {
-                    if (dragging) KeymapStore.save(context, profile)
-                    dragging = false
-                } else {
-                    handleControlUp(control, event)
-                }
-                activeControl = null
-                activeRect = null
-                joystickTouchId = -1
-                invalidate()
-                return true
-            }
+    private fun press(index: Int, key: KeymapControl) {
+        val point = point(key)
+        if (point == null) {
+            DesktopFeedback.show(this, "等待应用画面和分辨率就绪")
+            return
         }
-        return false
+        engine.press(index, key, point.first, point.second)
     }
 
-    private fun hitTest(x: Float, y: Float): Pair<KeymapControl, RectF>? {
-        for (control in profile.controls.asReversed()) {
-            val rect = rects.getOrPut(control.id) { controlRect(control) }
-            if (rect.contains(x, y)) return control to rect
-        }
-        return null
+    fun handleKey(event: KeyEvent): Boolean {
+        if (placing || !isShown || !focused() || event.keyCode == 0) return false
+        val controls = profile?.controls ?: return false
+        val i = controls.indexOfFirst { it.keyCode == event.keyCode }
+        if (i < 0) return false
+        val keyboardPointer = -1 - i
+        if (event.action == KeyEvent.ACTION_UP) engine.release(keyboardPointer)
+        else if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) press(keyboardPointer, controls[i])
+        return true
     }
 
-    /** 归一化坐标 → 应用内容像素坐标。 */
-    private fun toContent(rect: RectF): Pair<Int, Int> =
-        (rect.centerX().coerceIn(0f, width.toFloat()).toInt()) to
-            (rect.centerY().coerceIn(0f, height.toFloat()).toInt())
-
-    private fun handleControlDown(control: KeymapControl, rect: RectF) {
-        val injector = injector ?: return
-        val (x, y) = toContent(rect)
-        when (control.type) {
-            KeymapControl.TYPE_TAP -> injector.tap(x, y)
-            KeymapControl.TYPE_JOYSTICK, KeymapControl.TYPE_DPAD -> {
-                joystickCenterX = rect.centerX()
-                joystickCenterY = rect.centerY()
-                injector.touch(true, x, y)
-            }
-            KeymapControl.TYPE_MOUSE_LOOK -> injector.touch(true, x, y)
-            KeymapControl.TYPE_SWIPE_FIRE -> Unit
-        }
-    }
-
-    private fun handleControlMove(control: KeymapControl, event: MotionEvent) {
-        val injector = injector ?: return
-        when (control.type) {
-            KeymapControl.TYPE_JOYSTICK, KeymapControl.TYPE_MOUSE_LOOK -> {
-                injector.touch(true, event.x.toInt(), event.y.toInt())
-            }
-            KeymapControl.TYPE_DPAD -> {
-                val dx = event.x - joystickCenterX
-                val dy = event.y - joystickCenterY
-                if (hypot(dx, dy) > dp(8)) {
-                    val step = dp(10).toFloat()
-                    injector.touch(true, (joystickCenterX + dx / hypot(dx, dy) * step).toInt(),
-                        (joystickCenterY + dy / hypot(dx, dy) * step).toInt())
+    private fun keyView(index: Int, key: KeymapControl) = TextView(context).apply {
+        tag = index
+        text = key.label.ifBlank { key.type }
+        contentDescription = text
+        gravity = Gravity.CENTER
+        textSize = 12f
+        maxLines = 2
+        setTextColor(Material3Tokens.OnPrimaryContainer)
+        background = Material3Tokens.surface(Material3Tokens.PrimaryContainer, 256)
+        alpha = if (placing) 1f else key.opacity
+        var startX = 0f
+        var startY = 0f
+        var localX = 0f
+        var localY = 0f
+        setOnTouchListener { button, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    startX = event.rawX
+                    startY = event.rawY
+                    localX = button.x
+                    localY = button.y
+                    button.alpha = 1f
+                    if (!placing) press(index, key)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - startX
+                    val dy = event.rawY - startY
+                    if (placing) {
+                        val host = this@KeymapOverlayView
+                        button.x = (localX + dx).coerceIn(0f, (host.width - width).coerceAtLeast(0).toFloat())
+                        button.y = (localY + dy).coerceIn(0f, (host.height - height).coerceAtLeast(0).toFloat())
+                    } else point(key, dx, dy)?.let { engine.move(index, it.first, it.second) }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    parent.requestDisallowInterceptTouchEvent(false)
+                    if (placing) {
+                        val host = this@KeymapOverlayView
+                        val p = requireNotNull(profile)
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            val keys = p.controls.toMutableList()
+                            keys[index] = key.copy(
+                                xRatio = ((button.x + width / 2f - viewport.left) / viewport.width()).coerceIn(0f, 1f),
+                                yRatio = ((button.y + height / 2f - viewport.top) / viewport.height()).coerceIn(0f, 1f),
+                            )
+                            profile = p.copy(controls = keys)
+                        }
+                        host.requestLayout()
+                    } else {
+                        button.alpha = key.opacity
+                        if (event.actionMasked == MotionEvent.ACTION_CANCEL) engine.cancelAll()
+                        else engine.release(index)
+                    }
                 }
             }
+            true
         }
     }
-
-    private fun handleControlUp(control: KeymapControl, event: MotionEvent) {
-        val injector = injector ?: return
-        when (control.type) {
-            KeymapControl.TYPE_JOYSTICK, KeymapControl.TYPE_DPAD, KeymapControl.TYPE_MOUSE_LOOK ->
-                injector.touch(false, event.x.toInt(), event.y.toInt())
-            KeymapControl.TYPE_SWIPE_FIRE -> {
-                val startX = activeRect?.centerX()?.toInt() ?: event.x.toInt()
-                val startY = activeRect?.centerY()?.toInt() ?: event.y.toInt()
-                injector.swipe(startX, startY, event.x.toInt(), event.y.toInt(), 180)
-            }
-            else -> Unit
-        }
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

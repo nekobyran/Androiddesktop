@@ -134,6 +134,7 @@ private fun MainActivity.DesktopHost.members(key: String) =
 internal fun MainActivity.DesktopHost.collectDockItem(key: String, app: DesktopApp): Boolean {
     if (isDockCollection(app.instanceKey) || app.packageName == BIN) return false
     if (key.startsWith(FOLDER)) {
+        if (app.packageName == START) return false
         val folder = key.substringBeforeLast('@').removePrefix(FOLDER)
         val children = desktopItemStore.load().filter { it.parentFolderId == folder }
         if (app.packageName.startsWith(LINK)) {

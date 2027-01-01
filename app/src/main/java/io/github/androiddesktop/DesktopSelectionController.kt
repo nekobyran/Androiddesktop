@@ -28,20 +28,27 @@ class DesktopSelectionController(
     /** 本次按下是否来自鼠标左键；用于让鼠标「按下即可框选」而不必长按。 */
     private var mouseMarquee = false
     private val box = RectF()
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(48, 75, 150, 255) }
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(75, 150, 255); style = Paint.Style.STROKE; strokeWidth = desktop.resources.displayMetrics.density }
+    private val fill = Paint().apply { color = Color.argb(52, 0, 120, 215) }
+    private val highlight = Paint().apply { color = Color.argb(76, 96, 176, 255) }
+    private val stroke = Paint().apply {
+        color = Color.rgb(0, 106, 190)
+        style = Paint.Style.STROKE
+        strokeWidth = 1f
+    }
     private val overlay = object : Drawable() {
         override fun draw(canvas: Canvas) {
-            if (!enabled()) return
-            if (active) { canvas.drawRect(box, fill); canvas.drawRect(box, stroke) }
+            if (!enabled() || (!active && selected.isEmpty())) return
             val base = IntArray(2); desktop.getLocationOnScreen(base)
             for ((id, view) in items()) {
                 if (id !in selected || !view.isShown) continue
                 val origin = IntArray(2); view.getLocationOnScreen(origin)
                 val rect = RectF((origin[0] - base[0]).toFloat(), (origin[1] - base[1]).toFloat(),
                     (origin[0] - base[0] + view.width).toFloat(), (origin[1] - base[1] + view.height).toFloat())
-                canvas.drawRoundRect(rect, 10f, 10f, fill)
-                canvas.drawRoundRect(rect, 10f, 10f, stroke)
+                canvas.drawRoundRect(rect, 10f, 10f, highlight)
+            }
+            if (active) {
+                canvas.drawRect(box, fill)
+                canvas.drawRect(box, stroke)
             }
         }
         override fun setAlpha(alpha: Int) = Unit
@@ -51,8 +58,11 @@ class DesktopSelectionController(
     private val longPress = Runnable {
         if (!enabled() || hitsItem(anchorX, anchorY)) return@Runnable
         active = true
+        desktop.parent?.requestDisallowInterceptTouchEvent(true)
+        val radius = desktop.resources.displayMetrics.density * 2f
+        box.set(anchorX - radius, anchorY - radius, anchorX + radius, anchorY + radius)
         desktop.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        overlay.invalidateSelf()
+        redraw()
     }
     private val slop = ViewConfiguration.get(desktop.context).scaledTouchSlop
     /** 空白处长按后抬手时回调（桌面右键菜单）。 */
@@ -63,10 +73,15 @@ class DesktopSelectionController(
     private var overlayInstalled = false
     private var marqueeMoved = false
 
+    private fun redraw() {
+        if (desktop is MobileHomeGestureLayout) desktop.invalidate() else overlay.invalidateSelf()
+    }
+
     fun install() {
         if (!overlayInstalled) {
             overlayInstalled = true
-            desktop.overlay.add(overlay)
+            if (desktop is MobileHomeGestureLayout) desktop.drawSelection = overlay::draw
+            else desktop.overlay.add(overlay)
             desktop.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
                 overlay.setBounds(0, 0, right - left, bottom - top)
             }
@@ -107,7 +122,7 @@ class DesktopSelectionController(
                         active = true
                     }
                     if (!active && !mouseMarquee && moved) desktop.removeCallbacks(longPress)
-                    if (active && (moved || marqueeMoved)) {
+                    if (active && (moved || marqueeMoved || event.x != anchorX || event.y != anchorY)) {
                         marqueeMoved = true
                         box.set(min(anchorX, event.x), min(anchorY, event.y), max(anchorX, event.x), max(anchorY, event.y))
                         updateSelection()
@@ -116,6 +131,7 @@ class DesktopSelectionController(
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     desktop.removeCallbacks(longPress)
+                    if (active) desktop.parent?.requestDisallowInterceptTouchEvent(false)
                     val emptyLongPress = active && event.actionMasked == MotionEvent.ACTION_UP &&
                         !marqueeMoved && !mouseMarquee && !hitsItem(anchorX, anchorY)
                     if (!active && event.actionMasked == MotionEvent.ACTION_UP) {
@@ -124,7 +140,7 @@ class DesktopSelectionController(
                     active = false
                     mouseMarquee = false
                     marqueeMoved = false
-                    overlay.invalidateSelf()
+                    redraw()
                     if (emptyLongPress) onEmptyLongPress?.invoke(anchorX, anchorY)
                     true
                 }
@@ -160,6 +176,6 @@ class DesktopSelectionController(
             if (id != RecycleBinStore.ICON_ID && view.isShown && RectF.intersects(box, item)) selected.add(id)
         }
         onSelectionChanged(selected.toSet())
-        overlay.invalidateSelf()
+        redraw()
     }
 }

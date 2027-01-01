@@ -114,6 +114,10 @@ internal class DesktopFolderPanel(
         refresh()
     }
 
+    private val dropBounds = android.graphics.Rect()
+    fun acceptsShortcutAt(x: Int, y: Int): Boolean =
+        (listView.parent as View).getGlobalVisibleRect(dropBounds) && dropBounds.contains(x, y)
+
     fun childAtScreen(x: Int, y: Int): DesktopItemRecord? {
         val origin = IntArray(2)
         listView.getLocationOnScreen(origin)
