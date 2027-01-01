@@ -617,7 +617,12 @@ internal fun MainActivity.DesktopHost.refreshBottomBarApps() {
                     .take(maxVisible - running.size)
                     .map { it to emptyList<Int>() }
             } else emptyList()
-            val visible = quick + running
+            val visible = if (quick.isEmpty()) running else {
+                val order = pinnedDockIdentities.ifEmpty {
+                    linkedSetOf(fileManagerApp().instanceKey, browserApp().instanceKey, terminalApp().instanceKey)
+                }.withIndex().associate { it.value to it.index }
+                (quick + running).sortedBy { order[it.first.instanceKey] ?: Int.MAX_VALUE }
+            }
             val hidden = grouped.drop(maxVisible)
             val signature = (quick + grouped).map { (app, ids) ->
                 "${app.instanceKey}:${app.label}:${ids.joinToString(",")}"
@@ -681,7 +686,8 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
             AppMotion.installPressFeedback(this)
             setOnClickListener {
                 if (ids.isEmpty()) {
-                    openAppFromChrome(app, this)
+                    if (app.instanceKey in pinnedDockIdentities) activateDockItem(app, this, -1)
+                    else openAppFromChrome(app, this)
                 } else if (ids.size > 1) {
                     showBottomBarWindowsMenu(this, ids)
                 } else {
@@ -693,7 +699,7 @@ private fun MainActivity.DesktopHost.bottomBarAppItem(
                 true
             }
             setOnContextClickListener {
-                showBottomBarWindowsMenu(this, ids)
+                if (ids.isEmpty()) showDockMenu(this, app) else showBottomBarWindowsMenu(this, ids)
                 true
             }
         }
