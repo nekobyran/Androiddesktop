@@ -33,7 +33,6 @@ internal class EmbeddedStartupLayer(context: Context) : FrameLayout(context) {
 
     private fun updateBlur(visible: Boolean = isShown) {
         val active = blurred && visible
-        backdrop?.apply(PanelAppearance(backgroundOpacity = if (active) 0 else 100,
-            blurEnabled = active, wallpaperOnly = false))
+        backdrop?.apply(null, active, 22, onlyWallpaper = false)
     }
 }

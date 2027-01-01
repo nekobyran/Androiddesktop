@@ -103,7 +103,7 @@ class TabbedFileManagerPanel(
         second?.applyBackdrop(style)
         val colors = FileWindowStyle(style)
         windowStyle = colors
-        effect.apply(style.copy(backgroundOpacity = if (colors.blurred) 0 else 100))
+        effect.apply(null, colors.blurred, 22, style.wallpaperOnly)
         setBackgroundColor(colors.outer)
         tabRow.translucent = colors.blurred
         tabRow.setBackgroundColor(android.graphics.Color.TRANSPARENT)
