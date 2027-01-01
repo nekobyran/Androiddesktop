@@ -165,7 +165,7 @@ class BorderlessDesktopWindow(
     private var mediaToolsVisible = true
     fun contentTopInsetPx(): Int =
         if (chromeStyle == DesktopWindowChromeStyle.TitleBar && mediaToolsVisible &&
-            !fullscreen && !mobileFullscreenActive && dialogChromeVisible) chromeHeightPx else 0
+            !mobileFullscreenActive && dialogChromeVisible) chromeHeightPx else 0
     private var mobileFullscreenActive = false
     private var dialogChromeVisible = true
     private val handle = FrameLayout(context)
@@ -662,7 +662,7 @@ class BorderlessDesktopWindow(
         val showTitle = contentTopInsetPx() > 0
         titleBar?.visibility = if (showTitle) View.VISIBLE else View.GONE
         titleEffects?.let { it.visibility = if (showTitle && it.hasEffects()) View.VISIBLE else View.GONE }
-        handle.visibility = if (visible && (fullscreen || chromeStyle == DesktopWindowChromeStyle.Handle)) View.VISIBLE else View.GONE
+        handle.visibility = if (visible && chromeStyle == DesktopWindowChromeStyle.Handle) View.VISIBLE else View.GONE
     }
 
     fun setFreeformEnabled(value: Boolean) {
