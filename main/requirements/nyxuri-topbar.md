@@ -43,6 +43,20 @@
 - [逐位时钟](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/island/clock/ClockContent.qml#L349-L397)、[各位数字的偏移与角度](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/services/personalization/PersonalizationOptions.js#L156-L191)
 - [空间动画](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/ui/m3/SpatialAnim.qml)、[运动参数](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/commons/M3Motion.qml#L36-L124)、[悬停文字](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/common/BarHoverPill.qml)和[焦点位置](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/widgets/AnimatedTabIndexPair.qml)
 
+## 灵动岛展开窗口
+
+点击时钟打开面板。概览、媒体、壁纸按顶部导航顺序左右切换，页面与指示条使用同一段 440 毫秒的欠阻尼动画。卡片依次上移并放大至原尺寸。切换中再次选择页面时，从当前的位置和透明度继续。设置仍打开独立窗口。
+
+BRQ-AN00 手机上，`expandedIslandNavigation` 从时钟进入面板，依次切换媒体、壁纸和概览，检查页面和指示条的回弹、卡片错开入场及最终可见页。[查看手机实测动图](../../test/longterm/nyxuri-expanded223-motion.gif)。
+
+## 灵动岛跟手翻页与组件入场
+
+横向拖动时，当前页跟随手指移动，最多露出内容区宽度的 45%。横移超过 24 dp 且方向以横向为主时，松手完成切页。短滑和取消会回到原位。按钮和方向键沿用同一套整页转场。
+
+松手后的 400 毫秒内，页面按阻尼比 0.70 的欠阻尼曲线移动并回稳。图标、文字和尾部控件依次上移 8 dp、从 84% 放大到原尺寸并淡入，相邻组件相隔 36 毫秒。反向切换接续当前页位置与透明度，关闭系统动画后直接显示终态。
+
+BRQ-AN00 上的 ARM64 独立用例 `islandPageTurns` 已通过。使用两条模拟通知，向左切页时新页越过终点约 14 像素后归零。见[手机动图](../../test/longterm/nyxuri-island219-motion.gif)和[切页采样](../../test/longterm/nyxuri-island219-turns.csv)。
+
 ## 1.0.6 手机验收
 
 BRQ-AN00 上的独立 ARM64 测试包使用模拟通知。左右滑动各一次，通知之间切换时岛宽保持 456 像素，两个方向分别采到 25 帧和 19 帧。用下一页按钮触发转场，再用方向键中途反向，验证接续原位置和透明度，结束时只保留一页。查看[动图](../../test/longterm/nyxuri-turn217-motion.gif)和[帧数据](../../test/longterm/nyxuri-turn217-turns.csv)。
