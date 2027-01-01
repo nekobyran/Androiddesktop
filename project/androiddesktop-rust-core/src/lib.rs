@@ -1068,6 +1068,7 @@ pub fn customization_enum_current_id(setting: i32, stored: &str) -> Result<i32, 
             "Acrylic" => 1,
             "Transparent" => 2,
             "Solid" => 3,
+            "Liquid" => 4,
             _ => 0,
         },
         CUSTOMIZATION_ENUM_DOCK_HOVER_STYLE => match stored {
@@ -2201,6 +2202,8 @@ pub struct DockInteractionSpec {
 /// Android only applies the returned transforms and visual alpha.
 pub fn dock_interaction_layout(
     count: usize,
+    separator_index: usize,
+    separator_cells: f32,
     pointer_cell: f32,
     cell_size_px: f32,
     spec: DockInteractionSpec,
@@ -2228,40 +2231,32 @@ pub fn dock_interaction_layout(
         _ => return Err(format!("unknown dock hover style id: {style}")),
     };
 
-    let pointer = pointer_cell.clamp(0.0, count as f32);
+
     let max_scale = (max_scale_percent.clamp(100, 240) as f32 / 100.0).max(1.0);
     let radius_cells = (radius_percent.clamp(100, 500) as f32 / 100.0).max(1.0);
     let lift_px = cell_size_px * lift_percent.clamp(0, 60) as f32 / 100.0 * lift_profile;
     let glow_strength = glow_percent.clamp(0, 100) as f32 / 100.0 * glow_profile;
 
-    let mut weights = Vec::with_capacity(count);
-    let mut scales = Vec::with_capacity(count);
-    for index in 0..count {
-        let center = index as f32 + 0.5;
-        let distance_cells = (center - pointer).abs();
-        let weight = if distance_cells >= radius_cells {
-            0.0
-        } else {
-            0.5 * (1.0 + (std::f32::consts::PI * distance_cells / radius_cells).cos())
-        };
-        weights.push(weight);
-        scales.push(1.0 + (max_scale - 1.0) * weight);
-    }
-
-    let base_total = count as f32 * cell_size_px;
-    let grown_total: f32 = scales.iter().map(|scale| scale * cell_size_px).sum();
-    let mut cursor = (base_total - grown_total) * 0.5;
+    // Store cumulative excess width at each centre, then centre the whole row.
     let mut result = Vec::with_capacity(count * 4);
-    for (index, scale) in scales.into_iter().enumerate() {
-        let width = scale * cell_size_px;
-        let center = cursor + width * 0.5;
-        let base_center = (index as f32 + 0.5) * cell_size_px;
-        let weight = weights[index];
-        result.push(scale);
-        result.push(center - base_center);
-        result.push(lift_px * weight.powf(1.25));
-        result.push((glow_strength * weight.powf(0.72)).clamp(0.0, 1.0));
-        cursor += width;
+    let mut excess = 0.0;
+    for slot in 0..count {
+        let spacing = if slot >= separator_index { separator_cells } else { 0.0 };
+        let center = slot as f32 + 0.5 + spacing;
+        let relative = (center - pointer_cell) / radius_cells;
+        let influence = (1.0 - relative * relative).max(0.0).powi(2);
+        let scale = 1.0 + influence * (max_scale - 1.0);
+        let delta = cell_size_px * (scale - 1.0);
+        result.extend_from_slice(&[
+            scale,
+            excess + delta * 0.5,
+            lift_px * influence.powf(1.25),
+            (glow_strength * influence.powf(0.72)).min(1.0),
+        ]);
+        excess += delta;
+    }
+    for slot in result.chunks_exact_mut(4) {
+        slot[1] -= excess * 0.5;
     }
     Ok(result)
 }

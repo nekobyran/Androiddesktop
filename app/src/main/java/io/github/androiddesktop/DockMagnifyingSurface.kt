@@ -2,7 +2,6 @@ package io.github.androiddesktop
 
 import android.animation.ValueAnimator
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -20,13 +19,20 @@ internal class DockMagnifyingSurface(
     private val direction: DesktopBarDirection,
     private val radius: Float,
     border: Int,
-    private val pinnedDivider: View,
     private val runningDivider: View,
     private val pinnedRow: ViewGroup,
 ) : FrameLayout(surface.context) {
+    private val material = surface as? eightbitlab.com.blurview.CroppedBlurView
+    private val studio get() = material?.studioReady == true
     private val vertical = direction.vertical
+    val beforeRule get() = 1 + pinnedRow.childCount
+    val ruleExtent: Int get() {
+        if (runningDivider.visibility == View.GONE) return 0
+        val margins = runningDivider.layoutParams as ViewGroup.MarginLayoutParams
+        return if (vertical) runningDivider.height + margins.topMargin + margins.bottomMargin
+            else runningDivider.width + margins.leftMargin + margins.rightMargin
+    }
     private val contour = Path()
-    private val transform = Matrix()
     private val region = Region()
     private val location = IntArray(2)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -37,7 +43,9 @@ internal class DockMagnifyingSurface(
     private var animator: ValueAnimator? = null
     private var destination = FloatArray(0)
     private var movingItems = emptyList<DockMagnificationItem>()
-    private var velocity = FloatArray(0)
+    private var springs = emptyArray<SpringState>()
+    private val anchor = SpringState(0f)
+    private var drift = 0f
     private var spread = 0f
     private var peak = 0f
     val expansionPx get() = peak.roundToInt()
@@ -66,40 +74,46 @@ internal class DockMagnifyingSurface(
 
     fun move(items: List<DockMagnificationItem>, target: FloatArray, cell: Float, durationMs: Long) {
         val continuing = animator?.isRunning == true && movingItems == items
-        if (continuing && destination.contentEquals(target) && durationMs > 0) return
+        destination = target
+        if (continuing && durationMs > 0L) return
         animator?.cancel()
         animator = null
-        if (!continuing) velocity = FloatArray(target.size)
-        destination = target
         movingItems = items
-        val duration = if (durationMs == 0L) 0L else AppMotion.duration(context, durationMs)
-        if (duration == 0L) {
-            render(items, target, cell)
+        if (durationMs == 0L || AppMotion.reducedMotion(context)) {
+            render(items, target, cell, 0f)
             return
         }
         val start = FloatArray(target.size)
         val sign = if (direction == DesktopBarDirection.Bottom || direction == DesktopBarDirection.Right) -1f else 1f
         items.forEachIndexed { i, item ->
             start[i * 4] = item.icon.scaleX
-            start[i * 4 + 1] = if (vertical) item.container.translationY else item.container.translationX
             start[i * 4 + 2] = sign * (if (vertical) item.icon.translationX else item.icon.translationY)
             start[i * 4 + 3] = item.glow.alpha
         }
         val frame = FloatArray(target.size)
-        val initialVelocity = velocity.copyOf()
+        springs = Array(start.size) { SpringState(start[it]) }
+        val speed = 85f / durationMs
+        var previous = 0L
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            this.duration = duration
+            duration = 1000L
+            repeatCount = ValueAnimator.INFINITE
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { animation ->
-                val spring = MotionTokens.Underdamped.sample(animation.animatedFraction.toDouble())
+                val time = animation.currentPlayTime
+                val dt = ((time - previous) * 0.001f * speed).coerceIn(0.0005f, 0.05f)
+                previous = time
+                var moving = false
                 for (i in frame.indices) {
-                    val from = start[i].toDouble()
-                    val to = target[i].toDouble()
-                    val initial = initialVelocity[i].toDouble() * duration
-                    frame[i] = spring.value(from, to, initial).toFloat()
-                    velocity[i] = (spring.velocity(from, to, initial) / duration).toFloat()
+                    if (i % 4 == 1) continue
+                    val scale = i % 4 == 0 || i % 4 == 3
+                    val spring = springs[i]
+                    val active = if (scale) spring.advance(destination[i], dt, 24f, 0.68f, 0.0005f)
+                        else spring.advance(destination[i], dt, 26f, 0.78f, 0.05f)
+                    moving = moving || active
+                    frame[i] = spring.position
                 }
-                render(items, frame, cell)
+                val sliding = render(items, frame, cell, dt)
+                if (!moving && !sliding) animation.cancel()
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
@@ -115,38 +129,34 @@ internal class DockMagnifyingSurface(
         super.onDetachedFromWindow()
     }
 
-    private fun render(items: List<DockMagnificationItem>, frame: FloatArray, cell: Float) {
+    private fun render(items: List<DockMagnificationItem>, frame: FloatArray, cell: Float, dt: Float): Boolean {
         val reverse = direction == DesktopBarDirection.Bottom || direction == DesktopBarDirection.Right
         val z = (6 * resources.displayMetrics.density).roundToInt()
         var growth = 0f
         for (i in items.indices) growth += (frame[i * 4] - 1f) * cell
-        // 两条分隔线分别位于启动台之后和固定应用之后。
-        var boundary = -growth / 2f
-        fun moveDivider(divider: View) {
-            if (vertical) divider.translationY = boundary else divider.translationX = boundary
-        }
-        for (i in items.indices) {
-            boundary += (frame[i * 4] - 1f) * cell
-            if (i == 0) moveDivider(pinnedDivider)
-            if (i == pinnedRow.childCount) moveDivider(runningDivider)
-        }
         val host = parent as View
         val room = if (vertical) minOf(top, host.height - bottom) else minOf(left, host.width - right)
         spread = minOf(growth / 2f, room.coerceAtLeast(0).toFloat())
+        if (dt == 0f) {
+            anchor.position = -spread
+            anchor.velocity = 0f
+        }
+        val sliding = dt > 0f && anchor.advance(-spread, dt, 26f, 0.78f, 0.05f)
+        drift = (anchor.position + spread).coerceIn(-room.coerceAtLeast(0).toFloat() + spread,
+            room.coerceAtLeast(0).toFloat() - spread)
+        // Position icons and the rule from the same instantaneous widths, including on reversal.
+        var boundary = drift - growth / 2f
         peak = 0f
         val r = minOf(radius, depth / 2f, length / 2f + spread)
-        val a = -spread
-        val b = length + spread
-        getLocationOnScreen(location)
-        val origin = if (vertical) location[1] else location[0]
         contour.rewind()
-        var previous = a + r
-        var lastHeight = 0f
-        var firstHeight = 0f
-        var first = true
         items.forEachIndexed { i, item ->
             val scale = frame[i * 4]
-            val offset = frame[i * 4 + 1]
+            val extra = (scale - 1f) * cell
+            val offset = boundary + extra / 2f
+            boundary += extra
+            if (i + 1 == beforeRule) {
+                if (vertical) runningDivider.translationY = boundary else runningDivider.translationX = boundary
+            }
             val lift = frame[i * 4 + 2]
             val alpha = frame[i * 4 + 3].coerceIn(0f, 1f)
             val shift = if (reverse) -lift else lift
@@ -166,55 +176,37 @@ internal class DockMagnifyingSurface(
                 scaleX = 0.86f + 0.14f * scale
                 scaleY = scaleX
             }
-            item.container.getLocationOnScreen(location)
-            val center = if (vertical) location[1] + item.container.height / 2f else location[0] + item.container.width / 2f
-            val x = center - origin
-            if (x < a || x > b) return@forEachIndexed
-            val y = -(lift + (scale - 1f) * (if (vertical) icon.width else icon.height))
-            peak = maxOf(peak, -y)
-            val next = x.coerceIn(a + r, b - r)
-            if (first) {
-                firstHeight = y
-                contour.moveTo(a + r, y)
-                contour.lineTo(next, y)
-                first = false
-            } else {
-                val mid = (previous + next) / 2f
-                contour.cubicTo(mid, lastHeight, mid, y, next, y)
-            }
-            previous = next
-            lastHeight = y
+            val extent = if (vertical) icon.width else icon.height
+            peak = maxOf(peak, lift + (scale - 1f) * extent)
         }
         region.setEmpty()
-        if (!first && (peak > 0f || spread != 0f || firstHeight != 0f || lastHeight != 0f)) {
-            val h = depth.toFloat()
-            contour.lineTo(b - r, lastHeight)
-            contour.quadTo(b, lastHeight, b, lastHeight + r)
-            contour.lineTo(b, h - r)
-            contour.quadTo(b, h, b - r, h)
-            contour.lineTo(a + r, h)
-            contour.quadTo(a, h, a, h - r)
-            contour.lineTo(a, firstHeight + r)
-            contour.quadTo(a, firstHeight, a + r, firstHeight)
-            contour.close()
-            transform.reset()
-            if (!reverse) {
-                transform.setScale(1f, -1f)
-                transform.postTranslate(0f, h)
-            }
-            if (vertical) {
-                transform.postScale(1f, -1f)
-                transform.postRotate(90f)
-            }
-            contour.transform(transform)
-            val pad = maxOf(spread, peak).roundToInt() + 1
+        if (spread != 0f || peak > 0f || drift != 0f) {
+            val dx = if (vertical) 0f else spread
+            val dy = if (vertical) spread else 0f
+            contour.addRoundRect(-dx, -dy, width + dx, height + dy, r, r, Path.Direction.CW)
+            contour.offset(if (vertical) 0f else drift, if (vertical) drift else 0f)
+            val pad = maxOf(spread + kotlin.math.abs(drift), peak).roundToInt() + 1
             region.setPath(contour, Region(-pad, -pad, width + pad, height + pad))
+            for (item in items) {
+                val icon = item.icon
+                icon.getLocationOnScreen(location)
+                val left = location[0]
+                val top = location[1]
+                getLocationOnScreen(location)
+                val x = left - location[0]
+                val y = top - location[1]
+                region.union(android.graphics.Rect(x, y, x + (icon.width * icon.scaleX).roundToInt(),
+                    y + (icon.height * icon.scaleY).roundToInt()))
+            }
         }
+        material?.fitDock(vertical, spread, drift)
         invalidateOutline()
         invalidate()
+        return sliding
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        if (studio) return super.dispatchDraw(canvas)
         if (region.isEmpty) {
             contour.rewind()
             contour.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, Path.Direction.CW)
@@ -228,7 +220,8 @@ internal class DockMagnifyingSurface(
         val saved = canvas.save()
         canvas.clipPath(contour)
         val along = 1f + 2f * spread / length
-        val across = 1f + peak / depth
+        canvas.translate(if (vertical) 0f else drift, if (vertical) drift else 0f)
+        val across = 1f
         val px = if (!vertical) width / 2f else if (direction == DesktopBarDirection.Right) width.toFloat() else 0f
         val py = if (vertical) height / 2f else if (direction == DesktopBarDirection.Bottom) height.toFloat() else 0f
         canvas.scale(if (vertical) across else along, if (vertical) along else across, px, py)

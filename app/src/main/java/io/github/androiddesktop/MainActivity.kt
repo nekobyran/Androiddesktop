@@ -1315,6 +1315,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         private var resizeDownRawY = 0f
         private var resizeStartBounds = Rect()
 
+        override fun dispatchDraw(canvas: android.graphics.Canvas) {
+            if (scaleX == scaleY) return super.dispatchDraw(canvas)
+            // The frame opens independently on each axis. Keep its content isotropic.
+            val zoom = minOf(scaleX, scaleY)
+            val saved = canvas.save()
+            canvas.scale(zoom / scaleX, zoom / scaleY, width * .5f, height * .5f)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(saved)
+        }
+
         override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon? {
             if (event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_MOUSE && !launcherIsFullscreen() &&
                 customization.launcherPresentation == DesktopLauncherPresentation.Window && edgeResizeAllowed()) {
@@ -1578,15 +1588,38 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     internal inner class LauncherTileView : LinearLayout(this@MainActivity), LauncherCompactTile {
         private var compactSpacing = false
         private val icon = LauncherTileIconView()
-        private val labelView = text("", if (layoutMetrics.compactPhone) 11f else 11.5f, bold = false, color = Material3Tokens.OnSurface).apply {
+        private val labelView = text("", 12f, bold = false, color = Material3Tokens.OnSurface).apply {
             gravity = Gravity.CENTER
             maxLines = 1
         }
         init {
             orientation = LinearLayout.VERTICAL
-            // 参考图实测：每行图标贴行顶，行内富余留白在下方（行间距 233px 而图标+文字仅占 169px）。
-            // 若用 CENTER，网格会被行内居中向下推 ~18dp（平板）/ ~78dp（1080p 短面板），与参考不符。
-            gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP
+            gravity = Gravity.CENTER
+            val hover = SpringState(1f)
+            var hoverAnimator: android.animation.ValueAnimator? = null
+            icon.setOnHoverListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER ||
+                    event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+                    hoverAnimator?.cancel()
+                    val goal = if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) 1.06f else 1f
+                    if (!AppMotion.reducedMotion(context)) {
+                        var last = 0L
+                        hoverAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                            duration = 500L
+                            addUpdateListener {
+                                val now = it.currentPlayTime
+                                val active = hover.advance(goal, ((now - last) * 0.001f).coerceIn(0.0005f, 0.05f), 24f, 0.68f, 0.0005f)
+                                last = now
+                                icon.scaleX = hover.position
+                                icon.scaleY = hover.position
+                                if (!active) it.cancel()
+                            }
+                            start()
+                        }
+                    }
+                }
+                false
+            }
             setPadding(dp(6), dp(5), dp(6), dp(5))
             background = null
             AppMotion.installPressFeedback(this)
