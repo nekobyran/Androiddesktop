@@ -79,6 +79,15 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);shortcutId=getIntent().getStringExtra(WorkspaceShortcuts.EXTRA_ID);
         boolean showHome=getIntent().getBooleanExtra(EXTRA_SHOW_HOME,false);
+        // Standard entries never expose the standalone activation wizard.
+        if (shortcutId == null && !getIntent().hasExtra(EXTRA_URI_TOKEN)
+                && !getIntent().getBooleanExtra(EXTRA_DESKTOP_GESTURE, false)) {
+            Intent target = !showHome && ActivationHost.ready() ? ActivationHost.stageIntent(this)
+                    : getPackageManager().getLaunchIntentForPackage(getPackageName());
+            if (target != null) startActivity(target);
+            finish();
+            return;
+        }
         if(saved==null){
             // Match onNewIntent even if loading the requested combination fails.
             if(showHome||shortcutId!=null)StageActivity.closeForLaunch();
@@ -493,6 +502,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
+        if (route == null) return;
         out.putBoolean("auto_entry",route.pending());
         out.putBoolean("home_fallback_ready",route.fallbackReady());
     }

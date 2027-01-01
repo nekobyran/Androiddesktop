@@ -103,7 +103,7 @@ object GlobalUiScale {
      * Apply the same display profile to a WebView's text scale, CSS viewport and JS runtime.
      * Shell height conversion uses [physicalPixelsForCss] from this same profile.
      */
-    fun applyDisplayProfileToWebView(view: WebView, profile: Profile, viewportWidthCss: Double) {
+    fun applyDisplayProfileToWebView(view: WebView, profile: Profile, viewportWidthCss: Double, pinScale: Boolean = false) {
         val textZoom = (profile.fontScale * 100).roundToInt().coerceIn(1, 500)
         if (view.settings.textZoom != textZoom) view.settings.textZoom = textZoom
         val payload = JSONObject()
@@ -112,6 +112,7 @@ object GlobalUiScale {
             .put("fontScale", profile.fontScale)
             .put("screenWidthDp", profile.widthDp)
             .put("screenHeightDp", profile.heightDp)
+            .put("pinScale", pinScale)
             .put("viewportWidth", viewportWidthCss)
         val script = """
             (function(profile) {
@@ -123,8 +124,12 @@ object GlobalUiScale {
                 viewport.setAttribute('name', 'viewport');
                 (document.head || root).appendChild(viewport);
               }
-              viewport.setAttribute('content',
-                'width=' + Math.max(1, Math.round(profile.viewportWidth)) + ', viewport-fit=cover');
+              const scale = profile.density / (window.devicePixelRatio || 1);
+              const width = Math.max(1, Math.round(profile.viewportWidth));
+              const content = profile.pinScale
+                ? 'width=' + width + ',initial-scale=' + scale + ',minimum-scale=' + scale + ',maximum-scale=' + scale + ',user-scalable=no'
+                : 'width=' + width + ', viewport-fit=cover';
+              if (viewport.content !== content) viewport.content = content;
               root.style.setProperty('--android-desktop-density', String(profile.density));
               root.style.setProperty('--android-desktop-font-scale', String(profile.fontScale));
               root.style.setProperty('--android-desktop-screen-width', profile.screenWidthDp + 'px');

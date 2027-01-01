@@ -546,8 +546,19 @@ class BorderlessDesktopWindow(
         updateImmersiveControls()
     }
 
+    fun applyMobileInsets(safe: Rect) {
+        if (!mobileFullscreenActive) return
+        contentHost.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+    }
+
     fun setMobileFullscreenMode(value: Boolean) {
+        if (mobileFullscreenActive == value) return
         mobileFullscreenActive = value
+        if (!value) contentHost.setPadding(0, 0, 0, 0)
+        background = Material3Tokens.surface(
+            Material3Tokens.SurfaceContainer,
+            if (value) 0 else dp(DesktopShape.RADIUS_DP),
+        )
         invalidate()
         fitWindowContent()
         updateImmersiveControls()

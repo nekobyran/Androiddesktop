@@ -41,6 +41,7 @@ internal enum class DesktopPlugin(val title: String) {
                 finderBlurRadiusDp = defaults.finderBlurRadiusDp,
                 finderOpacityPercent = defaults.finderOpacityPercent,
                 finderSurfaceStyle = defaults.finderSurfaceStyle,
+                barWidgets = defaults.barWidgets,
                 finderLayoutStyle = defaults.finderLayoutStyle,
                 finderShowDate = defaults.finderShowDate,
                 finderShowLunar = defaults.finderShowLunar,

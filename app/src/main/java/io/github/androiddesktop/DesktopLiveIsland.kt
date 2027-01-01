@@ -120,6 +120,7 @@ internal class DesktopLiveIsland(
     private var touchDownX = 0f
     private var touchDownY = 0f
     private var touchMoved = false
+    private var draggedPage: View? = null
     private var longPressFired = false
 
     private val longPressRunnable = Runnable {
@@ -608,7 +609,16 @@ internal class DesktopLiveIsland(
                     touchMoved = true
                     handler.removeCallbacks(longPressRunnable)
                 }
-                if (touchMoved && abs(dy) > abs(dx)) {
+                if (touchMoved && abs(dx) > abs(dy) * 1.15f && displayedPage != null &&
+                    leaving == null && pageRefs().size > 1 && !AppMotion.reducedMotion(activity)) {
+                    val page = pageHost.getChildAt(0)
+                    if (draggedPage == null) {
+                        page.animate().cancel()
+                        draggedPage = page
+                    }
+                    val limit = pageHost.width * 0.45f
+                    page.translationX = dx.coerceIn(-limit, limit)
+                } else if (touchMoved && abs(dy) > abs(dx)) {
                     target.translationY = if (dy >= 0f) {
                         min(dy * 0.28f, dp(14).toFloat())
                     } else {
@@ -631,6 +641,7 @@ internal class DesktopLiveIsland(
                 } else if (!touchMoved && !longPressFired) {
                     target.performClick()
                 }
+                restoreDraggedPage()
             }
 
             MotionEvent.ACTION_CANCEL -> {
@@ -638,9 +649,17 @@ internal class DesktopLiveIsland(
                 pill.isPressed = false
                 handler.removeCallbacks(longPressRunnable)
                 resetPillTransforms()
+                restoreDraggedPage()
             }
         }
         return true
+    }
+
+    private fun restoreDraggedPage() {
+        val page = draggedPage ?: return
+        draggedPage = null
+        page.animate().translationX(0f).setDuration(MotionTokens.StateMs)
+            .setInterpolator(MotionTokens.Underdamped).start()
     }
 
     private fun resetPillTransforms() {
@@ -674,6 +693,12 @@ internal class DesktopLiveIsland(
 
     private fun isNoticeActive() = SystemClock.uptimeMillis() < holdUntilMs &&
         pages.any { it.key == currentNotificationKey }
+
+    internal fun hasBarMedia() = pageExists(PageRef.Media)
+
+    internal fun showBarMedia() {
+        if (hasBarMedia()) focusMedia()
+    }
 
     private fun focusMedia() {
         forceIdle = false
@@ -773,9 +798,12 @@ internal class DesktopLiveIsland(
         faceKey = key
         val returning = leaving?.takeIf { leavingKey == key }
         val incomingAlpha = returning?.alpha ?: 0f
-        val incomingX = returning?.translationX ?: (dp(16) * direction).toFloat()
+        val travel = pageHost.width.toFloat() * direction
+        val incomingX = returning?.translationX ?: (travel + if (old === draggedPage) old.translationX else 0f)
         val outgoingAlpha = old.alpha
         val outgoingX = old.translationX
+        draggedPage = null
+        old.animate().cancel()
         AppMotion.cancel(pageHost)
         val animate = key != previousKey && pageHost.isLaidOut && !AppMotion.reducedMotion(activity)
         // Keep the departing view drawable but remove it from hit testing and accessibility.
@@ -791,17 +819,33 @@ internal class DesktopLiveIsland(
         leavingKey = previousKey
         page.alpha = incomingAlpha
         page.translationX = incomingX
-        val exitX = (-dp(10) * direction).toFloat()
+        val row = if (returning == null) page as? LinearLayout else null
+        val rise = dp(8).toFloat()
+        fun enterComponents(t: Float) {
+            if (row == null) return
+            for (index in 0 until row.childCount) {
+                val child = row.getChildAt(index)
+                val progress = ((t - 0.12f - index * 0.09f) / 0.6f).coerceIn(0f, 1f)
+                val remaining = 1f - MotionTokens.Underdamped.getInterpolation(progress)
+                child.translationY = rise * remaining
+                child.scaleX = 1f - 0.16f * remaining
+                child.scaleY = child.scaleX
+                child.alpha = MotionTokens.DmsStandard.getInterpolation(progress)
+            }
+        }
+        enterComponents(0f)
         AppMotion.start(pageHost, ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = MotionTokens.ContentSwitchMs
+            duration = 400L
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
-                val fade = MotionTokens.EaseOut.getInterpolation(it.animatedFraction)
-                val slide = MotionTokens.Underdamped.getInterpolation(it.animatedFraction)
+                val t = it.animatedFraction
+                val slide = MotionTokens.Underdamped.getInterpolation(t * (0.65f + 0.35f * t))
+                val fade = slide.coerceAtMost(1f)
                 old.alpha = outgoingAlpha * (1f - fade)
-                old.translationX = outgoingX + (exitX - outgoingX) * slide
+                old.translationX = outgoingX + (-travel - outgoingX) * slide
                 page.alpha = incomingAlpha + (1f - incomingAlpha) * fade
                 page.translationX = incomingX * (1f - slide)
+                enterComponents(t)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
@@ -810,6 +854,7 @@ internal class DesktopLiveIsland(
                     leavingKey = null
                     page.alpha = 1f
                     page.translationX = 0f
+                    enterComponents(1f)
                 }
             })
         })

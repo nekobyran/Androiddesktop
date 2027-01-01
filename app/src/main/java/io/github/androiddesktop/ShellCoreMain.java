@@ -490,6 +490,24 @@ public final class ShellCoreMain {
                 return "OK shellUid=" + Process.myUid() + " pid=" + Process.myPid() + " protocol=" + PrivilegedCoreClient.CORE_PROTOCOL_VERSION
                         + " trustedDisplayAllowed=" + canCreateTrustedDisplay();
 
+            case "stage-start": {
+                if (parts.length != 1 || Process.myUid() != 2000) return "ERR stage requires shell";
+                try {
+                    // No client-supplied package, path, command or arguments. Use only the
+                    // installed companion in this build and its existing Binder handshake.
+                    ApplicationInfo app = ShellContext.INSTANCE.getPackageManager()
+                            .getApplicationInfo(cn.paperfly.workbench.BuildConfig.APPLICATION_ID, 0);
+                    ProcessBuilder child = new ProcessBuilder("/system/bin/app_process", "/system/bin",
+                            "cn.paperfly.workbench.StandaloneServer");
+                    child.environment().put("CLASSPATH", app.sourceDir);
+                    java.io.File sink = new java.io.File("/dev/null");
+                    child.redirectInput(sink).redirectOutput(sink).redirectError(sink).start();
+                    return "OK stage starting";
+                } catch (Exception failure) {
+                    return "ERR stage " + errorChain(failure);
+                }
+            }
+
             case "bluetooth-connect":
                 if (parts.length != 2) return "ERR bluetooth-connect 请选择一个已配对蓝牙设备";
                 return CoreBluetoothConnection.connect(ShellContext.INSTANCE, parts[1]);

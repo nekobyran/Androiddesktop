@@ -42,6 +42,10 @@ html, body {
   -webkit-text-size-adjust: 100%; /* WebView Font Boosting 会按窄视口放大正文 */
   text-size-adjust: 100%;
 }
+html[data-opening] { background: transparent; }
+html[data-opening] body { opacity: 0; pointer-events: none; }
+html[data-opening] *, html[data-opening] *::before, html[data-opening] *::after { transition: none !important; }
+
 button, textarea, input { font: inherit; color: inherit; }
 button {
   border: 0;

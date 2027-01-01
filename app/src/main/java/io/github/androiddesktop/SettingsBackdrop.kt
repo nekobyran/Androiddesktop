@@ -8,15 +8,18 @@ import android.view.View
 import android.widget.FrameLayout
 import eightbitlab.com.blurview.BlurTarget
 import eightbitlab.com.blurview.CroppedBlurView
+import eightbitlab.com.blurview.WallpaperLayerDrawable
 
 /** The desktop target contains this window. Only the separate wallpaper target is cycle-free. */
 internal class SettingsBackdrop(
     private val surface: FrameLayout,
     private val wallpaper: BlurTarget,
+    private val icons: BlurTarget,
     private val workspace: FrameLayout,
     private val windowId: Int,
     private val isSettings: (Int) -> Boolean,
 ) {
+    private val iconLayer = WallpaperLayerDrawable(icons)
     private var blur: CroppedBlurView? = null
     private var wallpaperOnly = true
     private val mapping = Matrix()
@@ -50,7 +53,7 @@ internal class SettingsBackdrop(
         wallpaperOnly = style.wallpaperOnly
         blur = CroppedBlurView(surface.context).also {
             it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            if (!wallpaperOnly) it.drawBelow = ::drawWindows
+            it.drawBelow = ::drawWindows
             it.setupWith(wallpaper, 1f, false).setOverlayColor(Color.TRANSPARENT).setBlurRadius(22f)
             surface.addView(it, 0, FrameLayout.LayoutParams(-1, -1))
         }
@@ -63,6 +66,16 @@ internal class SettingsBackdrop(
         val owner = (surface.parent?.parent as? BorderlessDesktopWindow) ?: return
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0 || owner.windowId != windowId) return
+        // The separate icon layer excludes settings itself, so it cannot feed back into its own blur.
+        if (icons.isShown) {
+            mapWindow(icons, layer)
+            val checkpoint = canvas.save()
+            canvas.concat(mapping)
+            iconLayer.setBounds(0, 0, icons.width, icons.height)
+            iconLayer.draw(canvas)
+            canvas.restoreToCount(checkpoint)
+        }
+        if (wallpaperOnly) return
         below.clear()
         for (i in 0 until workspace.childCount) {
             val frame = workspace.getChildAt(i) as? BorderlessDesktopWindow ?: continue

@@ -33,7 +33,204 @@ class DesktopTopBarRuntimeTest {
     )
 
     @Test
-    fun islandTurnsAndFreeformEntry() {
+    fun hegimiSkinnedFirstFrame() {
+        val context = instrumentation.targetContext
+        assumeTrue(context.packageName.endsWith(".nyxurirail"))
+        val store = DesktopCustomizationStore(context)
+        val previous = store.load()
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        store.save(DesktopCustomization.Default.copy(displayMode = DesktopDisplayMode.Desktop, lockLandscape = false))
+        try {
+            withMigrationWindow { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity { host = readField(it, "desktopHost") }
+                await("workspace") { onMainValue { host.workspaceStarted && host.windowLayer.width > 0 } }
+                onMain {
+                    for (intro in listOf("壁纸支持", "窗口资源策略", "运行区规则", "材质说明")) {
+                        check(SettingsSearch.find(context, intro, DesktopDisplayMode.Desktop).none { it.anchor == intro })
+                    }
+                    host.addWindow(host.agentApp(), DisplayMode.PlaceholderSurface, "")
+                }
+                val samples = mutableListOf<String>()
+                var first = ""
+                val deadline = SystemClock.uptimeMillis() + 20_000L
+                while (first.isEmpty() && SystemClock.uptimeMillis() < deadline) {
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    onMain {
+                        val panel = host.agentPanels.values.firstOrNull()
+                        if (panel == null) {
+                            if (samples.isEmpty()) samples.add("waiting for panel")
+                            latch.countDown()
+                        } else {
+                            val web = readField<android.webkit.WebView>(panel, "webView")
+                            web.evaluateJavascript("""(function(){
+                              const root=document.documentElement;
+                              if (!document.querySelector('#input')) return 'loading';
+                              return [getComputedStyle(document.body).opacity, root.dataset.prefTheme,
+                                  root.dataset.windowBackdrop, root.dataset.displayMode,
+                                  visualViewport.scale*devicePixelRatio, document.readyState,
+                                  root.hasAttribute('data-opening'), innerWidth].join(',');
+                            })()""") {
+                                val sample = it.trim('"')
+                                if (samples.lastOrNull() != sample) samples.add(sample)
+                                if (sample.startsWith("1,")) first = sample
+                                latch.countDown()
+                            }
+                        }
+                    }
+                    latch.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                    if (first.isEmpty()) SystemClock.sleep(16)
+                }
+                java.io.File(context.filesDir, "rail-hegimi.txt").writeText(samples.joinToString("\n"))
+                check(first.isNotEmpty()) { samples.takeLast(4).joinToString() }
+                val parts = first.split(',')
+                check(parts[1].isNotEmpty() && parts[2] == "builtin" && parts[3] == "Desktop") { first }
+                val profile = GlobalUiScale.profile(context.applicationContext, DesktopDisplayMode.Desktop)
+                assertEquals(profile.densityDpi / 160.0, parts[4].toDouble(), 0.03)
+            }
+        } finally {
+            store.save(previous)
+            prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
+        }
+    }
+
+    @Test
+    fun nyxuriBarVariants() {
+        val context = instrumentation.targetContext
+        assumeTrue(context.packageName.endsWith(".nyxurirail"))
+        val store = DesktopCustomizationStore(context)
+        val previous = store.load()
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        val base = DesktopCustomization.Default.copy(displayMode = DesktopDisplayMode.Desktop, lockLandscape = false)
+        prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        store.save(base)
+        try {
+            withMigrationWindow { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    activity = it
+                    host = readField(it, "desktopHost")
+                }
+                fun bar() = readField<DesktopTopBarLayout>(activity, "finderBar")
+                fun task(app: DesktopApp): View? = bar().findViewWithTag("topbar-running-${app.instanceKey}")
+                fun capture(view: View, name: String, height: Int = view.height) {
+                    val bitmap = android.graphics.Bitmap.createBitmap(view.width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bitmap)
+                    canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
+                    view.draw(canvas)
+                    java.io.File(context.filesDir, "rail-$name.png").outputStream().use {
+                        check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    bitmap.recycle()
+                }
+                await("desktop") { onMainValue { host.workspaceStarted && host.windowLayer.width > 0 } }
+                val browser = host.browserApp()
+                val settings = host.settingsApp()
+                onMain {
+                    host.addWindow(settings, DisplayMode.PlaceholderSurface, "")
+                    host.addWindow(browser, DisplayMode.PlaceholderSurface, "")
+                }
+                await("two running apps") { onMainValue {
+                    task(browser)?.isShown == true && task(settings)?.isShown == true && (task(browser)?.width ?: 0) > 0
+                } }
+                onMain { requireNotNull(task(settings)).performClick() }
+                await("task switch") { onMainValue { focusedIdentity(activity) == settings.instanceKey } }
+                onMain { requireNotNull(task(browser)).performClick() }
+                await("browser focused") { onMainValue { focusedIdentity(activity) == browser.instanceKey && host.browserPanels.isNotEmpty() } }
+                val profile = GlobalUiScale.profile(context.applicationContext, DesktopDisplayMode.Desktop)
+                var measured = ""
+                await("browser shell profile") {
+                    val reply = java.util.concurrent.CountDownLatch(1)
+                    onMain {
+                        val shell = readField<WebAppShellHost>(host.browserPanels.values.first(), "shell")
+                        shell.view.evaluateJavascript("""(function() {
+                            const v=window.visualViewport, toolbar=document.querySelector('.browser-toolbar');
+                            if (!toolbar || !window.androidDesktopDisplayProfile || !v) return '';
+                            return [v.width, v.scale * devicePixelRatio, toolbar.offsetHeight, toolbar.scrollWidth, toolbar.clientWidth].join(',');
+                        })()""") {
+                            measured = it.trim('"')
+                            reply.countDown()
+                        }
+                    }
+                    reply.await(1, java.util.concurrent.TimeUnit.SECONDS) && measured.contains(',')
+                }
+                onMain {
+                    val shell = readField<WebAppShellHost>(host.browserPanels.values.first(), "shell")
+                    val metrics = measured.split(',').map(String::toDouble)
+                    val expected = profile.densityDpi / 160.0
+                    java.io.File(context.filesDir, "rail-profile.txt").writeText("viewport,density,height,scrollWidth,clientWidth\n$measured\nwidthPx=${shell.view.width},expected=$expected,textZoom=${shell.view.settings.textZoom}")
+                    capture(shell.view, "browser", minOf(shell.view.height, (320 * expected).roundToInt()))
+                    assertEquals(expected, metrics[1], 0.03)
+                    assertEquals(shell.view.width.toDouble(), metrics[0] * expected, 3.0)
+                    assertTrue(metrics[3] <= metrics[4] + 1)
+                    assertEquals((profile.fontScale * 100).roundToInt(), shell.view.settings.textZoom)
+                }
+                for (style in listOf(DesktopTopBarLayoutStyle.TripleSection, DesktopTopBarLayoutStyle.FullWidth,
+                        DesktopTopBarLayoutStyle.Floating, DesktopTopBarLayoutStyle.Framed)) {
+                    if (style != DesktopTopBarLayoutStyle.TripleSection) {
+                        val widgets = TopBarWidgets(
+                            face = if (style == DesktopTopBarLayoutStyle.Floating) BarFace.Capsule else BarFace.Flat,
+                            modes = mapOf(BarWidget.Network to BarReadout.Always, BarWidget.Bluetooth to BarReadout.Hidden,
+                                BarWidget.Microphone to BarReadout.Icon))
+                        val changed = base.copy(finderLayoutStyle = style, barWidgets = widgets, finderShowBattery = true)
+                        store.save(changed)
+                        assertEquals(widgets, store.load().barWidgets)
+                        onMain { host.applyDesktopCustomization(changed) }
+                    }
+                    await("visible $style") { onMainValue {
+                        val view = bar()
+                        view.layoutStyle == style && view.isShown && view.translationY == 0f && !view.isLayoutRequested &&
+                            task(browser)?.width?.let { it > 0 } == true
+                    } }
+                    onMain {
+                        val view = bar()
+                        val wifi = view.findViewWithTag<View>("topbar-Network")
+                        val bluetooth = view.findViewWithTag<View>("topbar-Bluetooth")
+                        val running = requireNotNull(task(browser))
+                        capture(view, style.name)
+                        assertTrue(running.isShown && wifi.isShown)
+                        assertTrue(abs(view.center.left + view.center.right - view.width - view.paddingLeft + view.paddingRight) <= 2)
+                        assertTrue(view.startPill.right + view.row.left <= view.center.left)
+                        assertTrue(view.controlsPill.left + view.row.left >= view.center.right)
+                        fun centerY(item: View): Int {
+                            val pos = IntArray(2)
+                            item.getLocationInWindow(pos)
+                            return pos[1] + item.height / 2
+                        }
+                        assertTrue(abs(centerY(running) - centerY(wifi)) <= 1)
+                        if (style == DesktopTopBarLayoutStyle.TripleSection) {
+                            check(bluetooth.isShown)
+                            check(view.findViewWithTag<View>("topbar-Performance") == null)
+                            check(view.findViewWithTag<View>("topbar-ControlCenter") == null)
+                        } else {
+                            check(bluetooth == null)
+                            check(wifi.width > wifi.height)
+                        }
+                    }
+                }
+                onMain {
+                    val view = bar()
+                    val width = (400 * view.resources.displayMetrics.density).roundToInt()
+                    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, width, view.measuredHeight)
+                    capture(view, "narrow")
+                    assertTrue(requireNotNull(task(browser)).isShown)
+                    check(view.findViewWithTag<View>("topbar-status-overflow").isShown)
+                    assertTrue(view.controlsPill.left + view.row.left >= view.center.right)
+                }
+            }
+        } finally {
+            store.save(previous)
+            prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
+        }
+    }
+
+    private fun withIslandDesktop(check: (MainActivity, DesktopCustomizationStore, DesktopSystemUiController) -> Unit) {
         val context = instrumentation.targetContext
         assumeTrue(context.packageName.endsWith(".nyxuribar"))
         val store = DesktopCustomizationStore(context)
@@ -50,166 +247,253 @@ class DesktopTopBarRuntimeTest {
                 await("mounted bar") { onMainValue {
                     readField<View?>(activity, "finderBar")?.let { it.isShown && it.width > 0 } == true
                 } }
-                val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
-                val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
-                val island = readField<DesktopLiveIsland>(controller, "liveIsland")
-                val pages = readField<FrameLayout>(island, "pageHost")
-                val touch = readField<View>(island, "touchHost")
-                val next = readField<View>(island, "nextPageButton")
-                val now = System.currentTimeMillis()
-                val entries = listOf("文档已保存", "下载完成").mapIndexed { i, title ->
-                    DesktopNotificationRepository.Entry("turn-$i", activity.packageName, "Androiddesktop",
-                        title, "项目文件", now, now, i + 1L, null)
-                }
-                val captures = mutableListOf<Pair<Long, android.graphics.Bitmap>>()
-                val rows = mutableListOf("phase,ms,width,alpha,x,oldAlpha,oldX")
-                var phase = "clock"
-                val start = SystemClock.uptimeMillis()
-                fun leaving() = readField<View?>(island, "leaving")
-                val frames = android.view.ViewTreeObserver.OnPreDrawListener {
-                    val page = pages.getChildAt(0)
-                    val center = bar.center
-                    val t = SystemClock.uptimeMillis() - start
-                    val old = leaving()
-                    if (captures.size < 180 && (captures.lastOrNull()?.first ?: -10) + 8 <= t) {
-                        rows.add("$phase,$t,${center.width},${page.alpha},${page.translationX},${old?.alpha},${old?.translationX}")
-                        val width = (268 * bar.resources.displayMetrics.density).roundToInt()
-                        val bitmap = android.graphics.Bitmap.createBitmap(width, bar.height, android.graphics.Bitmap.Config.ARGB_8888)
-                        val canvas = android.graphics.Canvas(bitmap)
-                        canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
-                        canvas.translate((width - center.left - center.right) / 2f, 0f)
-                        bar.draw(canvas)
-                        captures.add(t to bitmap)
-                    }
-                    true
-                }
-                fun settled() = leaving() == null && pages.childCount == 1 &&
-                    pages.getChildAt(0).alpha == 1f && pages.getChildAt(0).translationX == 0f &&
-                    readField<android.animation.ValueAnimator?>(bar, "widthMotion")?.isRunning != true
-                fun swipe(direction: Int) {
-                    val time = SystemClock.uptimeMillis()
-                    val x = touch.width * 0.4f
-                    val y = touch.height * 0.5f
-                    for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_MOVE, android.view.MotionEvent.ACTION_UP)) {
-                        val offset = if (action == android.view.MotionEvent.ACTION_DOWN) 0f else direction * touch.width * 0.24f
-                        val event = android.view.MotionEvent.obtain(time, SystemClock.uptimeMillis(), action, x - offset, y, 0)
-                        try {
-                            check(touch.dispatchTouchEvent(event))
-                        } finally {
-                            event.recycle()
-                        }
-                    }
-                }
-                fun back() {
-                    val code = android.view.KeyEvent.KEYCODE_DPAD_LEFT
-                    check(touch.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code)))
-                }
-                onMain {
-                    controller.setWorkspaceVisible(false)
-                    bar.viewTreeObserver.addOnPreDrawListener(frames)
-                    bar.invalidate()
-                }
-                try {
-                    await("clock") { onMainValue { captures.isNotEmpty() && settled() } }
-                    onMain {
-                        phase = "open"
-                        island.update(entries) { true }
-                    }
-                    await("notices") { onMainValue { next.isShown && settled() } }
-                    onMain {
-                        phase = "next"
-                        swipe(1)
-                        check(pages.getChildAt(0).translationX > 0f)
-                    }
-                    await("forward fade") { onMainValue { settled() } }
-                    onMain {
-                        phase = "previous"
-                        swipe(-1)
-                        check(pages.getChildAt(0).translationX < 0f)
-                    }
-                    await("backward fade") { onMainValue { settled() } }
-                    onMain {
-                        val current = pages.getChildAt(0)
-                        island.update(entries) { true }
-                        check(current === pages.getChildAt(0) && settled())
-                        phase = "interrupt"
-                        check(touch.requestFocusFromTouch())
-                        next.performClick()
-                    }
-                    await("reverse during crossfade") { onMainValue {
-                        val old = leaving() ?: return@onMainValue false
-                        if (old.alpha !in 0.02f..0.98f) return@onMainValue false
-                        val alpha = old.alpha
-                        val x = old.translationX
-                        phase = "reverse"
-                        back()
-                        check(abs(pages.getChildAt(0).alpha - alpha) < 0.001f)
-                        check(abs(pages.getChildAt(0).translationX - x) < 0.01f)
-                        true
-                    } }
-                    await("only one active page") { onMainValue { settled() } }
-                    onMain {
-                        phase = "return"
-                        island.update(emptyList()) { true }
-                    }
-                    await("clock restored") { onMainValue {
-                        settled() && readField<View>(island, "idleFace").isShown
-                    } }
-                } finally {
-                    onMain { bar.viewTreeObserver.removeOnPreDrawListener(frames) }
-                    java.io.File(context.filesDir, "nyxuri-turns.csv").writeText(rows.joinToString("\n"))
-                    java.util.zip.ZipOutputStream(java.io.File(context.filesDir, "nyxuri-turns.zip").outputStream()).use { zip ->
-                        captures.forEachIndexed { i, (elapsed, image) ->
-                            zip.putNextEntry(java.util.zip.ZipEntry("$i-$elapsed.png"))
-                            check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, zip))
-                            zip.closeEntry()
-                            image.recycle()
-                        }
-                    }
-                }
-                val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
-                val title = activity.desktopText("窗口管理方式")
-                fun field(): DesktopDropdownField? {
-                    val views = arrayListOf<View>()
-                    host.settingsPanels.values.firstOrNull()?.findViewsWithText(views, title, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
-                    return views.filterIsInstance<DesktopDropdownField>().firstOrNull { it.isShown && it.width > 0 }
-                }
-                onMain {
-                    controller.setWorkspaceVisible(true)
-                    val hit = SettingsSearch.find(activity, "自由窗口", DesktopDisplayMode.Desktop).first()
-                    assertEquals("窗口管理方式", hit.anchor)
-                    host.openSettingsPage(hit.page.name, hit.anchor)
-                }
-                await("mode at top") { onMainValue { field() != null } }
-                onMain {
-                    var row: View = requireNotNull(field())
-                    while (row.parent !is PreferenceList) row = row.parent as View
-                    assertSame(row, (row.parent as PreferenceList).getChildAt(0))
-                    requireNotNull(field()).onItemSelected(1)
-                }
-                await("freeform saved") { onMainValue {
-                    store.load().windowMode == DesktopWindowMode.Freeform &&
-                        field()?.let { readField<android.widget.TextView>(it, "valueView").text.toString() == activity.desktopText("自由窗口") } == true
-                } }
-                onMain {
-                    var list: View = requireNotNull(field())
-                    while (list !is PreferenceList) list = list.parent as View
-                    val image = android.graphics.Bitmap.createBitmap(list.width, minOf(list.height, (200 * list.resources.displayMetrics.density).toInt()), android.graphics.Bitmap.Config.ARGB_8888)
-                    val canvas = android.graphics.Canvas(image)
-                    canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
-                    list.draw(canvas)
-                    java.io.File(context.filesDir, "nyxuri-window.png").outputStream().use {
-                        check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-                    }
-                    image.recycle()
-                    requireNotNull(field()).onItemSelected(0)
-                }
-                await("tiling saved") { store.load().windowMode == DesktopWindowMode.Rules }
+                check(activity, store, readField(activity, "desktopSystemUi"))
             }
         } finally {
             store.save(original)
             prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
         }
+    }
+
+    @Test
+    fun expandedIslandNavigation() = withIslandDesktop { activity, _, controller ->
+        onMain { check(readField<View>(controller, "clockView").performClick()) }
+        await("expanded island") { onMainValue {
+            readField<View?>(controller, "dateTimeDashView")?.let { it.isShown && it.width > 0 } == true
+        } }
+        val dash = readField<ViewGroup>(controller, "dateTimeDashView")
+        val tabs = readField<ViewGroup>(dash, "tabBar")
+        val host = readField<ViewGroup>(dash, "pageHost")
+        val frames = mutableListOf<Pair<Long, android.graphics.Bitmap>>()
+        val start = SystemClock.uptimeMillis()
+        var target = 0
+        var direction = 0
+        var bounced = false
+        var staggered = false
+        val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+            val page = host.getChildAt(target) as ViewGroup
+            val indicator = readField<Float>(tabs, "indicatorPosition")
+            if (direction * page.translationX < -1f && direction * (indicator - target) > 0f) bounced = true
+            if (target == 0 && page.getChildAt(0).translationY < page.getChildAt(1).translationY) staggered = true
+            val elapsed = SystemClock.uptimeMillis() - start
+            if (frames.size < 90 && elapsed - (frames.lastOrNull()?.first ?: -40L) >= 32) {
+                val scale = 400f / dash.width
+                val bitmap = android.graphics.Bitmap.createBitmap(400, (dash.height * scale).roundToInt(),
+                    android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
+                canvas.scale(scale, scale)
+                dash.draw(canvas)
+                frames.add(elapsed to bitmap)
+            }
+            true
+        }
+        onMain { dash.viewTreeObserver.addOnPreDrawListener(listener) }
+        try {
+            await("initial overview") { onMainValue { !AppMotion.isRunning(host) } }
+            for (index in listOf(1, 2, 0)) {
+                onMain {
+                    direction = index.compareTo(target)
+                    target = index
+                    bounced = false
+                    staggered = false
+                    check(tabs.getChildAt(index).performClick())
+                    check(direction * host.getChildAt(index).translationX > 0f)
+                }
+                await("tab $index settled") { onMainValue { !AppMotion.isRunning(host) } }
+                onMain {
+                    check(bounced && (index != 0 || staggered)) { "tab=$index rebound=$bounced stagger=$staggered" }
+                    check((0..2).filter { host.getChildAt(it).isShown } == listOf(index))
+                    check(host.getChildAt(index).translationX == 0f)
+                }
+            }
+        } finally {
+            onMain { dash.viewTreeObserver.removeOnPreDrawListener(listener) }
+            val file = java.io.File(activity.filesDir, "expanded-island.zip")
+            java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+                frames.forEachIndexed { i, (elapsed, bitmap) ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("$i-$elapsed.png"))
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, zip))
+                    zip.closeEntry()
+                    bitmap.recycle()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun islandPageTurns() = withIslandDesktop { activity, _, controller ->
+        val context = instrumentation.targetContext
+        val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+        val island = readField<DesktopLiveIsland>(controller, "liveIsland")
+        val pages = readField<FrameLayout>(island, "pageHost")
+        val touch = readField<View>(island, "touchHost")
+        val next = readField<View>(island, "nextPageButton")
+        val now = System.currentTimeMillis()
+        val entries = listOf("文档已保存", "下载完成").mapIndexed { i, title ->
+            DesktopNotificationRepository.Entry("turn-$i", activity.packageName, "Androiddesktop",
+                title, "项目文件", now, now, i + 1L, null)
+        }
+        val captures = mutableListOf<Pair<Long, android.graphics.Bitmap>>()
+        val rows = mutableListOf("phase,ms,width,alpha,x,oldAlpha,oldX")
+        var phase = "clock"
+        var sawRebound = false
+        var sawStagger = false
+        val start = SystemClock.uptimeMillis()
+        fun leaving() = readField<View?>(island, "leaving")
+        val frames = android.view.ViewTreeObserver.OnPreDrawListener {
+            val page = pages.getChildAt(0)
+            val center = bar.center
+            val t = SystemClock.uptimeMillis() - start
+            val old = leaving()
+            if (phase == "next" && page is android.widget.LinearLayout) {
+                if (page.translationX < -1f) sawRebound = true
+                if (page.getChildAt(0).alpha > page.getChildAt(1).alpha &&
+                    page.getChildAt(1).translationY > 0f) sawStagger = true
+            }
+            if (captures.size < 180 && (captures.lastOrNull()?.first ?: -10) + 8 <= t) {
+                rows.add("$phase,$t,${center.width},${page.alpha},${page.translationX},${old?.alpha},${old?.translationX}")
+                val width = (268 * bar.resources.displayMetrics.density).roundToInt()
+                val bitmap = android.graphics.Bitmap.createBitmap(width, bar.height, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
+                canvas.translate((width - center.left - center.right) / 2f, 0f)
+                bar.draw(canvas)
+                captures.add(t to bitmap)
+            }
+            true
+        }
+        fun settled() = leaving() == null && pages.childCount == 1 &&
+            pages.getChildAt(0).alpha == 1f && pages.getChildAt(0).translationX == 0f &&
+            readField<android.animation.ValueAnimator?>(bar, "widthMotion")?.isRunning != true
+        fun swipe(direction: Int) {
+            val time = SystemClock.uptimeMillis()
+            val x = touch.width * 0.4f
+            val y = touch.height * 0.5f
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_MOVE, android.view.MotionEvent.ACTION_UP)) {
+                val offset = if (action == android.view.MotionEvent.ACTION_DOWN) 0f else direction * touch.width * 0.24f
+                val event = android.view.MotionEvent.obtain(time, SystemClock.uptimeMillis(), action, x - offset, y, 0)
+                try {
+                    check(touch.dispatchTouchEvent(event))
+                    if (action == android.view.MotionEvent.ACTION_MOVE) {
+                        check(abs(pages.getChildAt(0).translationX + offset) < 1f)
+                    }
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+        fun back() {
+            val code = android.view.KeyEvent.KEYCODE_DPAD_LEFT
+            check(touch.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code)))
+        }
+        onMain {
+            controller.setWorkspaceVisible(false)
+            bar.viewTreeObserver.addOnPreDrawListener(frames)
+            bar.invalidate()
+        }
+        try {
+            await("clock") { onMainValue { captures.isNotEmpty() && settled() } }
+            onMain {
+                phase = "open"
+                island.update(entries) { true }
+            }
+            await("notices") { onMainValue { next.isShown && settled() } }
+            onMain {
+                phase = "next"
+                swipe(1)
+                check(pages.getChildAt(0).translationX > pages.width / 2f)
+            }
+            await("forward fade") { onMainValue { settled() } }
+            onMain {
+                check(sawRebound && sawStagger) { "rebound=$sawRebound stagger=$sawStagger" }
+                phase = "previous"
+                swipe(-1)
+                check(pages.getChildAt(0).translationX < -pages.width / 2f)
+            }
+            await("backward fade") { onMainValue { settled() } }
+            onMain {
+                val current = pages.getChildAt(0)
+                island.update(entries) { true }
+                check(current === pages.getChildAt(0) && settled())
+                phase = "interrupt"
+                check(touch.requestFocusFromTouch())
+                next.performClick()
+            }
+            await("reverse during crossfade") { onMainValue {
+                val old = leaving() ?: return@onMainValue false
+                if (old.alpha !in 0.02f..0.98f) return@onMainValue false
+                val alpha = old.alpha
+                val x = old.translationX
+                phase = "reverse"
+                back()
+                check(abs(pages.getChildAt(0).alpha - alpha) < 0.001f)
+                check(abs(pages.getChildAt(0).translationX - x) < 0.01f)
+                true
+            } }
+            await("only one active page") { onMainValue { settled() } }
+            onMain {
+                phase = "return"
+                island.update(emptyList()) { true }
+            }
+            await("clock restored") { onMainValue {
+                settled() && readField<View>(island, "idleFace").isShown
+            } }
+        } finally {
+            onMain { bar.viewTreeObserver.removeOnPreDrawListener(frames) }
+            java.io.File(context.filesDir, "nyxuri-turns.csv").writeText(rows.joinToString("\n"))
+            java.util.zip.ZipOutputStream(java.io.File(context.filesDir, "nyxuri-turns.zip").outputStream()).use { zip ->
+                captures.forEachIndexed { i, (elapsed, image) ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("$i-$elapsed.png"))
+                    check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, zip))
+                    zip.closeEntry()
+                    image.recycle()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun freeformEntry() = withIslandDesktop { activity, store, controller ->
+        val context = instrumentation.targetContext
+        val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+        val title = activity.desktopText("窗口管理方式")
+        fun field(): DesktopDropdownField? {
+            val views = arrayListOf<View>()
+            host.settingsPanels.values.firstOrNull()?.findViewsWithText(views, title, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+            return views.filterIsInstance<DesktopDropdownField>().firstOrNull { it.isShown && it.width > 0 }
+        }
+        onMain {
+            controller.setWorkspaceVisible(true)
+            val hit = SettingsSearch.find(activity, "自由窗口", DesktopDisplayMode.Desktop).first()
+            assertEquals("窗口管理方式", hit.anchor)
+            host.openSettingsPage(hit.page.name, hit.anchor)
+        }
+        await("mode at top") { onMainValue { field() != null } }
+        onMain {
+            var row: View = requireNotNull(field())
+            while (row.parent !is PreferenceList) row = row.parent as View
+            assertSame(row, (row.parent as PreferenceList).getChildAt(0))
+            requireNotNull(field()).onItemSelected(1)
+        }
+        await("freeform saved") { onMainValue {
+            store.load().windowMode == DesktopWindowMode.Freeform &&
+                field()?.let { readField<android.widget.TextView>(it, "valueView").text.toString() == activity.desktopText("自由窗口") } == true
+        } }
+        onMain {
+            var list: View = requireNotNull(field())
+            while (list !is PreferenceList) list = list.parent as View
+            val image = android.graphics.Bitmap.createBitmap(list.width, minOf(list.height, (200 * list.resources.displayMetrics.density).toInt()), android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(image)
+            canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
+            list.draw(canvas)
+            java.io.File(context.filesDir, "nyxuri-window.png").outputStream().use {
+                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            image.recycle()
+            requireNotNull(field()).onItemSelected(0)
+        }
+        await("tiling saved") { store.load().windowMode == DesktopWindowMode.Rules }
     }
 
     @Test
