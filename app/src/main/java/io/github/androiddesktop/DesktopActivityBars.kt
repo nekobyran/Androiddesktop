@@ -10,7 +10,6 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.util.Log
 import android.view.Gravity
-import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -18,7 +17,6 @@ import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
@@ -725,27 +723,17 @@ private fun MainActivity.DesktopHost.setBottomBarFocus(item: FrameLayout, focuse
 }
 
 private fun MainActivity.DesktopHost.showBottomBarWindowsMenu(anchor: View, ids: List<Int>) {
-    with(hostActivity) {
-        dockWindowMenu?.dismiss()
-        val focusedId = niriManager.focusedId
-        dockWindowMenu = PopupMenu(this, anchor).apply {
-            ids.forEachIndexed { index, id ->
-                val app = windowApps[id] ?: return@forEachIndexed
-                val title = buildString {
-                    append(app.label)
-                    if (id in minimizedWindowIds) append(hostActivity.desktopText("（已最小化）"))
-                    if (id == focusedId) append(hostActivity.desktopText(" · 当前"))
-                }
-                menu.add(Menu.NONE, id, index, title)
-            }
-            setOnMenuItemClickListener { item ->
-                focusColumn(item.itemId)
-                true
-            }
-            setOnDismissListener { dockWindowMenu = null }
-            show()
+    val focusedId = niriManager.focusedId
+    val items = ids.mapNotNull { id ->
+        val app = windowApps[id] ?: return@mapNotNull null
+        val title = buildString {
+            append(app.label)
+            if (id in minimizedWindowIds) append(hostActivity.desktopText("（已最小化）"))
+            if (id == focusedId) append(hostActivity.desktopText(" · 当前"))
         }
+        KotlinDesignActionMenu.Item(id, title, iconRes = R.drawable.ic_desktop_24) { focusColumn(id) }
     }
+    if (items.isNotEmpty()) showDockActions(anchor, items)
 }
 
 internal fun MainActivity.DesktopHost.buildStartMenuPanel(): View {

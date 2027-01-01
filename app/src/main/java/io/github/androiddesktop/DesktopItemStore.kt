@@ -1177,9 +1177,21 @@ class DesktopItemHost(
 
     fun acceptAppDrop(app: DesktopApp, layerX: Float, layerY: Float): Boolean {
         val metrics = currentMetrics()
-        val existing = store.load().firstOrNull {
+        val records = store.load()
+        val existing = records.firstOrNull {
             it.parentFolderId == null && it.kind == DesktopItemKind.App &&
                 it.packageName == app.packageName && it.userId == app.userId
+        }
+        if (!mobileDrag()) {
+            val folder = nativeDropTarget(layerX, layerY, null)?.takeIf { it.kind == DesktopItemKind.Folder }
+            if (folder != null) {
+                if (records.any { it.parentFolderId == folder.id && it.kind == DesktopItemKind.App &&
+                        it.packageName == app.packageName && it.userId == app.userId }) return false
+                if (existing == null) store.addApp(app, folder.id, 0, 0)
+                else store.moveToFolder(existing.id, folder.id)
+                refresh(popId = folder.id)
+                return true
+            }
         }
         val preferred = metrics.cellAt(
             layerX - layer.paddingLeft - metrics.itemWidth / 2f,
@@ -1255,7 +1267,7 @@ class DesktopItemHost(
             }
             store.moveToFolder(id, parent)
             refresh(popId = parent)
-        } else if (target != null) {
+        } else if (mobileDrag() && target != null) {
             if (sameLeafIdentity(source, target)) return false
             val folder = store.mergeItems(id, target.id, context.getString(R.string.desktop_folder_default_name))
             refresh(popId = folder)
@@ -1297,7 +1309,7 @@ class DesktopItemHost(
             }
             store.addFile(path, title, parent, 0, 0)
             refresh(popId = parent)
-        } else if (target != null) {
+        } else if (mobileDrag() && target != null) {
             if (target.id == existing?.id) {
                 DesktopFeedback.show(overlayLayer, R.string.desktop_file_reference_duplicate)
                 return
@@ -1754,7 +1766,7 @@ class DesktopItemHost(
                         val centerX = view.x + view.width / 2f
                         val centerY = view.y + view.height / 2f
                         val groupDrag = isMobileSelectionActive() && recordId in selectedIds
-                        val target = if (groupDrag || (recordId in selectedIds && selectedIds.size > 1)) {
+                        val target = if (groupDrag || (mobileDrag() && recordId in selectedIds && selectedIds.size > 1)) {
                             null
                         } else {
                             findDropTarget(recordId, centerX, centerY)
@@ -1766,7 +1778,7 @@ class DesktopItemHost(
                             if (hoverTargetId != null) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             android.util.Log.i("AndroiddesktopDesktopItems", "hover source=$recordId target=${hoverTargetId ?: "none"}")
                         }
-                        if (!groupDrag) applyGiveWay(recordId, hoverTargetId, centerX, centerY)
+                        if (mobileDrag() && !groupDrag) applyGiveWay(recordId, hoverTargetId, centerX, centerY)
                     }
                 }
                 MotionEvent.ACTION_UP -> {
@@ -1789,7 +1801,7 @@ class DesktopItemHost(
                                 hoverTargetId = null
                                 moveToRecycleBin(moving)
                             } else if (groupDrag || (recordId in selectedIds && selectedIds.size > 1)) {
-                                finishSelectedDrag(source, view)
+                                finishSelectedDrag(source, view, target)
                             } else {
                                 finishDrag(source, view, target)
                             }
@@ -1865,8 +1877,10 @@ class DesktopItemHost(
         view.animate().scaleX(dragLiftScale).scaleY(dragLiftScale)
             .setDuration(AppMotion.duration(context, if (mobileDrag()) 150L else MotionTokens.StateMs))
             .setInterpolator(MotionTokens.EaseOut).start()
-        attachDragBlur()
-        recedeOtherItems(view)
+        if (mobileDrag()) {
+            attachDragBlur()
+            recedeOtherItems(view)
+        }
         android.util.Log.i("AndroiddesktopDesktopItems", "dragStart id=$recordId")
     }
 
@@ -1995,6 +2009,16 @@ class DesktopItemHost(
     private fun findDropTarget(sourceId: String, centerX: Float, centerY: Float): DesktopItemRecord? {
         val source = currentRecord(sourceId) ?: return null
         if (source.id == RecycleBinStore.ICON_ID || source.kind == DesktopItemKind.Folder || source.parentFolderId != null) return null
+        if (!mobileDrag()) {
+            val target = nativeDropTarget(centerX, centerY, sourceId) ?: return null
+            val group = sourceId in selectedIds && selectedIds.size > 1
+            if (group && target.id in selectedIds) return null
+            return when (target.kind) {
+                DesktopItemKind.Folder -> target
+                DesktopItemKind.App -> target.takeIf { !group && source.kind == DesktopItemKind.File }
+                DesktopItemKind.File -> null
+            }
+        }
         var best: DesktopItemRecord? = null
         var bestDistance = Float.MAX_VALUE
         val records = store.load()
@@ -2063,13 +2087,22 @@ class DesktopItemHost(
         }
     }
 
-    private fun finishSelectedDrag(source: DesktopItemRecord, sourceView: View) {
+    private fun finishSelectedDrag(source: DesktopItemRecord, sourceView: View, target: DesktopItemRecord?) {
         val metrics = currentMetrics()
         val destination = metrics.cellAt(sourceView.x - layer.paddingLeft, sourceView.y - layer.paddingTop)
         val dx = metrics.colX(destination.col) - source.x
         val dy = metrics.rowY(destination.row) - source.y
         val records = store.load().filter { it.parentFolderId == null }
         val moving = records.filter { it.id in selectedIds }
+        if (target?.kind == DesktopItemKind.Folder && moving.none { it.kind == DesktopItemKind.Folder }) {
+            val children = store.load().filter { it.parentFolderId == target.id }
+            val accepted = moving.filter { item -> children.none { sameLeafIdentity(it, item) } }
+            accepted.forEach { store.moveToFolder(it.id, target.id) }
+            if (accepted.size != moving.size) DesktopFeedback.show(overlayLayer, "该文件夹里已有的项目保留在桌面")
+            selectedIds = emptySet()
+            refresh(popId = target.id)
+            return
+        }
         val occupied = records.filterNot { it.id in selectedIds }.map { it.x to it.y }.toSet()
         val reserved = binCell(metrics)
         val valid = moving.all { item ->
@@ -2133,6 +2166,12 @@ class DesktopItemHost(
                 }
             }
             target.kind == DesktopItemKind.Folder -> {
+                if (!mobileDrag() && store.load().any { it.parentFolderId == target.id && sameLeafIdentity(it, source) }) {
+                    DesktopFeedback.show(overlayLayer, "该文件夹里已有此项目")
+                    sourceView.elevation = 0f
+                    settleItem(sourceView, (source.x + layer.paddingLeft).toFloat(), (source.y + layer.paddingTop).toFloat())
+                    return
+                }
                 animateIntoTarget(source, sourceView, target, merge = false)
             }
             // 需求 06：文件拖到应用图标上 → 用该应用打开；图标回到原位，不改变桌面布局。

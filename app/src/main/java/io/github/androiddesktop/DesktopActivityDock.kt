@@ -210,6 +210,10 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 gravity = Gravity.CENTER
                 clipChildren = false
                 clipToPadding = false
+                setOnLongClickListener {
+                    showDockMenu(dockGlass, null)
+                    true
+                }
                 val gutter = (scaled(24) - dockGeometry().iconSpacingPx / 2).coerceAtLeast(0)
                 if (vertical) setPadding(0, gutter, 0, gutter) else setPadding(gutter, 0, gutter, 0)
             }
