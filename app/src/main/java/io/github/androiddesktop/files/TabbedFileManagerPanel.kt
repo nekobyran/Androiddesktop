@@ -89,6 +89,33 @@ class TabbedFileManagerPanel(
             panel.dispose()
         }
     }
+    private var backdrop: io.github.androiddesktop.SettingsBackdrop? = null
+    private var windowStyle: FileWindowStyle? = null
+
+    internal fun installBackdrop(effect: io.github.androiddesktop.SettingsBackdrop, style: io.github.androiddesktop.PanelAppearance) {
+        backdrop = effect
+        applyBackdrop(style)
+    }
+
+    internal fun applyBackdrop(style: io.github.androiddesktop.PanelAppearance) {
+        val effect = backdrop ?: return
+        val colors = FileWindowStyle(style)
+        windowStyle = colors
+        effect.apply(style.copy(backgroundOpacity = if (colors.blurred) 0 else 100))
+        setBackgroundColor(colors.outer)
+        tabRow.translucent = colors.blurred
+        tabRow.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        strip.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        slots.forEach { applyStyle(it.page, colors) }
+    }
+
+    private fun applyStyle(page: TabPage, style: FileWindowStyle) {
+        when (page) {
+            is FilesTabPage -> page.panel.applyFileStyle(style)
+            is FolderTabPage -> page.panel.background = style.panel(style.content)
+        }
+    }
+
     private val slots = mutableListOf<Slot>()
     private val closedDirectories = ArrayDeque<String>()
     private var activePage: TabPage? = null
@@ -107,6 +134,7 @@ class TabbedFileManagerPanel(
         displayMode = mode
         updateTabVisibility()
         slots.forEach { (it.page as? FilesTabPage)?.panel?.applyBuiltinMode(mode) }
+        windowStyle?.let { style -> slots.forEach { applyStyle(it.page, style) } }
         updatePhoneFolders()
     }
 
@@ -215,6 +243,7 @@ class TabbedFileManagerPanel(
             )
         }
         if (page is FilesTabPage) page.panel.applyBuiltinMode(displayMode)
+        windowStyle?.let { applyStyle(page, it) }
         val tab = strip.newTab()
         val label = TextView(activity).apply {
             maxLines = 1

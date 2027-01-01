@@ -104,6 +104,24 @@ class DesktopFileDragIntegrationTest {
             } }
             val original = onMainValue { descendants(source).filterIsInstance<FileManagerPanel>().first() }
             val layer = owner.windowLayer
+            val demo = File(owner.fileManagerController.documentsRoot, "文件界面验收").apply { mkdirs() }
+            File(demo, "示例资料").mkdirs()
+            File(demo, "项目笔记.txt").writeText("文件视图")
+            onMainAction {
+                source.applyBackdrop(owner.customization.surfaces.copy(blurEnabled = true))
+                original.openLocation(demo.absolutePath)
+            }
+            await("blurred file window") { onMain {
+                descendants(frame).any { it is eightbitlab.com.blurview.CroppedBlurView } &&
+                    descendants(original).any { it.contentDescription == "文件 项目笔记.txt" }
+            } }
+            instrumentation.waitForIdleSync()
+            screenshot("files-blur.png")
+            onMainAction {
+                source.applyBackdrop(owner.customization.surfaces.copy(blurEnabled = false))
+                assertFalse(descendants(frame).any { it is eightbitlab.com.blurview.CroppedBlurView })
+                source.applyBackdrop(owner.customization.surfaces.copy(blurEnabled = true))
+            }
             val density = chip.resources.displayMetrics.density
             val screen = onMainValue { IntArray(2).also(chip::getLocationOnScreen) }
             val down = SystemClock.uptimeMillis()

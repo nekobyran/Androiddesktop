@@ -11,7 +11,7 @@ internal class EmbeddedStartupLayer(context: Context) : FrameLayout(context) {
     fun configure(host: MainActivity.DesktopHost, windowId: Int) {
         backdrop = SettingsBackdrop(this, host.shellLayoutState.wallpaperBlurTarget,
             host.desktopItemLayer, host.windowLayer, windowId) { id ->
-            host.settingsPanels.containsKey(id) || host.embeddedSessions[id]?.isStarting() == true
+            host.settingsPanels.containsKey(id) || host.fileManagerPanels.containsKey(id) || host.embeddedSessions[id]?.isStarting() == true
         }
         setBlurred(host.customization.launchBackgroundBlur)
     }

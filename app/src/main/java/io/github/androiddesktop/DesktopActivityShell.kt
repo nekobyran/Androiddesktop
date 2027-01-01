@@ -1123,7 +1123,8 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             if (wallpaperChanged) ShellSession.record(ShellEvent.Wallpaper)
             if (iconThemeChanged) applyIconTheme()
             if (isRootLayerInitialized) (rootLayer as? DesktopPointerRoot)?.configure(updated.cursor)
-            if (previous.surfaces != updated.surfaces) {
+            if (previous.surfaces != updated.surfaces || colorSchemeChanged) {
+                fileManagerPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
                 settingsPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
             }
             if (previous.dockMinimizeLiveRefresh != updated.dockMinimizeLiveRefresh) scheduleDockPreviewRefresh()

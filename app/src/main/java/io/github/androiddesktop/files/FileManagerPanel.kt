@@ -151,6 +151,7 @@ class FileManagerPanel(
     private lateinit var listHost: FrameLayout
     private lateinit var listView: RecyclerView
     private lateinit var listMessageHost: FrameLayout
+    private val pageMotion by lazy { FilePageMotion(listView) }
     private val directoryAdapter = FileListAdapter()
     private val shortcutAdapter = DesktopTrashAdapter()
     private val trashList by lazy { ConcatAdapter(directoryAdapter, shortcutAdapter) }
@@ -446,7 +447,21 @@ class FileManagerPanel(
         stopPreviewVideo()
     }
 
+    internal fun applyFileStyle(style: FileWindowStyle) {
+        setBackgroundColor(Color.TRANSPARENT)
+        if (!mobile) sidebar.setBackgroundColor(style.sidebar)
+        pathView.background = style.panel(style.preview).apply { cornerRadius = dp(9).toFloat() }
+        sidebarHighlight?.setColor(ColorUtils.blendARGB(Material3Tokens.Surface, Material3Tokens.Primary, .16f))
+        bodyContent.background = style.panel(style.content)
+        previewPane.background = style.panel(style.preview)
+        previewContent.setBackgroundColor(Color.TRANSPARENT)
+        phoneDock.setBackgroundColor(style.sidebar)
+        updateSortHeaders()
+        updateSelection()
+    }
+
     internal fun onTabShown() {
+        pageMotion.showTab()
         if (selectionMode == null) {
             if (previewEntry != null && (previewVisible || compactPreview)) showPreview(previewEntry)
             return
@@ -1339,6 +1354,7 @@ class FileManagerPanel(
             listView.adapter = directoryAdapter
             shortcutAdapter.show(emptyList())
         }
+        pageMotion.prepare(listing.path)
         directoryAdapter.submitList(visibleEntries) { onCommitted() }
         previewEntry?.let { old ->
             val refreshed = visibleEntries.firstOrNull { it.path == old.path }
@@ -2352,10 +2368,10 @@ class FileManagerPanel(
         locationButtons.forEach { (path, item) ->
             val selected = location?.path == path
             item.row.isSelected = selected
-            item.label.setTextColor(if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant)
+            item.label.setTextColor(if (selected) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant)
             item.label.typeface = if (selected) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
             item.icon.imageTintList = android.content.res.ColorStateList.valueOf(
-                if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant,
+                if (selected) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant,
             )
             if (selected) selectedRow = item.row
         }

@@ -1410,15 +1410,13 @@ class DesktopItemHost(
         val verticalPadding = minOf(dp(2), (metrics.itemHeight - 1).coerceAtLeast(0) / 2)
         val innerWidth = (metrics.itemWidth - horizontalPadding * 2).coerceAtLeast(1)
         val innerHeight = (metrics.itemHeight - verticalPadding * 2).coerceAtLeast(1)
-        val label = TextView(context).apply {
+        val label = DesktopIconLabel(context).apply {
             text = record.title
             textSize = 11f
             ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
             includeFontPadding = false
-            setTextColor(Material3Tokens.OnSurface)
             typeface = Typeface.DEFAULT_BOLD
-            if (mobile) setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), ColorUtils.setAlphaComponent(Color.BLACK, 180))
         }
         label.maxLines = 1
         label.measure(View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY),
@@ -1531,13 +1529,12 @@ class DesktopItemHost(
             isClickable = true
             isFocusable = true
         }
-        val label = TextView(context).apply {
+        val label = DesktopIconLabel(context).apply {
             text = record.title
             textSize = 11f
             gravity = Gravity.CENTER
             setSingleLine()
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setTextColor(Material3Tokens.OnSurface)
         }
         val labelHeight = min(dp(22), height / 4)
         tile.addView(expandedPreview(record, width, height - labelHeight, span), LinearLayout.LayoutParams(-1, height - labelHeight))
@@ -2423,15 +2420,13 @@ class DesktopItemHost(
             isFocusable = true
             contentDescription = child.title
             addView(image, LinearLayout.LayoutParams(iconSize, iconSize))
-            addView(TextView(context).apply {
+            addView(DesktopIconLabel(context).apply {
                 text = child.title
                 textSize = 12f
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                setTextColor(Material3Tokens.OnSurface)
-                setShadowLayer(dp(2).toFloat(), 0f, 1f, ColorUtils.setAlphaComponent(Color.BLACK, 180))
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         tile.setOnClickListener {

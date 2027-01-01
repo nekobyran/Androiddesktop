@@ -224,7 +224,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
         if (isSettingsApp(window.app)) {
             surface.background.alpha = 0
             val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, window.id) {
-                settingsPanels.containsKey(it)
+                settingsPanels.containsKey(it) || fileManagerPanels.containsKey(it) || embeddedSessions[it]?.isStarting() == true
             }
             val panel = DesktopSettingsPanel(
                 context = this,
@@ -298,6 +298,11 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 onMessage = { message -> updateConsole(message) },
                 onOpenFile = ::openFileDocument,
             )
+            surface.background.alpha = 0
+            val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, window.id) {
+                settingsPanels.containsKey(it) || fileManagerPanels.containsKey(it) || embeddedSessions[it]?.isStarting() == true
+            }
+            panel.installBackdrop(backdrop, customization.surfaces)
             fileManagerPanels[window.id] = panel
             surface.addView(
                 panel,
@@ -824,7 +829,7 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
                 }
             }
         }
-        if (settingsPanels.containsKey(id)) background.alpha = 0
+        if (settingsPanels.containsKey(id) || fileManagerPanels.containsKey(id)) background.alpha = 0
         setTitleBarEffects(
             customization.windowTitleBarBlurEnabled,
             customization.windowTitleBarBlurRadiusDp,

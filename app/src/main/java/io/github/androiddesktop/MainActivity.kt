@@ -1637,7 +1637,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     internal inner class LauncherTileView : LinearLayout(this@MainActivity), LauncherCompactTile {
         private var compactSpacing = false
         private val icon = LauncherTileIconView()
-        private val labelView = text("", 12f, bold = false, color = Material3Tokens.OnSurface).apply {
+        private val labelView = DesktopIconLabel(this@MainActivity).apply {
+            textSize = 12f
+            ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
             maxLines = 1
         }
@@ -1702,14 +1704,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 }
             }
             labelView.text = app.label
-            if (launcherIsFullscreen() && customization.displayMode == DesktopDisplayMode.Desktop) {
-                labelView.setTextColor(Color.WHITE)
-                labelView.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), ColorUtils.setAlphaComponent(Color.BLACK, 180))
-            } else {
-                labelView.setTextColor(Material3Tokens.OnSurface)
-                if (customization.displayMode == DesktopDisplayMode.Android) labelView.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-                else labelView.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), ColorUtils.setAlphaComponent(Color.BLACK, 140))
-            }
             icon.contentDescription = app.label
             icon.apply {
                 alpha = 1f
