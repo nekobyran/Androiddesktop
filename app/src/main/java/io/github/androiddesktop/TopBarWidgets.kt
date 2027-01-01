@@ -20,8 +20,11 @@ enum class BarWidget(val title: String, val initial: BarReadout = BarReadout.Hov
     Network("无线局域网"),
     Bluetooth("蓝牙"),
     Notifications("通知中心"),
-    ControlCenter("控制中心", BarReadout.Hidden),
-    Power("电源菜单", BarReadout.Icon)
+    ControlCenter("控制中心", BarReadout.Icon),
+    Power("电源菜单", BarReadout.Icon);
+
+    // Old releases wrote Hidden even when the user never touched this switch.
+    val preferenceKey get() = if (this == ControlCenter) "bar.controlCenter.mode" else "bar.widget.$name"
 }
 
 enum class BarFace(val title: String) {
@@ -37,7 +40,7 @@ data class TopBarWidgets(
 
     fun save(editor: SharedPreferences.Editor): SharedPreferences.Editor {
         editor.putString("bar.face", face.name)
-        for (item in BarWidget.entries) editor.putString("bar.widget.${item.name}", get(item).name)
+        for (item in BarWidget.entries) editor.putString(item.preferenceKey, get(item).name)
         return editor
     }
 
@@ -46,7 +49,7 @@ data class TopBarWidgets(
             val style = prefs.getString("bar.face", null)
             val modes = buildMap {
                 for (item in BarWidget.entries) {
-                    val name = prefs.getString("bar.widget.${item.name}", null) ?: continue
+                    val name = prefs.getString(item.preferenceKey, null) ?: continue
                     val mode = BarReadout.entries.find { it.name == name } ?: continue
                     if (mode != item.initial) put(item, mode)
                 }

@@ -11,7 +11,7 @@ internal enum class DesktopPlugin(val title: String) {
 
     fun enabled(value: DesktopCustomization) = when (this) {
         TopBar -> value.finderEnabled
-        Dock -> value.dockEnabled
+        Dock -> value.activeDockEnabled
         BottomBar -> value.bottomBarEnabled
         Cards -> value.desktopCardsEnabled
         Workbench -> value.workbenchEnabled
@@ -20,7 +20,7 @@ internal enum class DesktopPlugin(val title: String) {
 
     fun change(value: DesktopCustomization, enabled: Boolean) = when (this) {
         TopBar -> value.copy(finderEnabled = enabled)
-        Dock -> value.copy(dockEnabled = enabled)
+        Dock -> value.withActiveDock(enabled)
         BottomBar -> value.copy(bottomBarEnabled = enabled)
         Cards -> value.copy(desktopCardsEnabled = enabled)
         Workbench -> value.copy(workbenchEnabled = enabled)
@@ -91,6 +91,7 @@ internal enum class DesktopPlugin(val title: String) {
                 dockMinimizeFrameWait = defaults.dockMinimizeFrameWait,
                 dockMinimizeIconOffsetDp = defaults.dockMinimizeIconOffsetDp,
                 dockEnabled = defaults.dockEnabled,
+                mobileDockEnabled = defaults.mobileDockEnabled,
                 autoHideDock = defaults.autoHideDock,
             )
             BottomBar -> value.copy(

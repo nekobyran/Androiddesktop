@@ -32,6 +32,12 @@ internal class MobileDrawerLibrary(private val host: MainActivity.DesktopHost) {
     private var controlsSignature: String? = null
     private var lastSearchLaunchAt = 0L
 
+    fun visibleInDock(app: DesktopApp) = host.mobileAppVisible(app) && !preferences.isHidden(app.instanceKey)
+
+    fun recentDockApps(): List<DesktopApp> = preferences.recentKeys()
+        .mapNotNull(host::resolveAppIdentity)
+        .filter(::visibleInDock)
+
     fun buildControls(): View {
         val root = createControlsRoot()
         controlsRoot = root
@@ -554,6 +560,7 @@ internal class MobileDrawerLibrary(private val host: MainActivity.DesktopHost) {
     private fun setHidden(app: DesktopApp, hidden: Boolean) {
         val changed = if (hidden) preferences.hide(app.instanceKey) else preferences.restore(app.instanceKey)
         if (!changed) return
+        host.refreshDockApps()
         notifyLibraryChanged()
         feedback(if (hidden) "已隐藏「${app.label}」，可从常用栏右上角恢复" else "已恢复「${app.label}」")
     }

@@ -348,6 +348,7 @@ data class DesktopCustomization(
     val highRefreshRate: Boolean = false,
     val workbenchEnabled: Boolean = true,
     val dockEnabled: Boolean = true,
+    val mobileDockEnabled: Boolean = true,
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val appIconShape: AppIconShape = AppIconShape.Circle,
@@ -355,6 +356,7 @@ data class DesktopCustomization(
     val windowRadiusDp: Int = 16,
     val launchBackgroundBlur: Boolean = true,
     val monochromeIcons: Boolean = false,
+    val contentOnlyIcons: Boolean = false,
     val iconTheme: String = "",
     val autoHideDock: Boolean = false,
     val doubleClickOpen: Boolean = false,
@@ -574,6 +576,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         highRefreshRate = prefs.getBoolean(PREF_HIGH_REFRESH_RATE, DesktopCustomization.Default.highRefreshRate),
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, true),
+        mobileDockEnabled = prefs.getBoolean(PREF_MOBILE_DOCK_ENABLED, DesktopCustomization.Default.mobileDockEnabled),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
         appIconShape = AppIconShape.entries.firstOrNull { it.name == prefs.getString("appIconShape", null) }
             ?: AppIconShape.Circle,
@@ -581,6 +584,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         launchBackgroundBlur = prefs.getBoolean("launchBackgroundBlur", true),
         menuRadiusDp = prefs.getInt("menuRadiusDp", 8).coerceIn(0, 32),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
+        contentOnlyIcons = prefs.getBoolean(PREF_CONTENT_ONLY_ICONS, false),
         iconTheme = prefs.getString(PREF_ICON_THEME, "").orEmpty(),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
         doubleClickOpen = prefs.getBoolean(PREF_DOUBLE_CLICK_OPEN, DesktopCustomization.Default.doubleClickOpen),
@@ -820,12 +824,14 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             .putBoolean(PREF_HIGH_REFRESH_RATE, value.highRefreshRate)
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_DOCK_ENABLED, value.dockEnabled)
+            .putBoolean(PREF_MOBILE_DOCK_ENABLED, value.mobileDockEnabled)
             .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
             .putString("appIconShape", value.appIconShape.name)
             .putInt("windowRadiusDp", value.windowRadiusDp)
             .putBoolean("launchBackgroundBlur", value.launchBackgroundBlur)
             .putInt("menuRadiusDp", value.menuRadiusDp)
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
+            .putBoolean(PREF_CONTENT_ONLY_ICONS, value.contentOnlyIcons)
             .putString(PREF_ICON_THEME, value.iconTheme)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
@@ -1177,8 +1183,10 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         const val PREF_HIGH_REFRESH_RATE = "high_refresh_rate"
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
         const val PREF_DOCK_ENABLED = "dock_enabled"
+        const val PREF_MOBILE_DOCK_ENABLED = "mobile_dock_enabled"
         const val PREF_DESKTOP_CARDS_ENABLED = "desktop_cards_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
+        const val PREF_CONTENT_ONLY_ICONS = "content_only_icons"
         const val PREF_ICON_THEME = "icon_theme"
         const val PREF_AUTO_HIDE_DOCK = "auto_hide_dock"
         const val PREF_DOUBLE_CLICK_OPEN = "double_click_open"

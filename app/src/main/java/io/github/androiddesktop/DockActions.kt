@@ -328,7 +328,7 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
         }
         action("材质设置", R.drawable.ic_palette_24, children = looks)
         action("Dock 设置", R.drawable.ic_settings_24) { openSettingsPage("Dock") }
-        action("关闭 Dock", R.drawable.ic_close_24, destructive = true) { update(customization.copy(dockEnabled = false)) }
+        action("关闭 Dock", R.drawable.ic_close_24, destructive = true) { update(customization.withActiveDock(false)) }
     }
     showDockActions(anchor, items)
 }

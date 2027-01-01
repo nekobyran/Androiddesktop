@@ -52,10 +52,31 @@ object DesktopNotificationRepository {
         val actions: List<Notification.Action> = emptyList(),
         val isOngoing: Boolean = false,
         val isMediaNotification: Boolean = false,
+        val clearable: Boolean = true,
     )
 
         private val entries = ConcurrentHashMap<String, Entry>()
     private val revisionCounter = AtomicLong(0L)
+    internal var dismiss: ((Array<String>) -> Unit)? = null
+    internal var readThrough = 0L
+        private set
+
+    internal fun markRead(snapshot: List<Entry>) {
+        readThrough = maxOf(readThrough, snapshot.maxOfOrNull { it.revision } ?: 0L)
+    }
+
+    internal fun dismissVisible(values: List<Entry>): Boolean {
+        val cancel = dismiss ?: return false
+        val keys = values.filter { it.clearable && !it.isOngoing && entries[it.key]?.revision == it.revision }
+            .map { it.key }.toTypedArray()
+        if (keys.isEmpty()) return false
+        return try {
+            cancel(keys)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
 
 
         fun replaceAll(values: Array<StatusBarNotification>, packageManager: PackageManager) {
@@ -106,6 +127,7 @@ object DesktopNotificationRepository {
             progressIndeterminate = progressIndeterminate,
             largeIcon = largeIcon,
             actions = notification.actions?.toList().orEmpty(),
+            clearable = value.isClearable,
             isOngoing = (notification.flags and android.app.Notification.FLAG_ONGOING_EVENT) != 0,
             isMediaNotification = notification.category == Notification.CATEGORY_TRANSPORT ||
                 extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
@@ -121,13 +143,26 @@ object DesktopNotificationRepository {
 }
 
 class DesktopNotificationListenerService : NotificationListenerService() {
+    private val removeVisible: (Array<String>) -> Unit = { cancelNotifications(it) }
+
     override fun onListenerConnected() {
+        DesktopNotificationRepository.dismiss = removeVisible
         DesktopNotificationRepository.replaceAll(activeNotifications ?: emptyArray(), packageManager)
         DesktopNotificationRepository.notifyChanged()
     }
 
-    override fun onListenerDisconnected() {
-        DesktopNotificationRepository.clear()
+    private fun releaseListener() {
+        if (DesktopNotificationRepository.dismiss === removeVisible) {
+            DesktopNotificationRepository.dismiss = null
+            DesktopNotificationRepository.clear()
+        }
+    }
+
+    override fun onListenerDisconnected() = releaseListener()
+
+    override fun onDestroy() {
+        releaseListener()
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {

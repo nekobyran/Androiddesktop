@@ -262,8 +262,7 @@ internal class DesktopLiveIsland(
     private fun buildCollapsedView() {
         root.tag = "topbar-center-pill"
         val height = dp(if (lanePill) 28 else 32)
-        val fill = if (lanePill) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh
-        shell.background = DesktopCapsuleControls.capsuleDrawable(fill, height)
+        shell.background = DesktopCapsuleControls.capsuleDrawable(Color.TRANSPARENT, height)
         shell.clipToOutline = true
         root.addView(shell, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER).apply {
             if (lanePill) setMargins(dp(4), 0, dp(4), 0)
