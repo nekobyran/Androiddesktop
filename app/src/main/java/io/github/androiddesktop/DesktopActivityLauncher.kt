@@ -106,6 +106,11 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                         1,
                     )
                 }
+                val look = regionLook(SurfaceArea.Launcher, customization)
+                if (look.image != null) {
+                    background = wallpaperLayer(look, surfaceColor, effects.blurEnabled && look.blur, if (launcherIsFullscreen()) 0 else dp(30))
+                    clipToOutline = true
+                }
                 launcherPanelPadding(this)
                 isClickable = true
                 elevation = if (launcherIsFullscreen()) 0f else dp(30).toFloat()
@@ -1294,7 +1299,7 @@ private fun MainActivity.DesktopHost.ensureMobileDrawerBlurView(): BlurView? {
             val controller = blur.setupWith(desktopBlurTarget)
                 .setOverlayColor(Color.TRANSPARENT)
                 .setBlurEnabled(false)
-            controller.setBlurRadius(dp(customization.launcherBlurRadiusDp).toFloat())
+            controller.setBlurRadius(dp(WindowAppearanceStore(this).region(SurfaceArea.Launcher, customization).radiusDp).toFloat())
             mobileDrawerBlurController = controller
             val params = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1362,9 +1367,8 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
             launcherChromeBlurAnimator = null
             val mobile = customization.displayMode == DesktopDisplayMode.Android
             val launcherStyle = customization.launcherSurfaceStyle
-            // 移动抽屉固定高斯，不受桌面模式的 Solid / Transparent 影响。
-            val wantsBlur = enabled && customization.surfaces.blurEnabled && (mobile ||
-                (launcherStyle != DesktopSurfaceStyle.Transparent && launcherStyle != DesktopSurfaceStyle.Solid))
+            val look = WindowAppearanceStore(this).region(SurfaceArea.Launcher, customization)
+            val wantsBlur = enabled && customization.surfaces.blurEnabled && look.blur && look.image == null
             // 顶栏 / Dock 是 desktopBlurTarget 的兄弟视图，必须单独模糊，否则会锐利地浮在模糊背板之上。
             refreshLauncherBlurChromeViews()
             if (!mobile) hideMobileDrawerBlurView()
@@ -1382,7 +1386,7 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
                     glass.lensRadius = dp(if (windowGlass) 30 else 34).toFloat()
                 }
                 glass.setupWith(target, 1f, launcherStyle == DesktopSurfaceStyle.Acrylic)
-                    .setBlurRadius(dp(customization.launcherBlurRadiusDp).toFloat())
+                    .setBlurRadius(dp(look.radiusDp).toFloat())
                 if (windowGlass) {
                     val panel = launcherPanel
                     glass.elevation = panel.elevation
@@ -1442,7 +1446,7 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
             // The launcher must sample desktop icons along with the wallpaper.
             val source = desktopBlurTarget
             launcherEffectSource = source
-            val radius = (dp(customization.launcherBlurRadiusDp).toFloat() * styleScale).coerceAtLeast(1f)
+            val radius = (dp(look.radiusDp).toFloat() * styleScale).coerceAtLeast(1f)
             desktopBlurTarget.alpha = 1f
             if (wallpaperOnly) applyLauncherChromeBlur(null)
             fun backdrop(amount: Float) = RenderEffect.createBlurEffect(amount, amount, Shader.TileMode.CLAMP)

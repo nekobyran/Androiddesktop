@@ -53,6 +53,7 @@ class DesktopSettingsPanel(
     private val store: DesktopCustomizationStore,
         private val onCustomizationChanged: (DesktopCustomization) -> Unit,
     private val onPickWallpaper: () -> Unit,
+    private val onAddWallpaper: () -> Unit = onPickWallpaper,
     private val onExtractWallpaper: () -> Int? = { null },
     private val onManageWorkspaces: (() -> Unit)? = null,
     private val onWindowAdaptation: () -> Unit = {},
@@ -164,7 +165,6 @@ class DesktopSettingsPanel(
             refreshPairedDevices()
         }
     }
-    private var appearanceApp = WindowAppearanceStore.GLOBAL
     private var state = store.load()
     private var selectedCategory = Category.Account
     // The category actually on screen and its page. `selectedCategory` is written by the nav
@@ -1074,9 +1074,7 @@ class DesktopSettingsPanel(
     private fun addSurfaceControls(parent: LinearLayout) = with(parent) {
         val style = state.surfaces
         val defaults = DesktopCustomization.Default.surfaces
-        fun preview(next: PanelAppearance) {
-            for (i in 0 until childCount) (getChildAt(i) as? PreferenceRow)?.applyStyle(next)
-        }
+        fun preview(next: PanelAppearance) = parent.previewRows(next)
         fun commit(transform: PanelAppearance.() -> PanelAppearance) {
             update { copy(surfaces = surfaces.transform()) }
             preview(state.surfaces)
@@ -1085,10 +1083,10 @@ class DesktopSettingsPanel(
         addView(sliderRow(ui("背景不透明度"), style.backgroundOpacity, 0, 100, " %", defaults.backgroundOpacity,
             preview = { applyBackdrop(state.surfaces.copy(backgroundOpacity = it)) }
         ) { commit { copy(backgroundOpacity = it) } })
-        addView(toggleRow(ui("背景模糊"), null, style.blurEnabled, defaults.blurEnabled) { enabled ->
+        addView(toggleRow(ui("背景模糊"), ui("总开关，关闭后保留各项壁纸和模糊设置。"), style.blurEnabled, defaults.blurEnabled) { enabled ->
             commit { copy(blurEnabled = enabled) }
         })
-        addView(toggleRow(ui("全局窗口模糊"), ui("为终端、台前调度和支持透明背景的窗口启用模糊，文字与应用画面保持清晰。"),
+        addView(toggleRow(ui("全局窗口模糊"), ui("控制自有应用与台前调度窗口的模糊。每个窗口可在下方单独设置。"),
             style.globalBlurAll, defaults.globalBlurAll) { enabled ->
             commit { copy(globalBlurAll = enabled) }
         })
@@ -1098,27 +1096,20 @@ class DesktopSettingsPanel(
                 commit { copy(wallpaperOnly = enabled) }
             })
         }
-        addView(choiceRow(ui("启动动画背景"), listOf(true, false), state.launchBackgroundBlur,
-            { ui(if (it) "全局模糊" else "纯色") }, default = true) { blur ->
-            update { copy(launchBackgroundBlur = blur) }
-        })
-        addWindowAppearance(parent, state, mobileBuiltinApps(), appearanceApp,
-            select = { key -> appearanceApp = key },
-            pick = onPickWallpaper,
-            changed = { onCustomizationChanged(state) },
-        )
-        addBlurControls(parent, state)
+        addWindowAppearance(parent, state, mobileBuiltinApps(), onAddWallpaper) {
+            onCustomizationChanged(state)
+        }
+        addView(currentWallpaperStrip())
+        if (Build.VERSION.SDK_INT >= 31) {
+            addView(sliderRow(ui("壁纸模糊半径"), state.wallpaperBlurRadiusDp, 0, 40, " dp", 0) {
+                update { copy(wallpaperBlurRadiusDp = it) }
+            })
+        }
         addSurfaceMaterials(parent, state) { anchor ->
             renderCategory(Category.Appearance, animate = false, anchor = anchor)
         }
         addOverviewPaper(parent)
-        addView(sectionHeader(ui("终端背景")))
-        addView(sliderRow(ui("终端背景不透明度"), state.terminalBackgroundOpacity, 0, 100, "%", default = DesktopCustomization.Default.terminalBackgroundOpacity) {
-            update { copy(terminalBackgroundOpacity = it) }
-        })
-        addView(toggleRow(ui("模拟透明背景"), ui("开启后终端背景透出桌面壁纸"), state.terminalTransparentBackground, default = DesktopCustomization.Default.terminalTransparentBackground) {
-            update { copy(terminalTransparentBackground = it) }
-        })
+        addTerminalBackground(parent, state)
         addView(actionRow(ui("桌面壁纸"), ui("图片、视频与轮换"), R.drawable.ic_wallpaper_24) { openPage("Wallpaper") })
         addStudioSettings(parent, "Global")
         addView(sectionHeader(ui("形状与表面")))
@@ -1816,7 +1807,7 @@ class DesktopSettingsPanel(
         addView(toggleRow(ui("概览壁纸"), ui("在工作区概览中显示独立的壁纸层"), paper.enabled, defaults.enabled) {
             change(true) { copy(enabled = it) }
         })
-        if (!paper.enabled) return@with
+        addView(sliderRow(ui("概览壁纸模糊"), paper.blur, 0, 100, "%", defaults.blur) { change { copy(blur = it) } })
         addView(toggleRow(ui("跟随桌面壁纸"), ui("同步桌面图片、轮换、视频和网页。动态壁纸沿用桌面缩放。"), paper.follow, defaults.follow) {
             change(true) { copy(follow = it) }
         })
@@ -1838,10 +1829,10 @@ class DesktopSettingsPanel(
                 change(true) { copy(screens = screens - key) }
             })
         }
-        if (!paper.follow) {
+        run {
             val images = wallpaperCandidateIds().filter { WallpaperSourceKind.of(it) == WallpaperSourceKind.Image }
-            addView(wallpaperSelectionStrip(ui("概览背景图片"), setOfNotNull(selected.source), false, candidates = images) { id ->
-                change(true) { choose(key, image = id) }
+            addView(wallpaperSelectionStrip(ui("概览背景图片"), if (paper.follow) setOf(WINDOW_DESKTOP) else setOfNotNull(selected.source), false, candidates = listOf(WINDOW_DESKTOP) + images) { id ->
+                change(true) { if (id == WINDOW_DESKTOP) copy(enabled = true, follow = true) else choose(key, image = id).copy(enabled = true, follow = false) }
             })
             addView(actionRow(ui("管理壁纸图片"), ui("在壁纸设置中添加本地图片")) { openPage(Category.Wallpaper.name) })
         }

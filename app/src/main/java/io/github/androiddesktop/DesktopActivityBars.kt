@@ -487,7 +487,8 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
 
         val style = customization.bottomBarSurfaceStyle
         val effects = customization.surfaces
-        val blurEnabled = effects.blurEnabled && effects.globalBlurAll && style.blurred
+        val look = WindowAppearanceStore(this).region(SurfaceArea.Bottom, customization)
+        val blurEnabled = effects.blurEnabled && look.blur && look.image == null
         val requestedAlpha = effects.alpha(customization.bottomBarOpacityPercent)
         val surfaceColor = when (style) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.58f).toInt().coerceIn(0, 255))
@@ -506,7 +507,8 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
                 clipToOutline = true
                 clipChildren = true
                 elevation = dp(Material3Tokens.ElevationLevel4Dp).toFloat()
-                background = Material3Tokens.surface(if (blurEnabled) Color.TRANSPARENT else surfaceColor, scaled(15), borderColor, 1)
+                background = if (look.image != null) wallpaperLayer(look, surfaceColor, effects.blurEnabled && look.blur, scaled(15))
+                    else Material3Tokens.surface(if (blurEnabled) Color.TRANSPARENT else surfaceColor, scaled(15), borderColor, 1)
                 if (blurEnabled) {
                     val target = if (effects.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
                     if (style == DesktopSurfaceStyle.Liquid) {
@@ -515,7 +517,7 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
                         studioOpacity = requestedAlpha / 255f
                     }
                     val blurController = setupWith(target, 1f, style == DesktopSurfaceStyle.Acrylic).setOverlayColor(surfaceColor)
-                    blurController.setBlurRadius(scaled(if (style == DesktopSurfaceStyle.Acrylic) 30 else 22).toFloat())
+                    blurController.setBlurRadius(scaled(look.radiusDp).toFloat())
                 }
                 val thickness = scaled(if (vertical) 58 else 56).coerceAtLeast(dp(if (vertical) 58 else 56))
                 addView(

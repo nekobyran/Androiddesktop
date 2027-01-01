@@ -27,55 +27,12 @@ internal fun ImageView.showWallpaperPreview(
     }
     val placeholder = ColorDrawable(Material3Tokens.SurfaceContainer)
     setImageDrawable(placeholder)
-    val uri = Uri.parse(id)
     val edge = (edgeDp * resources.displayMetrics.density).roundToInt()
     val app = context.applicationContext
-    val resolver = app.contentResolver
-    CoreIoDispatcher.execute {
-        var html = false
-        val bitmap = try {
-            val mime = if (uri.scheme == "content") resolver.getType(uri) else null
-            when (WallpaperSourceKind.of(id, mime)) {
-                WallpaperSourceKind.Video -> {
-                    val video = MediaMetadataRetriever()
-                    try {
-                        video.setDataSource(app, uri)
-                        if (Build.VERSION.SDK_INT >= 27) {
-                            video.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge)
-                        } else video.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    } finally {
-                        video.release()
-                    }
-                }
-                WallpaperSourceKind.Html -> {
-                    html = true
-                    null
-                }
-                WallpaperSourceKind.Image -> if (Build.VERSION.SDK_INT >= 28) {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
-                        val longest = maxOf(info.size.width, info.size.height)
-                        if (longest > edge) decoder.setTargetSampleSize(longest / edge)
-                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    }
-                } else {
-                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-                    options.inJustDecodeBounds = false
-                    while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize >= edge * 2) {
-                        options.inSampleSize *= 2
-                    }
-                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-                }
-            }
-        } catch (error: IOException) {
-            android.util.Log.w("WallpaperPreview", "无法解码预览文件", error)
-            null
-        } catch (error: RuntimeException) {
-            android.util.Log.w("WallpaperPreview", "无法读取本地壁纸预览，${error.javaClass.simpleName}")
-            null
-        }
-        post {
-            if (drawable !== placeholder) return@post
+    val key = id to edge
+    val waiting = previews[key]
+    val applyImage: (android.graphics.Bitmap?, Boolean) -> Unit = { bitmap, html ->
+        if (drawable === placeholder) {
             if (bitmap != null) {
                 setImageDrawable(BitmapDrawable(resources, bitmap).apply { isFilterBitmap = false })
             } else if (onFailure != null) {
@@ -91,4 +48,68 @@ internal fun ImageView.showWallpaperPreview(
             }
         }
     }
+    if (waiting != null) {
+        waiting.add(applyImage)
+        return
+    }
+    previews[key] = mutableListOf(applyImage)
+    CoreIoDispatcher.execute {
+        decodeWallpaperFrame(app, id, edge) { bitmap, html ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                previews.remove(key)?.forEach { it(bitmap, html) }
+            }
+        }
+    }
+}
+
+private val previews = mutableMapOf<Pair<String, Int>, MutableList<(android.graphics.Bitmap?, Boolean) -> Unit>>()
+
+internal fun decodeWallpaperFrame(
+    app: android.content.Context, id: String, edge: Int, ready: (android.graphics.Bitmap?, Boolean) -> Unit,
+) {
+    val uri = Uri.parse(id)
+    val resolver = app.contentResolver
+    var html = false
+    val bitmap = try {
+        val mime = if (uri.scheme == "content") resolver.getType(uri) else null
+        when (WallpaperSourceKind.of(id, mime)) {
+            WallpaperSourceKind.Video -> {
+                val video = MediaMetadataRetriever()
+                try {
+                    video.setDataSource(app, uri)
+                    if (Build.VERSION.SDK_INT >= 27) {
+                        video.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge)
+                    } else video.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } finally {
+                    video.release()
+                }
+            }
+            WallpaperSourceKind.Html -> {
+                html = true
+                null
+            }
+            WallpaperSourceKind.Image -> if (Build.VERSION.SDK_INT >= 28) {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                    val longest = maxOf(info.size.width, info.size.height)
+                    if (longest > edge) decoder.setTargetSampleSize(longest / edge)
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                options.inJustDecodeBounds = false
+                while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize >= edge * 2) {
+                    options.inSampleSize *= 2
+                }
+                resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            }
+        }
+    } catch (error: IOException) {
+        android.util.Log.w("WallpaperPreview", "无法解码预览文件", error)
+        null
+    } catch (error: RuntimeException) {
+        android.util.Log.w("WallpaperPreview", "无法读取本地壁纸预览，${error.javaClass.simpleName}")
+        null
+    }
+    ready(bitmap, html)
 }

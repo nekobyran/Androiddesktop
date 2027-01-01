@@ -323,6 +323,57 @@ class DesktopTopBarRuntimeTest {
     }
 
     @Test
+    fun detailedBackgrounds() = withIslandDesktop { activity, _, _ ->
+        val host = activity.widgetOwner
+        val store = WindowAppearanceStore(activity)
+        val top = SurfaceArea.Top
+        val old = store.region(top, host.customization)
+        val custom = store.overrides(top.key)
+        val dock = store.region(SurfaceArea.Dock, host.customization)
+        lateinit var panel: DesktopSettingsPanel
+        onMain {
+            host.addWindow(host.settingsApp(), DisplayMode.PlaceholderSurface, "外观", allowDuplicate = true)
+            panel = host.settingsPanels.values.last()
+            panel.openPage("Appearance")
+        }
+        fun group(key: String) = panel.findViewWithTag<ViewGroup>("appearance-" + key)
+        await("area list") { onMainValue { (group(top.key)?.width ?: 0) > 0 } }
+        try {
+            onMain {
+                val keys = SurfaceArea.entries.map { it.key } + host.builtinDesktopApps().map { it.packageName } + listOf("", STAGE_PACKAGE)
+                for (key in keys.distinct()) {
+                    val controls = requireNotNull(group(key)) { key }.descendants.toList()
+                    assertTrue(key, controls.any { it is android.widget.HorizontalScrollView })
+                    assertTrue(key, controls.any { it is android.widget.CompoundButton })
+                    assertTrue(key, controls.any { it is SettingsSlider })
+                }
+                val strip = group(top.key).descendants.filterIsInstance<android.widget.HorizontalScrollView>().first()
+                (strip.getChildAt(0) as ViewGroup).getChildAt(1).performClick()
+                group(top.key).descendants.filterIsInstance<android.widget.CompoundButton>().first().performClick()
+            }
+            await("independent settings") { onMainValue {
+                val current = WindowAppearanceStore(activity).region(top, host.customization)
+                current.image == BUILT_IN_WALLPAPER_ID && current.blur != old.blur &&
+                    store.region(SurfaceArea.Dock, host.customization) == dock && group(top.key).height > 0 &&
+                    !group(top.key).isLayoutRequested
+            } }
+            onMain {
+                val view = group(top.key)
+                val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(image)
+                canvas.drawColor(Material3Tokens.Surface)
+                view.draw(canvas)
+                java.io.File(activity.filesDir, "appearance-top.png").outputStream().use {
+                    check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+                image.recycle()
+            }
+        } finally {
+            if (custom) store.save(top.key, old) else store.reset(top.key)
+        }
+    }
+
+    @Test
     fun liveInboxDelivery() = withIslandDesktop { activity, _, controller ->
         val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
         onMain { bar.findViewWithTag<View>("topbar-Notifications").performClick() }

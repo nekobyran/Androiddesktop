@@ -12,13 +12,13 @@ import android.widget.LinearLayout
 private fun View.dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
 // Nyxuri 31d080c, NexusPageBase and ConnectedRect. Hidden rows do not break groups.
-internal class PreferenceList(context: Context) : LinearLayout(context) {
+internal class PreferenceList(context: Context, private val nested: Boolean = false) : LinearLayout(context) {
     init { orientation = VERTICAL }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val extra = (MeasureSpec.getSize(widthMeasureSpec) - dp(800)) / 2
         val inset = maxOf(dp(28), extra)
-        setPadding(inset, dp(12), inset, dp(16))
+        if (nested) setPadding(0, dp(6), 0, dp(6)) else setPadding(inset, dp(12), inset, dp(16))
         var previous: PreferenceRow? = null
         for (index in 0 until childCount) {
             val child = getChildAt(index)

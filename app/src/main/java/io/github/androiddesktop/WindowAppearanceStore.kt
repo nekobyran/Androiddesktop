@@ -15,6 +15,28 @@ internal class WindowAppearanceStore(context: Context) {
         "androiddesktop.customization.v1", Context.MODE_PRIVATE,
     )
 
+    fun overrides(key: String) = prefs.contains(prefix(key) + "blur")
+
+    fun region(area: SurfaceArea, state: DesktopCustomization): WindowLook {
+        if (overrides(area.key)) return resolve(area.key)
+        return when (area) {
+            SurfaceArea.Top -> WindowLook(blur = state.finderSurfaceStyle.blurred, radiusDp = state.finderBlurRadiusDp)
+            SurfaceArea.Panel -> WindowLook(radiusDp = state.finderBlurRadiusDp)
+            SurfaceArea.Dock -> WindowLook(blur = state.dockSurfaceStyle.blurred, radiusDp = state.dockBlurRadiusDp)
+            SurfaceArea.Bottom -> WindowLook(blur = state.bottomBarSurfaceStyle.blurred)
+            SurfaceArea.Launcher -> WindowLook(
+                blur = state.displayMode == DesktopDisplayMode.Android || state.launcherSurfaceStyle.blurred,
+                radiusDp = state.launcherBlurRadiusDp,
+            )
+            SurfaceArea.Dialog -> WindowLook(blur = prefs.getBoolean(DIALOG_BLUR, true))
+            SurfaceArea.Start -> WindowLook()
+            SurfaceArea.Startup -> WindowLook(blur = state.launchBackgroundBlur)
+            SurfaceArea.Title -> WindowLook(blur = state.windowTitleBarBlurEnabled, radiusDp = state.windowTitleBarBlurRadiusDp)
+            SurfaceArea.Resize -> WindowLook(blur = state.resizeTrigger.blur, radiusDp = 5)
+            SurfaceArea.Selection -> resolve(GLOBAL)
+        }
+    }
+
     fun resolve(packageName: String): WindowLook {
         val local = prefix(packageName)
         // Saving blur also marks an explicit override when the image is null.
@@ -25,12 +47,6 @@ internal class WindowAppearanceStore(context: Context) {
             blur = prefs.getBoolean(key + "blur", true),
             radiusDp = prefs.getInt(key + "radius", 22),
         )
-    }
-
-    fun dialogBlur(): Boolean = prefs.getBoolean(DIALOG_BLUR, true)
-
-    fun setDialogBlur(value: Boolean) {
-        prefs.edit().putBoolean(DIALOG_BLUR, value).publish()
     }
 
     fun save(packageName: String, look: WindowLook) {
@@ -45,6 +61,7 @@ internal class WindowAppearanceStore(context: Context) {
     fun reset(packageName: String) {
         val key = prefix(packageName)
         prefs.edit()
+            .apply { if (packageName == SurfaceArea.Dialog.key) remove(DIALOG_BLUR) }
             .remove(key + "image")
             .remove(key + "blur")
             .remove(key + "radius")

@@ -121,7 +121,8 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             val style = customization.dockSurfaceStyle
             val effects = customization.surfaces
             val target = if (effects.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
-            val blurEnabled = effects.blurEnabled && style.blurred
+            val look = WindowAppearanceStore(this).region(SurfaceArea.Dock, customization)
+            val blurEnabled = effects.blurEnabled && look.blur && look.image == null
             val requestedAlpha = effects.alpha(customization.dockOpacityPercent)
             val surfaceColor = when (style) {
                 DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.52f).toInt().coerceIn(0, 255))
@@ -345,12 +346,13 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                         shadowOutside = true
                         studioOpacity = requestedAlpha / 255f
                     }
-                    val blur = dp(customization.dockBlurRadiusDp) * if (style == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
+                    val blur = dp(look.radiusDp) * if (style == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
                     setupWith(target, 1f, style == DesktopSurfaceStyle.Acrylic)
                         .setOverlayColor(surfaceColor).setBlurRadius(blur)
                 }
             } else FrameLayout(this).apply {
-                background = Material3Tokens.surface(surfaceColor, 0)
+                background = if (look.image != null) wallpaperLayer(look, surfaceColor, effects.blurEnabled && look.blur)
+                    else Material3Tokens.surface(surfaceColor, 0)
             }
             dockGlass = DockMagnifyingSurface(
                 dockSurface, customization.activeDockDirection, radius, borderColor,

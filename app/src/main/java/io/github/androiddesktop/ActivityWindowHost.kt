@@ -56,6 +56,14 @@ internal class ActivityWindowHost(private val activity: Activity) : DesktopMater
             dialogStyle = true, title = spec.title.toString(),
             chromeStyle = DesktopWindowChromeStyle.TitleBar,
         )
+        val config = DesktopCustomizationStore(activity).load()
+        val look = WindowAppearanceStore(activity).region(SurfaceArea.Dialog, config)
+        val blur = config.surfaces.blurEnabled && look.blur
+        if (look.image != null) {
+            content.background = content.wallpaperLayer(look, Material3Tokens.SurfaceContainerHigh,
+                blur, DesktopShape.px(activity))
+            content.clipToOutline = true
+        }
         frame.setContent(content)
         val resize = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if (r - l != or - ol || b - t != ob - ot) frame.applyWindowBounds(frame.currentBounds(), false)

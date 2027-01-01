@@ -81,15 +81,23 @@ internal class AppWindowDialog(private val context: Context, private val platfor
             desktop = null
             val dialog = if (platform) platformDialog() else materialDialog()
             mobile = dialog
-            if (android.os.Build.VERSION.SDK_INT >= 31 &&
+            val config = DesktopCustomizationStore(context).load()
+            val look = WindowAppearanceStore(context).region(SurfaceArea.Dialog, config)
+            if (look.image != null) {
+                dialog.window?.decorView?.let { decor ->
+                    decor.background = decor.wallpaperLayer(look, Material3Tokens.SurfaceContainer,
+                        config.surfaces.blurEnabled && look.blur, (24 * context.resources.displayMetrics.density).toInt())
+                    decor.clipToOutline = true
+                }
+            } else if (android.os.Build.VERSION.SDK_INT >= 31 &&
                 context.getSystemService(android.view.WindowManager::class.java)?.isCrossWindowBlurEnabled == true &&
-                WindowAppearanceStore(context).dialogBlur()
+                look.blur
             ) {
-                val style = DesktopCustomizationStore(context).load().surfaces
+                val style = config.surfaces
                 if (style.blurEnabled) dialog.window?.apply {
                     addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                     attributes = attributes.apply {
-                        setBlurBehindRadius((22 * context.resources.displayMetrics.density).toInt())
+                        setBlurBehindRadius((look.radiusDp * context.resources.displayMetrics.density).toInt())
                     }
                 }
             }

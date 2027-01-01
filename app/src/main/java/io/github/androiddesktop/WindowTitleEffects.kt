@@ -111,7 +111,7 @@ internal class WindowTitleEffects(
 
     fun setEffects(blur: Boolean, radiusDp: Int, reflection: Boolean) {
         blurEnabled = blur
-        blurRadiusDp = radiusDp.coerceIn(4, 32)
+        blurRadiusDp = radiusDp.coerceIn(1, 40)
         reflectionEnabled = reflection
         updateContentRecording()
         applyRenderEffect()

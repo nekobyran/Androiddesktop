@@ -37,10 +37,12 @@ internal class DesktopStartSurface(private val host: MainActivity.DesktopHost) :
 
     init {
         val style = host.customization.surfaces
-        val blur = style.blurEnabled && style.globalBlurAll
+        val look = regionLook(SurfaceArea.Start, host.customization)
+        val blur = style.blurEnabled && look.blur && look.image == null
         val surface = Material3Tokens.SurfaceContainerHigh
         val border = ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 35)
-        background = Material3Tokens.surface(if (blur) Color.TRANSPARENT else surface, dp(12), border, 1)
+        background = if (look.image != null) wallpaperLayer(look, surface, style.blurEnabled && look.blur, dp(12))
+            else Material3Tokens.surface(if (blur) Color.TRANSPARENT else surface, dp(12), border, 1)
         clipToOutline = true
         elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
         visibility = GONE
@@ -48,7 +50,7 @@ internal class DesktopStartSurface(private val host: MainActivity.DesktopHost) :
         if (blur) {
             val target = if (style.wallpaperOnly) host.shellLayoutState.wallpaperBlurTarget else host.desktopBlurTarget
             addView(CroppedBlurView(context).apply {
-                val radius = dp(22).toFloat()
+                val radius = dp(look.radiusDp).toFloat()
                 setupWith(target, 1f, false).setOverlayColor(ColorUtils.setAlphaComponent(surface, style.alpha(66)))
                     .setBlurRadius(if (android.os.Build.VERSION.SDK_INT < 31) minOf(25f, radius) else radius)
             }, LayoutParams(-1, -1))

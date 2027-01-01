@@ -25,7 +25,8 @@ internal fun topBarPanelSurface(
     corner: Float,
 ): View {
     val style = config.finderSurfaceStyle
-    if (!config.surfaces.blurEnabled) return View(context).apply {
+    val look = WindowAppearanceStore(context).region(SurfaceArea.Panel, config)
+    if ((!config.surfaces.blurEnabled || !look.blur) && look.image == null) return View(context).apply {
         background = android.graphics.drawable.GradientDrawable().also { Material3Tokens.stylePanel(it) }
     }
     val opacity = when (style) {
@@ -37,6 +38,9 @@ internal fun topBarPanelSurface(
     }
     val tint = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer,
         (config.surfaces.alpha(config.finderOpacityPercent) * opacity).roundToInt())
+    if (look.image != null) return View(context).apply {
+        background = wallpaperLayer(look, tint, config.surfaces.blurEnabled && look.blur)
+    }
     return CroppedBlurView(context).apply {
         tag = "topbar-panel-blur"
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -46,7 +50,7 @@ internal fun topBarPanelSurface(
             studioOpacity = config.finderOpacityPercent / 100f
         }
         val acrylic = style == DesktopSurfaceStyle.Acrylic
-        val radius = config.finderBlurRadiusDp * resources.displayMetrics.density * if (acrylic) 1.25f else 1f
+        val radius = look.radiusDp * resources.displayMetrics.density * if (acrylic) 1.25f else 1f
         setupWith(target, 1f, acrylic).setOverlayColor(tint).setBlurRadius(radius)
     }
 }
