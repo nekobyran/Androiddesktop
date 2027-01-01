@@ -1807,6 +1807,9 @@ class DesktopSettingsPanel(
     }
 
     private fun buildWindowSettings(parent: LinearLayout) = with(parent) {
+        addView(choiceRow(ui("窗口管理方式"), DesktopWindowMode.entries, state.windowMode, ::windowModeLabel, default = DesktopCustomization.Default.windowMode) {
+            update { copy(windowMode = it) }
+        })
         if (state.displayMode == DesktopDisplayMode.Desktop) {
             addView(sectionHeader(ui("niri 工作区")))
             onManageWorkspaces?.let { manage ->
@@ -1839,9 +1842,6 @@ class DesktopSettingsPanel(
             addFocusRingSettings(this, state.focusRing)
             addView(sectionHeader(ui("布局与动画")))
         }
-        addView(choiceRow(ui("窗口管理方式"), DesktopWindowMode.entries, state.windowMode, ::windowModeLabel, default = DesktopCustomization.Default.windowMode) {
-            update { copy(windowMode = it) }
-        })
         addView(choiceRow(ui("窗口弹出动画"), DesktopWindowTransitionStyle.entries, state.windowOpenAnimation, ::windowTransitionLabel, default = DesktopCustomization.Default.windowOpenAnimation) {
             update { copy(windowOpenAnimation = it) }
         })
@@ -2860,7 +2860,7 @@ class DesktopSettingsPanel(
     }
     private fun windowModeLabel(value: DesktopWindowMode): String = when (value) {
         DesktopWindowMode.Rules -> ui("niri 滚动平铺")
-        DesktopWindowMode.Freeform -> ui("自由")
+        DesktopWindowMode.Freeform -> ui("自由窗口")
     }
 
     private fun privilegeChannelLabel(value: DesktopPrivilegeChannel): String =

@@ -1,5 +1,8 @@
 package io.github.androiddesktop
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.ComponentName
@@ -56,6 +59,10 @@ internal class DesktopLiveIsland(
     private val touchHost = FrameLayout(activity)
     private val pill = LinearLayout(activity)
     private val pageHost = FrameLayout(activity)
+    private val idleFace = FrameLayout(activity)
+    private var leaving: View? = null
+    private var leavingKey: Any? = null
+    private var faceKey: Any? = null
     private val signals = NyxuriIslandSignals(activity, handler) { render() }
     private var activeWidth = 0
     private var lastWheel = -200L
@@ -199,6 +206,7 @@ internal class DesktopLiveIsland(
     fun dispose() {
         if (disposed) return
         disposed = true
+        AppMotion.cancel(pageHost)
         handler.removeCallbacksAndMessages(null)
         if (activeSessionsListenerRegistered) {
             runCatching { mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener) }
@@ -259,12 +267,12 @@ internal class DesktopLiveIsland(
         root.addView(shell, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER).apply {
             if (lanePill) setMargins(dp(4), 0, dp(4), 0)
         })
-        shell.addView(clock, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER))
+        idleFace.addView(clock, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER))
         val badges = LinearLayout(activity).apply {
             addView(mediaBadge)
             addView(recordingBadge)
         }
-        shell.addView(badges, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+        idleFace.addView(badges, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24), Gravity.END or Gravity.CENTER_VERTICAL).apply {
             marginEnd = dp(10)
         })
         mediaBadge.visibility = View.GONE
@@ -291,10 +299,7 @@ internal class DesktopLiveIsland(
         pill.gravity = Gravity.CENTER_VERTICAL
         pill.background = DesktopCapsuleControls.capsuleRipple(activity, Color.TRANSPARENT, height)
         pill.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        touchHost.visibility = View.GONE
-        touchHost.isClickable = true
-        touchHost.isFocusable = true
-        touchHost.isLongClickable = true
+        pageHost.addView(idleFace)
         touchHost.setOnClickListener { if (displayedPage != null) openCurrentPage() }
         touchHost.setOnContextClickListener {
             if (displayedPage !is PageRef.Notice) false else {
@@ -317,7 +322,8 @@ internal class DesktopLiveIsland(
                 }
             }
         }
-        touchHost.setOnTouchListener { target, event -> handlePillTouch(target, event) }
+        touchHost.setOnTouchListener { target, event -> activeWidth > 0 && handlePillTouch(target, event) }
+        setActivityControls(false)
         touchHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateInlineControls() }
 
         pageHost.clipChildren = true
@@ -364,7 +370,7 @@ internal class DesktopLiveIsland(
             displayedPage = null
             inlineSignature = key
             nextPageButton.visibility = View.GONE
-            installFace(row, dp(if (battery) 170 else 132))
+            installFace(row, dp(if (battery) 170 else 132), key, 1)
         }
         levelValue?.text = value
         touchHost.contentDescription = "${face.label} $value"
@@ -692,10 +698,10 @@ internal class DesktopLiveIsland(
         val index = faces.indexOf(displayedPage).coerceAtLeast(0)
         manualPage = faces[(index + step + faces.size) % faces.size]
         forceIdle = manualPage == null
-        render()
+        render(step)
     }
 
-    private fun render() {
+    private fun render(direction: Int? = null) {
         if (disposed) return
         val pinned = manualPage?.takeIf { pageExists(it) }
         if (pinned == null) manualPage = null
@@ -716,12 +722,9 @@ internal class DesktopLiveIsland(
             if (activeWidth == 0) return
             displayedPage = null
             inlineSignature = ""
-            pageHost.removeAllViews()
             clearInlineReferences()
-            touchHost.visibility = View.GONE
-            clock.visibility = View.VISIBLE
-            activeWidth = 0
-            root.requestLayout()
+            touchHost.contentDescription = null
+            installFace(idleFace, 0, null, direction ?: -1)
             return
         }
         val signature = when (ref) {
@@ -748,20 +751,68 @@ internal class DesktopLiveIsland(
             PageRef.Media -> mediaWidth
             PageRef.Recording -> dp(176)
         }
-        installFace(page, width)
+        installFace(page, width, ref, direction ?: 1)
         updateInlineControls()
     }
 
-    private fun installFace(page: View, width: Int) {
-        if (pageHost.hasFocus()) touchHost.requestFocus()
-        clock.visibility = View.GONE
-        mediaBadge.visibility = View.GONE
-        recordingBadge.visibility = View.GONE
+    private fun setActivityControls(active: Boolean) {
+        touchHost.isClickable = active
+        touchHost.isLongClickable = active
+        touchHost.isContextClickable = active
+        touchHost.isFocusable = active
+    }
+
+    private fun installFace(page: View, width: Int, key: Any?, direction: Int) {
+        setActivityControls(width > 0)
+        if (pageHost.hasFocus()) (if (width > 0) touchHost else clock).requestFocus()
         nextPageButton.visibility = View.GONE
-        touchHost.visibility = View.VISIBLE
         activeWidth = width
-        pageHost.removeAllViews()
-        pageHost.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.requestLayout()
+        val old = pageHost.getChildAt(0)
+        val previousKey = faceKey
+        faceKey = key
+        val returning = leaving?.takeIf { leavingKey == key }
+        val incomingAlpha = returning?.alpha ?: 0f
+        val incomingX = returning?.translationX ?: (dp(16) * direction).toFloat()
+        val outgoingAlpha = old.alpha
+        val outgoingX = old.translationX
+        AppMotion.cancel(pageHost)
+        val animate = key != previousKey && pageHost.isLaidOut && !AppMotion.reducedMotion(activity)
+        // Keep the departing view drawable but remove it from hit testing and accessibility.
+        if (animate) pageHost.startViewTransition(old)
+        pageHost.removeView(old)
+        pageHost.addView(page)
+        if (!animate) {
+            page.alpha = 1f
+            page.translationX = 0f
+            return
+        }
+        leaving = old
+        leavingKey = previousKey
+        page.alpha = incomingAlpha
+        page.translationX = incomingX
+        val exitX = (-dp(10) * direction).toFloat()
+        AppMotion.start(pageHost, ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = MotionTokens.ContentSwitchMs
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                val fade = MotionTokens.EaseOut.getInterpolation(it.animatedFraction)
+                val slide = MotionTokens.Underdamped.getInterpolation(it.animatedFraction)
+                old.alpha = outgoingAlpha * (1f - fade)
+                old.translationX = outgoingX + (exitX - outgoingX) * slide
+                page.alpha = incomingAlpha + (1f - incomingAlpha) * fade
+                page.translationX = incomingX * (1f - slide)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    pageHost.endViewTransition(old)
+                    leaving = null
+                    leavingKey = null
+                    page.alpha = 1f
+                    page.translationX = 0f
+                }
+            })
+        })
     }
 
     private fun clearInlineReferences() {
@@ -800,7 +851,7 @@ internal class DesktopLiveIsland(
         holdUntilMs = 0L
         forceIdle = false
         manualPage = refs[(index + direction + refs.size) % refs.size]
-        render()
+        render(direction)
     }
 
     private fun openLongPressAction() {
