@@ -67,7 +67,7 @@ class DesktopSettingsPanel(
     private val mobileBuiltinApps: () -> List<DesktopApp> = { emptyList() },
     private val onMobileBuiltinVisibilityChanged: () -> Unit = {},
     private val onAddMobileBuiltin: (DesktopApp) -> Unit = {},
-    private val onBackdrop: (PanelAppearance) -> Unit = {},
+    internal var onBackdrop: (PanelAppearance) -> Unit = {},
     private val onCursorPreview: (DesktopCursor) -> Unit = {},
     internal val onManagePlugins: (() -> Unit)? = null,
     internal val onSelectPlugin: (((android.net.Uri, String) -> Unit) -> Unit)? = null,

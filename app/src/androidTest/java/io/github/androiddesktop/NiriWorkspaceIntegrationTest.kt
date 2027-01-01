@@ -1050,7 +1050,8 @@ class NiriWorkspaceIntegrationTest {
                         setContent(content)
                         workspace.addView(this, FrameLayout.LayoutParams(-1, -1))
                     }
-                    frame(10, split(android.graphics.Color.RED))
+                    val lower = frame(10, split(android.graphics.Color.RED))
+                    SettingsBackdrop(lower, wallpaper, icons, workspace, 10).apply(null, true, 10, false)
                     surface = FrameLayout(activity)
                     top = frame(11, surface)
                     backdrop = SettingsBackdrop(surface, wallpaper, icons, workspace, 11) {

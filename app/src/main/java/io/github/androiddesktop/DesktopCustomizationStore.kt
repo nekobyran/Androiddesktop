@@ -207,7 +207,7 @@ data class PanelAppearance(
     val borderOpacity: Int = 35,
     val backgroundOpacity: Int = 100,
     val blurEnabled: Boolean = true,
-    val wallpaperOnly: Boolean = true,
+    val wallpaperOnly: Boolean = false,
     val globalBlurAll: Boolean = true,
 ) {
     fun alpha(localPercent: Int = 100): Int =
