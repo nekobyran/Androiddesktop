@@ -187,6 +187,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
                 onCursorPreview = { (rootLayer as? DesktopPointerRoot)?.configure(it) },
                 onPickWallpaper = { pickDesktopWallpaper() },
+                onAddWallpaper = { pickDesktopWallpaper(append = true) },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
                 onManageWorkspaces = { showWorkspaceManager(this, windowManagementState.spaces) },
                 onWindowAdaptation = ::updateWindowAdaptation,
@@ -749,10 +750,10 @@ private fun MainActivity.DesktopHost.bindWindowBackdrop(
     val frameAlpha = frame.background.alpha
     val update: (DesktopCustomization) -> Unit = { state ->
         val style = state.surfaces
-        val look = if (dialog) null else store.resolve(packageName)
-        val blur = style.blurEnabled && (look?.let { style.globalBlurAll && it.blur } ?: store.dialogBlur())
-        val radius = look?.radiusDp ?: 22
-        val enabled = look?.image != null || (blur && radius > 0)
+        val look = if (dialog) store.region(SurfaceArea.Dialog, state) else store.resolve(packageName)
+        val blur = style.blurEnabled && (dialog || style.globalBlurAll) && look.blur
+        val radius = look.radiusDp
+        val enabled = look.image != null || blur
         val opacity = style.backgroundOpacity.coerceAtMost(78)
         val alpha = opacity * 255 / 100
         val terminal = state.terminalAppearance()
@@ -762,7 +763,7 @@ private fun MainActivity.DesktopHost.bindWindowBackdrop(
         )
         val clearHost = panel is TerminalPanel && terminal.transparentBackground
         frame.background.alpha = if (clearHost) 0 else frameAlpha
-        backdrop.apply(look?.image, blur, radius, style.wallpaperOnly)
+        backdrop.apply(look.image, blur, radius, style.wallpaperOnly)
         surface?.background?.alpha = when {
             clearHost -> 0
             !enabled -> 255
@@ -779,7 +780,7 @@ private fun MainActivity.DesktopHost.bindWindowBackdrop(
         when (panel) {
             is TabbedFileManagerPanel -> panel.setPageBackgroundAlpha(if (enabled) alpha else 255)
             is SelfOfficeWindowPanel -> panel.setWindowBackdrop(enabled)
-            is NekoAgentPanel -> panel.setWindowBackdrop(enabled, alpha, look?.image)
+            is NekoAgentPanel -> panel.setWindowBackdrop(enabled, alpha, look.image)
             is AswRfbView -> panel.showWindowBackdrop = enabled
             is TerminalPanel -> panel.updateAppearance(if (enabled) blurredTerminal else terminal)
             is IdePanel -> panel.setWindowBackdrop(enabled, if (enabled) blurredTerminal else TerminalAppearance())
@@ -885,11 +886,6 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
                 }
             }
         }
-        setTitleBarEffects(
-            customization.windowTitleBarBlurEnabled,
-            customization.windowTitleBarBlurRadiusDp,
-            customization.windowTitleBarReflectionEnabled,
-        )
     }
 }
 
@@ -937,7 +933,7 @@ internal fun MainActivity.DesktopHost.attachManagedWindow(id: Int, frame: Border
     with(hostActivity) {
         windowManagementState.spaces.apply { assigned[id] = current }
         columnViews[id] = frame
-        frame.setResizeTrigger(customization.resizeTrigger)
+        frame.applyWindowRegions(customization)
         windowLayer.addView(
             frame,
             FrameLayout.LayoutParams(initialBounds.width(), initialBounds.height()).apply {

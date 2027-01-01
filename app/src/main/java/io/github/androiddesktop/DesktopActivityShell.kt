@@ -38,6 +38,7 @@ internal class DesktopActivityShellState {
     var wallpaperThemeRecreatePosted = false
     var wallpaperPickerGeneration = 0
     var windowAppearanceRevision = -1L
+    var launcherLook: WindowLook? = null
 }
 
 /** 调试目标只消费一次：启动后自动打开一次，后续点击桌面图标不再被它抢前台。 */
@@ -1143,7 +1144,8 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.wallpaperScaleMode != updated.wallpaperScaleMode
             val languageChanged = previous.interfaceLanguage != updated.interfaceLanguage
             val previousBuiltins = if (languageChanged) builtinDesktopApps() else emptyList()
-            val launcherChanged = languageChanged || displayModeChanged || previous.launcherPresentation != updated.launcherPresentation ||
+            val nextLauncher = WindowAppearanceStore(hostActivity).region(SurfaceArea.Launcher, updated)
+            val launcherChanged = nextLauncher != launcherLook || languageChanged || displayModeChanged || previous.launcherPresentation != updated.launcherPresentation ||
                 previous.launcherLayoutMode != updated.launcherLayoutMode ||
                 previous.launcherColumns != updated.launcherColumns ||
                 previous.launcherRows != updated.launcherRows ||
@@ -1156,6 +1158,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.launcherBlurRadiusDp != updated.launcherBlurRadiusDp ||
                 previous.launcherWindowWidthDp != updated.launcherWindowWidthDp ||
                 previous.launcherWindowHeightDp != updated.launcherWindowHeightDp
+            launcherLook = nextLauncher
             val launcherWasVisible = launcherChanged && isLauncherPanelInitialized && launcherPanel.visibility == View.VISIBLE
             val launcherPageBeforeRebuild = if (launcherChanged && isLauncherPagerInitialized) launcherPager.currentItem else 0
             val launcherListPositionBeforeRebuild = if (launcherChanged && isLauncherListInitialized) launcherList.firstVisiblePosition else 0
@@ -1169,7 +1172,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
             if (previous.resizeTrigger != updated.resizeTrigger) {
-                columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.setResizeTrigger(updated.resizeTrigger) }
+                columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyWindowRegions(updated) }
                 if (previous.copy(resizeTrigger = updated.resizeTrigger) == updated) return
             }
             windowManagementState.spaces.setLeadingEmpty(updated.workspaceAboveFirst)
@@ -1260,18 +1263,14 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 }
                 if (isNiriManagerInitialized) syncFocusRing(niriManager.snapshot())
             }
-            if (previous.useStartupBlur != updated.useStartupBlur) {
-                embeddedSessions.values.forEach { it.updateStartupBlur(updated.useStartupBlur) }
+            if (backdropChanged || previous.launchBackgroundBlur != updated.launchBackgroundBlur) {
+                embeddedSessions.values.forEach { it.updateStartupBlur(updated.surfaces.blurEnabled) }
             }
-            if (titleBarEffectsChanged) {
+            if (titleBarEffectsChanged || backdropChanged) {
                 columnViews.values.forEach { view ->
                     if (view !is BorderlessDesktopWindow) return@forEach
                     view.setWindowChrome(updated.windowChromeStyle, updated.windowTitleBarHeightDp)
-                    view.setTitleBarEffects(
-                        updated.windowTitleBarBlurEnabled,
-                        updated.windowTitleBarBlurRadiusDp,
-                        updated.windowTitleBarReflectionEnabled,
-                    )
+                    view.applyWindowRegions(updated)
                 }
             }
             if (workspaceStarted) syncCoreWorkspaceVisibility()
@@ -1324,16 +1323,23 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
     }
 }
 
-internal fun MainActivity.DesktopHost.pickDesktopWallpaper() {
+internal fun MainActivity.DesktopHost.pickDesktopWallpaper(append: Boolean = false) {
     with(shellLayoutState) {
         with(hostActivity) {
-            val formats = BuiltinMediaKind.Image.extensions +
+            val formats = if (append) BuiltinMediaKind.Image.extensions else BuiltinMediaKind.Image.extensions +
                 setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp", "avi", "html", "htm", "xhtml")
-            officeFilePicker.openMultiple(getString(R.string.app_file_picker_wallpaper_title), formats, allowEmpty = true) { sources ->
+            officeFilePicker.openMultiple(getString(R.string.app_file_picker_wallpaper_title), formats, allowEmpty = !append) { sources ->
                 if (isFinishing || isDestroyed) return@openMultiple
+                fun accept(uris: List<String>) {
+                    if (!append) return applyWallpaperSelection(uris)
+                    val updated = customization.copy(wallpaperUris = (customization.wallpaperUris + uris).distinct())
+                    customizationStore.save(updated)
+                    applyDesktopCustomization(updated)
+                    settingsPanels.values.toList().forEach { it.refreshFromStore() }
+                }
                 val request = ++wallpaperPickerGeneration
                 if (sources.none { isManagedImportCopy(it.uri) }) {
-                    applyWallpaperSelection(sources.map { it.uri.toString() })
+                    accept(sources.map { it.uri.toString() })
                     return@openMultiple
                 }
                 CoreIoDispatcher.execute {
@@ -1360,7 +1366,7 @@ internal fun MainActivity.DesktopHost.pickDesktopWallpaper() {
                             if (result.isSuccess) CoreIoDispatcher.execute { imports.forEach { it.delete() } }
                             return@runOnUiThread
                         }
-                        result.onSuccess(::applyWallpaperSelection).onFailure {
+                        result.onSuccess(::accept).onFailure {
                             DesktopFeedback.show(rootLayer, getString(R.string.app_file_picker_wallpaper_import_failed, it.message.orEmpty()))
                         }
                     }

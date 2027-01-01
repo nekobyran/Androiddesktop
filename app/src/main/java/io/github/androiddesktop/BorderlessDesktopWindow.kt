@@ -46,6 +46,9 @@ class BorderlessDesktopWindow(
     private val density get() = resources.displayMetrics.density
     private var resizeTrigger = WindowResizeTrigger()
     private var triggerFrame: ResizeTriggerFrame? = null
+    private var edgePaper: RegionWallpaper? = null
+    private var titlePaper: android.graphics.drawable.Drawable? = null
+    private val edgeMask = android.graphics.Path()
     private val edgeHitPx get() = minOf(dp(resizeTrigger.widthDp), width / 2, height / 2)
     private val handleHalfWidth get() = dp(56)
     private val handleHitHeight get() = dp(32)
@@ -108,6 +111,23 @@ class BorderlessDesktopWindow(
         canvas.drawRenderNode(node)
     }
 
+    internal fun applyWindowRegions(state: DesktopCustomization) {
+        val title = regionLook(SurfaceArea.Title, state)
+        val edge = regionLook(SurfaceArea.Resize, state)
+        val enabled = state.surfaces.blurEnabled
+        titlePaper = if (title.image != null && titleEffects != null) {
+            wallpaperLayer(title, Material3Tokens.SurfaceContainerHigh, enabled && title.blur)
+        } else null
+        setTitleBarEffects(enabled && title.blur && titlePaper == null, title.radiusDp,
+            state.windowTitleBarReflectionEnabled && titlePaper == null)
+        edgePaper = if (edge.image != null && state.resizeTrigger.visible) {
+            RegionWallpaper(this, edge, enabled && edge.blur)
+        } else null
+        setResizeTrigger(state.resizeTrigger.copy(blur = enabled && edge.blur))
+        triggerFrame?.radiusDp = edge.radiusDp
+        invalidate()
+    }
+
     internal fun setResizeTrigger(value: WindowResizeTrigger) {
         if (resizeTrigger == value) return
         resizeTrigger = value
@@ -122,6 +142,19 @@ class BorderlessDesktopWindow(
         val saved = canvas.save()
         forEachTitleControl { left, top, right, bottom ->
             frame.excludeControl(canvas, left, top, right, bottom)
+        }
+        edgePaper?.let { paper ->
+            val band = canvas.save()
+            edgeMask.rewind()
+            edgeMask.addRect(0f, 0f, width.toFloat(), height.toFloat(), android.graphics.Path.Direction.CW)
+            edgeMask.addRect(edgeHitPx.toFloat(), edgeHitPx.toFloat(), (width - edgeHitPx).toFloat(),
+                (height - edgeHitPx).toFloat(), android.graphics.Path.Direction.CCW)
+            canvas.clipPath(edgeMask)
+            if (handle.visibility == View.VISIBLE) frame.excludeControl(canvas, width / 2 - handleHalfWidth, 0,
+                width / 2 + handleHalfWidth, handleHitHeight)
+            paper.setBounds(0, 0, width, height)
+            paper.draw(canvas)
+            canvas.restoreToCount(band)
         }
         frame.draw(canvas, width, height, edgeHitPx, resizeTrigger.blur,
             if (handle.visibility == View.VISIBLE) handleHalfWidth else 0, handleHitHeight)
@@ -417,7 +450,7 @@ class BorderlessDesktopWindow(
         val effects = titleEffects ?: return
         val enabled = effects.hasEffects()
         updateImmersiveControls()
-        titleBar?.background = if (effects.reflectsContent()) null else Material3Tokens.surface(
+        titleBar?.background = titlePaper ?: if (effects.reflectsContent()) null else Material3Tokens.surface(
             if (enabled) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh,
             dp(DesktopShape.RADIUS_DP), Material3Tokens.OutlineVariant, 1,
         )

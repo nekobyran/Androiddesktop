@@ -122,11 +122,15 @@ internal fun MainActivity.DesktopHost.createLaunchOverlay(app: DesktopApp): Fram
         // 不拦截触摸：快速连点 A/B/C 时后一次点击必须能落到下一个图标上。
         isClickable = false
         isFocusable = false
-        if (customization.useStartupBlur) {
+        val look = regionLook(SurfaceArea.Startup, customization)
+        val enabled = customization.surfaces.blurEnabled && look.blur
+        if (look.image != null) {
+            background = wallpaperLayer(look, Material3Tokens.Background, enabled)
+        } else if (enabled) {
             val blur = eightbitlab.com.blurview.CroppedBlurView(context)
             blur.setupWith(desktopBlurTarget, 1f, false)
                 .setOverlayColor(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Background, 85))
-                .setBlurRadius(22f)
+                .setBlurRadius(dp(look.radiusDp).toFloat())
             addView(blur, FrameLayout.LayoutParams(-1, -1))
         } else setBackgroundColor(Material3Tokens.Background)
         contentDescription = "${app.label} 开屏动画"

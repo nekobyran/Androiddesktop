@@ -7,17 +7,19 @@ import android.widget.FrameLayout
 internal class EmbeddedStartupLayer(context: Context) : FrameLayout(context) {
     private var backdrop: SettingsBackdrop? = null
     private var blurred = false
+    private var look = WindowLook()
 
     fun configure(host: MainActivity.DesktopHost, windowId: Int) {
         backdrop = SettingsBackdrop(this, host.shellLayoutState.wallpaperBlurTarget,
             host.desktopItemLayer, host.windowLayer, windowId) { id ->
             host.settingsPanels.containsKey(id) || host.fileManagerPanels.containsKey(id) || host.embeddedSessions[id]?.isStarting() == true
         }
-        setBlurred(host.customization.useStartupBlur)
+        setBlurred(host.customization.surfaces.blurEnabled)
     }
 
     fun setBlurred(value: Boolean) {
-        blurred = value
+        look = regionLook(SurfaceArea.Startup, DesktopCustomizationStore(context).load())
+        blurred = value && look.blur
         updateColor()
         updateBlur()
     }
@@ -33,6 +35,6 @@ internal class EmbeddedStartupLayer(context: Context) : FrameLayout(context) {
 
     private fun updateBlur(visible: Boolean = isShown) {
         val active = blurred && visible
-        backdrop?.apply(null, active, 22, onlyWallpaper = false)
+        backdrop?.apply(look.image, active, look.radiusDp, onlyWallpaper = false)
     }
 }

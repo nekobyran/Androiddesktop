@@ -262,22 +262,24 @@ class DesktopSystemUiController(
             DesktopSurfaceStyle.Gaussian -> (opacity * 0.52f).toInt()
             DesktopSurfaceStyle.Acrylic -> (opacity * 0.46f).toInt()
         })
+        val look = WindowAppearanceStore(activity).region(SurfaceArea.Top, config)
         val makeSurface = {
             val corner = dp(cornerDp)
-            val view = if (config.surfaces.blurEnabled && style.blurred) {
+            val view = if (config.surfaces.blurEnabled && look.blur && look.image == null) {
                 BlurView(activity).apply {
                     if (style == DesktopSurfaceStyle.Liquid) {
                         lensRadius = corner.toFloat()
                         glassScope = eightbitlab.com.blurview.GlassScope.TopBar
                         studioOpacity = opacity / 255f
                     }
-                    val radius = dp(config.finderBlurRadiusDp) * if (style == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
+                    val radius = dp(look.radiusDp) * if (style == DesktopSurfaceStyle.Acrylic) 1.25f else 1f
                     setupWith(blurTarget, 1f, style == DesktopSurfaceStyle.Acrylic)
                         .setOverlayColor(dmsBarColor).setBlurRadius(radius)
                 }
             } else FrameLayout(activity)
             view.apply {
-                background = Material3Tokens.surface(if (this is BlurView) Color.TRANSPARENT else dmsBarColor, corner)
+                background = if (look.image != null) wallpaperLayer(look, dmsBarColor, config.surfaces.blurEnabled && look.blur, corner)
+                    else Material3Tokens.surface(if (this is BlurView) Color.TRANSPARENT else dmsBarColor, corner)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 clipToOutline = true
             }

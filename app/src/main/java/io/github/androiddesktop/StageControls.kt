@@ -47,8 +47,12 @@ internal class StageControls(private val host: StageActivity, private val area: 
         frame.removeAllViews()
         val style = host.config.surfaces
         val store = WindowAppearanceStore(host)
-        val look = store.resolve(STAGE_PACKAGE)
-        val blur = style.blurEnabled && if (dialog) store.dialogBlur() else style.globalBlurAll && look.blur
+        val look = when {
+            dialog -> store.region(SurfaceArea.Dialog, host.config)
+            frame === dock && store.overrides(SurfaceArea.Dock.key) -> store.region(SurfaceArea.Dock, host.config)
+            else -> store.resolve(STAGE_PACKAGE)
+        }
+        val blur = style.blurEnabled && (dialog || style.globalBlurAll) && look.blur
         val tint = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh,
             if (blur) minOf(204, style.alpha()) else 248)
         frame.background = GradientDrawable().apply {
@@ -56,7 +60,9 @@ internal class StageControls(private val host: StageActivity, private val area: 
             setColor(if (blur) Color.TRANSPARENT else tint)
         }
         frame.clipToOutline = true
-        if (blur) {
+        if (look.image != null) {
+            frame.background = frame.wallpaperLayer(look, tint, blur, dp(radius))
+        } else if (blur) {
             val frost = CroppedBlurView(host)
             frost.setupWith(host.backdrop, 1f, false).setOverlayColor(tint)
                 .setBlurRadius(minOf(if (android.os.Build.VERSION.SDK_INT < 31) 25f else Float.MAX_VALUE,

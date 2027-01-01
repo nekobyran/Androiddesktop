@@ -21,6 +21,7 @@ internal class DesktopSelectionBackdrop(
     private val appearance = WindowAppearanceStore(context)
     private var sample: CroppedBlurView? = null
     private var tint = 0
+    private var paper: RegionWallpaper? = null
     private var controller: eightbitlab.com.blurview.BlurViewFacade? = null
 
     init {
@@ -53,11 +54,12 @@ internal class DesktopSelectionBackdrop(
     fun refreshStyle() {
         val blur = sample ?: return
         val style = host.customization.surfaces
-        val look = appearance.resolve(WindowAppearanceStore.GLOBAL)
+        val look = appearance.region(SurfaceArea.Selection, host.customization)
         val enabled = style.blurEnabled && style.globalBlurAll && look.blur
         val radius = look.radiusDp * resources.displayMetrics.density
         controller?.setBlurRadius(if (android.os.Build.VERSION.SDK_INT < 31) minOf(25f, radius) else radius)
-        blur.visibility = if (enabled) VISIBLE else GONE
+        paper = look.image?.let { RegionWallpaper(this, look, enabled) }
+        blur.visibility = if (enabled && paper == null) VISIBLE else GONE
         tint = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, if (enabled) 100 else 164)
         invalidate()
     }
@@ -94,6 +96,10 @@ internal class DesktopSelectionBackdrop(
         if (mask.isEmpty) return
         val save = canvas.save()
         canvas.clipPath(mask)
+        paper?.let {
+            it.setBounds(0, 0, width, height)
+            it.draw(canvas)
+        }
         super.dispatchDraw(canvas)
         canvas.drawColor(tint)
         canvas.restoreToCount(save)

@@ -214,9 +214,6 @@ data class PanelAppearance(
         (255 * localPercent.coerceIn(0, 100) * backgroundOpacity.coerceIn(0, 100) + 5000) / 10000
 }
 
-internal val DesktopCustomization.useStartupBlur: Boolean
-    get() = surfaces.blurEnabled && surfaces.globalBlurAll && launchBackgroundBlur
-
 data class DesktopCustomization(
     val displayMode: DesktopDisplayMode = DesktopDisplayMode.Android,
     val interfaceLanguage: DesktopLanguage = DesktopLanguage.Chinese,

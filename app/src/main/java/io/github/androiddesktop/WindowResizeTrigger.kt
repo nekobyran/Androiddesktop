@@ -48,12 +48,17 @@ internal class ResizeTriggerFrame(private val density: Float) {
     private val destination = Rect()
     private var mask: Bitmap? = null
     private var cachedWidth = 0
+    var radiusDp = 5
+        set(value) {
+            if (field != value) mask = null
+            field = value
+        }
 
     // Blur the corner as one continuous L. Its last column is far enough
     // from the turn to stretch across any straight edge without a seam.
     private fun softCorner(width: Int): Bitmap {
         mask?.let { if (cachedWidth == width) return it }
-        val radius = minOf(5f * density, width * 0.4f)
+        val radius = minOf(radiusDp * density, width * 0.4f)
         val pad = (radius * 3).roundToInt().coerceAtLeast(1).toFloat()
         val size = width + pad.toInt() + 1
         val result = Bitmap.createBitmap(size, width, Bitmap.Config.ALPHA_8)
