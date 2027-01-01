@@ -46,7 +46,7 @@ internal class NotificationInbox(
     }
     private val status = text("", 12, false)
     private var muted = false
-    private var permitted = false
+    private var access = DesktopNotificationAccess.State.Denied
     private var entries: List<Entry>? = null
     private var lastMinute = -1L
     private val mute = icon(R.drawable.ic_notifications_24, "静音桌面通知", toggleSilent)
@@ -67,11 +67,11 @@ internal class NotificationInbox(
         addView(scroll, LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
     }
 
-    fun render(items: List<Entry>, enabled: Boolean, silent: Boolean) {
+    fun render(items: List<Entry>, state: DesktopNotificationAccess.State, silent: Boolean) {
         val minute = System.currentTimeMillis() / DateUtils.MINUTE_IN_MILLIS
-        if (permitted == enabled && muted == silent && items == entries && lastMinute == minute) return
+        if (access == state && muted == silent && items == entries && lastMinute == minute) return
         lastMinute = minute
-        permitted = enabled
+        access = state
         muted = silent
         entries = items
         mute.contentDescription = ui(if (muted) "恢复桌面通知" else "静音桌面通知")
@@ -102,7 +102,7 @@ internal class NotificationInbox(
         val groups = visible.groupBy { it.packageName }
         expanded.retainAll(groups.keys)
         status.text = when {
-            !permitted -> ui("通知中心")
+            access != DesktopNotificationAccess.State.Connected -> ui("通知中心")
             muted -> ui("桌面通知已静音")
             visible.isEmpty() -> ui("全部已读")
             else -> ui("%d 条通知").format(visible.size)
@@ -136,18 +136,20 @@ internal class NotificationInbox(
             setPadding(dp(28), dp(28), dp(28), dp(28))
         }, LayoutParams(dp(88), dp(88)))
         val title = when {
-            !permitted -> "开启通知使用权"
+            access == DesktopNotificationAccess.State.Denied -> "开启通知使用权"
+            access == DesktopNotificationAccess.State.Connecting -> "正在连接通知服务"
             muted -> "桌面通知已静音"
             else -> "全部已读"
         }
         val hint = when {
-            !permitted -> "授权后即可在这里查看手机通知。"
+            access == DesktopNotificationAccess.State.Denied -> "授权后即可在这里查看手机通知。"
+            access == DesktopNotificationAccess.State.Connecting -> "若长时间未连接，请在系统设置中重新开启通知使用权。"
             muted -> "新通知仍会出现在这里，不再弹出灵动岛提示。"
             else -> "暂无通知"
         }
         addView(text(ui(title), 16, true), LayoutParams(-2, -2).apply { topMargin = dp(16) })
         addView(text(ui(hint), 12, false).apply { gravity = Gravity.CENTER }, LayoutParams(-2, -2).apply { topMargin = dp(6) })
-        if (!permitted) addView(chip(ui("前往设置"), settings), LayoutParams(-2, dp(38)).apply { topMargin = dp(12) })
+        if (access != DesktopNotificationAccess.State.Connected) addView(chip(ui("前往设置"), settings), LayoutParams(-2, dp(38)).apply { topMargin = dp(12) })
     }
 
     private fun groupCard(group: List<Entry>, open: Boolean, first: Boolean, last: Boolean): View {

@@ -11,7 +11,8 @@ const themeKeys = {
   outline: "--outline", error: "--error",
 };
 const permissionInfo = {
-  notifications: { title: "通知", detail: "无线配对时显示快捷输入。" },
+  inbox: { title: "通知使用权", detail: "允许桌面读取手机通知，在消息中心和灵动岛显示。可跳过。" },
+  notifications: { title: "发送通知", detail: "无线配对时显示快捷输入。" },
   files: { title: "共享文件", detail: "访问共享存储中的文件。" },
   core: { title: "窗口能力", detail: "运行外部应用窗口时使用。" },
 };

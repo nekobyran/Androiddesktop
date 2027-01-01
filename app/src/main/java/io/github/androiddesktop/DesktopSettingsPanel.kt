@@ -2215,6 +2215,9 @@ class DesktopSettingsPanel(
         addBarWidgets(this, state.barWidgets)
         addView(toggleRow(ui("显示电量"), null, state.finderShowBattery, default = DesktopCustomization.Default.finderShowBattery) { update { copy(finderShowBattery = it) } })
         addView(toggleRow(ui("显示核心状态"), ui("区分 ADB shell 与 persistent core"), state.finderShowCoreStatus, default = DesktopCustomization.Default.finderShowCoreStatus) { update { copy(finderShowCoreStatus = it) } })
+        addView(actionRow(ui("通知使用权"), ui("在系统设置中允许消息中心和灵动岛读取手机通知")) {
+            DesktopNotificationAccess.open(context)
+        })
         val islandAppsRow = actionRow(
             ui("允许上岛的应用"),
             if (state.finderIslandAllowedPackages.isEmpty()) ui("尚未选择应用") else ui("已允许 %d 个应用").format(state.finderIslandAllowedPackages.size),

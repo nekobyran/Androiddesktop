@@ -323,6 +323,34 @@ class DesktopTopBarRuntimeTest {
     }
 
     @Test
+    fun liveInboxDelivery() = withIslandDesktop { activity, _, controller ->
+        val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+        onMain { bar.findViewWithTag<View>("topbar-Notifications").performClick() }
+        await("listener connected") { onMainValue {
+            DesktopNotificationAccess.state(activity) == DesktopNotificationAccess.State.Connected
+        } }
+        val inbox = readField<NotificationInbox>(controller, "inbox")
+        val marker = "DesktopInbox" + SystemClock.uptimeMillis()
+        fun message() = DesktopNotificationRepository.snapshot().singleOrNull {
+            it.packageName == "com.android.shell" && it.title == marker && it.text == marker
+        }
+        val command = "cmd notification post -t $marker $marker $marker"
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(command)
+        ).use { it.readBytes() }
+        try {
+            await("system test notification received") { message() != null }
+            await("live notification card") { onMainValue {
+                val card = inbox.findViewWithTag<View>("inbox-group-com.android.shell")
+                card != null && card.isShown && card.width > 0
+            } }
+        } finally {
+            onMain { message()?.let { DesktopNotificationRepository.dismissVisible(listOf(it)) } }
+        }
+        await("live notification removal") { message() == null }
+    }
+
+    @Test
     fun islandInboxAndControlCenter() = withIslandDesktop(configure = {
         it.copy(finderLayoutStyle = DesktopTopBarLayoutStyle.TripleSection, finderSurfaceStyle = DesktopSurfaceStyle.Gaussian,
             surfaces = it.surfaces.copy(blurEnabled = true))
@@ -445,7 +473,7 @@ class DesktopTopBarRuntimeTest {
                 DesktopNotificationRepository.Entry("mock$i", app, label, title, detail,
                     now - i * 180000L, now, (10 - i).toLong(), null)
             }
-            onMain { inbox.render(data, true, false) }
+            onMain { inbox.render(data, DesktopNotificationAccess.State.Connected, false) }
             fun inboxSettled() = onMainValue {
                 val card = requireNotNull(panel())
                 !AppMotion.isRunning(card) && !card.isLayoutRequested && inbox.height == card.height
@@ -463,7 +491,7 @@ class DesktopTopBarRuntimeTest {
             await("expanded height") { inboxSettled() && inbox.height > foldedHeight }
             instrumentation.waitForIdleSync()
             capture("expanded", inbox)
-            onMain { inbox.render(emptyList(), true, false) }
+            onMain { inbox.render(emptyList(), DesktopNotificationAccess.State.Connected, false) }
             instrumentation.waitForIdleSync()
             await("empty height") { inboxSettled() && inbox.height == (292 * inbox.resources.displayMetrics.density).roundToInt() }
             instrumentation.waitForIdleSync()
