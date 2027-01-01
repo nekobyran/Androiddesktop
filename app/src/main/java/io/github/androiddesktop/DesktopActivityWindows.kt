@@ -1068,7 +1068,21 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
             DesktopShortcutAction.HeightFull,
         ).map { actionItem(it, tiledOnly = true) }
 
-        return listOf(
+        val keymap = embeddedSessions[windowId]?.keymapOverlay()
+        return listOfNotNull(
+            if (window?.floating == true && moveActionsEnabled && windowId in windowApps)
+                KotlinDesignActionMenu.Item(30_018, hostActivity.desktopText("恢复默认大小"),
+                    groupId = 1, iconRes = R.drawable.ic_refresh_24) { restoreDefaultWindowSize(windowId) }
+            else null,
+            keymap?.let {
+                KotlinDesignActionMenu.Item(
+                    id = 30_017,
+                    label = hostActivity.desktopText("虚拟按键"),
+                    groupId = 1,
+                    iconRes = R.drawable.ic_gamepad_24,
+                    onInvoke = it::configure,
+                )
+            },
             KotlinDesignActionMenu.Item(
                 id = 30_001,
                 label = getString(R.string.window_action_focus_menu),

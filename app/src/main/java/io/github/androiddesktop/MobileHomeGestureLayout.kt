@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Canvas
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
@@ -8,7 +9,7 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 
 /** Home-to-all-apps gesture; long-pressed icons retain ownership of a drag. */
-internal data class MobileDrawerDrag(val app: DesktopApp)
+internal data class MobileDrawerDrag(val app: DesktopApp, val dx: Float, val dy: Float, val side: Int)
 
 internal class MobileHomeGestureLayout(
     context: Context,
@@ -19,6 +20,13 @@ internal class MobileHomeGestureLayout(
     private val onProgress: (Float) -> Unit,
     private val onEnd: (Float, Float, Boolean) -> Unit,
 ) : FrameLayout(context) {
+    internal var drawSelection: ((Canvas) -> Unit)? = null
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        drawSelection?.invoke(canvas)
+    }
+
     private val config = ViewConfiguration.get(context)
     private var downX = 0f
     private var downY = 0f

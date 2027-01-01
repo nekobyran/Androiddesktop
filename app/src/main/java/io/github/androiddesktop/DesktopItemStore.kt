@@ -1214,24 +1214,74 @@ class DesktopItemHost(
 
     internal var shortcutWindowDrop: ((List<DesktopItemRecord>, Float, Float) -> Boolean)? = null
 
-    fun acceptAppDrop(app: DesktopApp, layerX: Float, layerY: Float, folderId: String? = null): Boolean {
+    private var drawerTargets = emptyList<DesktopItemRecord>()
+    private var drawerHover: String? = null
+
+    fun beginDrawerDrop() {
+        drawerTargets = store.load().filter { it.parentFolderId == null }
+    }
+
+    fun endDrawerDrop() {
+        highlightDrawerTarget(null)
+        drawerTargets = emptyList()
+    }
+
+    fun highlightDrawerTarget(id: String?) {
+        if (drawerHover == id) return
+        setHoverTarget(drawerHover, false)
+        drawerHover = id
+        setHoverTarget(id, true)
+    }
+
+    fun previewDrawerDrop(app: DesktopApp, x: Float, y: Float) {
+        highlightDrawerTarget(drawerTarget(drawerTargets, app, x, y)?.id)
+    }
+
+    private fun drawerTarget(
+        records: List<DesktopItemRecord>, app: DesktopApp, x: Float, y: Float,
+    ): DesktopItemRecord? {
+        for (record in records) {
+            if (record.parentFolderId != null || record.id == RecycleBinStore.ICON_ID) continue
+            val view = itemViews[record.id] ?: continue
+            val dx = x - view.x - view.width / 2f
+            val dy = y - view.y - view.height / 2f
+            if (!view.isShown || kotlin.math.abs(dx) > view.width * view.scaleX / 2 ||
+                kotlin.math.abs(dy) > view.height * view.scaleY / 2) continue
+            if (record.kind == DesktopItemKind.Folder) return record
+            if (mobileDrag() && record.kind == DesktopItemKind.App &&
+                (record.packageName != app.packageName || record.userId != app.userId) &&
+                hypot(dx, dy) <= min(view.width, view.height) * .36f * view.scaleX
+            ) return record
+        }
+        return null
+    }
+
+    fun acceptAppDrop(
+        app: DesktopApp, layerX: Float, layerY: Float, folderId: String? = null, fromDrawer: Boolean = false,
+    ): Boolean {
         val metrics = currentMetrics()
         val records = store.load()
-        val existing = records.firstOrNull {
-            it.parentFolderId == null && it.kind == DesktopItemKind.App &&
-                it.packageName == app.packageName && it.userId == app.userId
-        }
-        if (!mobileDrag() || folderId != null) {
-            val folder = (if (folderId != null) records.firstOrNull { it.id == folderId }
-                else nativeDropTarget(layerX, layerY, null))?.takeIf { it.kind == DesktopItemKind.Folder }
-            if (folder != null) {
-                if (records.any { it.parentFolderId == folder.id && it.kind == DesktopItemKind.App &&
-                        it.packageName == app.packageName && it.userId == app.userId }) return false
-                if (existing == null) store.addApp(app, folder.id, 0, 0)
-                else store.moveToFolder(existing.id, folder.id)
-                refresh(popId = folder.id)
-                return true
+        fun sameApp(item: DesktopItemRecord) = item.kind == DesktopItemKind.App &&
+            item.packageName == app.packageName && item.userId == app.userId
+        val existing = records.firstOrNull { it.parentFolderId == null && sameApp(it) }
+        val target = if (fromDrawer && folderId == null) drawerTarget(records, app, layerX, layerY) else null
+        val folder = folderId ?: target?.takeIf { it.kind == DesktopItemKind.Folder }?.id
+        if (folder != null) {
+            if (records.none { it.id == folder && it.kind == DesktopItemKind.Folder }) return false
+            if (records.any { it.parentFolderId == folder && sameApp(it) }) {
+                DesktopFeedback.show(overlayLayer, "该文件夹里已有此应用")
+                return false
             }
+            if (existing == null) store.addApp(app, folder, 0, 0)
+            else store.moveToFolder(existing.id, folder)
+            refresh(popId = folder)
+            return true
+        }
+        if (target != null) {
+            val source = existing?.id ?: store.addApp(app, null, target.x, target.y)
+            val group = store.mergeItems(source, target.id, context.getString(R.string.desktop_folder_default_name))
+            refresh(popId = group)
+            return true
         }
         val preferred = metrics.cellAt(
             layerX - layer.paddingLeft - metrics.itemWidth / 2f,

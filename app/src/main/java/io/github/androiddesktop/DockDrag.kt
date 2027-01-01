@@ -310,15 +310,21 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
         return external(entry.instanceKey, x, y, drop, entry)
     }
 
-    fun overBar(x: Float, y: Float) = host.isDockGlassInitialized && host.dockGlass.isShown &&
+    fun overBar(x: Float, y: Float) = host.customization.activeDockEnabled &&
+        host.isDockGlassInitialized && host.dockGlass.isShown &&
+        (!host.customization.mobileDockActive || hit(state.dockViewport, x, y)) &&
         hit(host.dockGlass, x, y)
 
-    fun external(key: String, x: Float, y: Float, drop: Boolean, app: DesktopApp?): Boolean {
+    fun external(
+        key: String, x: Float, y: Float, drop: Boolean, app: DesktopApp?, drawer: MobileDrawerDrag? = null,
+    ): Boolean {
         if (press != null || !overBar(x, y)) {
             endExternal()
             return false
         }
-        if (session == null) host.resetDockMagnification(immediate = true)
+        if (session == null) {
+            host.resetDockMagnification(immediate = true)
+        }
         val drag = session ?: Session(key, true).also {
             session = it
             host.hideDockWindowPreview()
@@ -327,6 +333,13 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
         drag.move(x, y, axis(x, y))
         if (drop) {
             val folder = drag.folder
+            if (folder == null) {
+                val side = drawer?.side ?: ghost?.width ?: (host.customization.dockIconSizeDp * density * host.customization.dockScale).roundToInt()
+                host.prepareDockArrival()?.let { arrival ->
+                    drag.transferMotion(arrival)
+                    arrival.fromPointer(key, x + (drawer?.dx ?: 0f), y + (drawer?.dy ?: 0f), side.toFloat())
+                }
+            }
             endExternal()
             if (folder != null && app != null) return host.collectDockItem(folder, app)
             drag.commit(key)
@@ -367,8 +380,7 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
         }
         private val centers = resting.copyOf()
         private val canCollect = !host.isDockCollection(key) && !isDockBin(key)
-        private val pitch = density * (host.customization.dockIconSizeDp + host.customization.dockIconSpacingDp) *
-            host.customization.dockSizePercent / 100f
+        private val pitch = host.dockPitch()
         private val divider = if (host.isDockSession(key.substringBeforeLast('@'))) {
             Float.NEGATIVE_INFINITY
         } else state.dockRunningDivider.let {
@@ -386,7 +398,7 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
             launcher.shift(-half)
             state.dockRunningDivider.shift(line)
             state.dockMinimizedRow.shift(half)
-            (host.dockGlass as DockMagnifyingSurface).previewSlot(half)
+            if (!host.customization.mobileDockActive) (host.dockGlass as DockMagnifyingSurface).previewSlot(half)
         }
         private var frame: ValueAnimator? = null
         private var goal = IntArray(items.size + 2)
@@ -467,6 +479,13 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
                     running
                 }
             }
+        }
+
+        fun transferMotion(arrival: DockArrival) {
+            arrival.carry(launcher, -extent.velocity)
+            arrival.carry(state.dockRunningDivider, rule.velocity)
+            arrival.carry(state.dockMinimizedRow, extent.velocity)
+            items.forEachIndexed { i, item -> arrival.carry(item.second, displacement[i].velocity) }
         }
 
         fun reset() {

@@ -168,7 +168,7 @@ class NiriWorkspaceIntegrationTest {
         }
     }
 
-    private fun withTabbedWorkspace(
+    internal fun withTabbedWorkspace(
         afterMove: (() -> Unit)? = null,
         defaultTabs: Boolean = false,
         check: (MainActivity.DesktopHost, DesktopSpaces, NiriStyleWindowManager) -> Unit,
@@ -1062,7 +1062,8 @@ class NiriWorkspaceIntegrationTest {
                 fun sample(name: String, effects: PanelAppearance): Int {
                     val committed = java.util.concurrent.CountDownLatch(1)
                     scenario.onActivity {
-                        backdrop.apply(effects)
+                        backdrop.apply(null, effects.backgroundOpacity < 100 && effects.blurEnabled,
+                            (22f / surface.resources.displayMetrics.density).toInt(), effects.wallpaperOnly)
                         top.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
                         top.invalidate()
                     }
@@ -2336,26 +2337,28 @@ class NiriWorkspaceIntegrationTest {
             activity.dispatchTouchEvent(event)
             event.recycle()
         }
-        val overviewStart = states.overview?.progress ?: 0f
-        dispatch(1, MotionEvent.ACTION_DOWN, 0f, 0L)
-        for (n in 2..count) dispatch(n, MotionEvent.ACTION_POINTER_DOWN or ((n - 1) shl 8), 0f, n.toLong())
-        dispatch(count, MotionEvent.ACTION_MOVE, distanceDp, 100L)
-        if (count == 4 && !AppMotion.reducedMotion(activity)) {
-            val progress = overviewStart + distanceDp / 300f
-            val overview = requireNotNull(states.overview)
-            assertEquals("interactive overview", progress, overview.progress, 0.0001f)
-            assertEquals("desktop zoom", 1f - progress * 0.5f, host.windowLayer.scaleX, 0.0001f)
-            assertEquals("overview zoom", 2f - progress, overview.scaleY, 0.0001f)
-        }
-        if (count == 3 && !AppMotion.reducedMotion(activity)) {
-            val height = host.windowLayer.height
-            val expected = -distanceDp / 300f * (height + Math.round(height * 0.1f))
-            assertEquals(expected, host.windowLayer.translationY, 1f)
-        }
-        if (cancel) dispatch(count, MotionEvent.ACTION_CANCEL, distanceDp, 120L)
-        else {
-            for (n in count downTo 2) dispatch(n, MotionEvent.ACTION_POINTER_UP or ((n - 1) shl 8), distanceDp, 270L)
-            dispatch(1, MotionEvent.ACTION_UP, distanceDp, 280L)
+        withWorkspaceSwipeMapping(activity, count, distanceDp) {
+            val overviewStart = states.overview?.progress ?: 0f
+            dispatch(1, MotionEvent.ACTION_DOWN, 0f, 0L)
+            for (n in 2..count) dispatch(n, MotionEvent.ACTION_POINTER_DOWN or ((n - 1) shl 8), 0f, n.toLong())
+            dispatch(count, MotionEvent.ACTION_MOVE, distanceDp, 100L)
+            if (count == 4 && !AppMotion.reducedMotion(activity)) {
+                val progress = overviewStart + distanceDp / 300f
+                val overview = requireNotNull(states.overview)
+                assertEquals("interactive overview", progress, overview.progress, 0.0001f)
+                assertEquals("desktop zoom", 1f - progress * 0.5f, host.windowLayer.scaleX, 0.0001f)
+                assertEquals("overview zoom", 2f - progress, overview.scaleY, 0.0001f)
+            }
+            if (count == 3 && !AppMotion.reducedMotion(activity)) {
+                val height = host.windowLayer.height
+                val expected = -distanceDp / 300f * (height + Math.round(height * 0.1f))
+                assertEquals(expected, host.windowLayer.translationY, 1f)
+            }
+            if (cancel) dispatch(count, MotionEvent.ACTION_CANCEL, distanceDp, 120L)
+            else {
+                for (n in count downTo 2) dispatch(n, MotionEvent.ACTION_POINTER_UP or ((n - 1) shl 8), distanceDp, 270L)
+                dispatch(1, MotionEvent.ACTION_UP, distanceDp, 280L)
+            }
         }
     }
 

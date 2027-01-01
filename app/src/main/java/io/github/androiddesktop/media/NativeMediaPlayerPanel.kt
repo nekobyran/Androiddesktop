@@ -86,7 +86,8 @@ class NativeMediaPlayerPanel(
         .inflate(R.layout.androiddesktop_media_player_view, null, false) as PlayerView).apply {
         useController = false
         contentDescription = title
-        setBackgroundColor(android.graphics.Color.BLACK)
+        setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
+        setShutterBackgroundColor(Material3Tokens.SurfaceContainerLowest)
     }
     private val status = statusLabel(activity)
     private val error = statusLabel(activity).apply {
@@ -124,7 +125,7 @@ class NativeMediaPlayerPanel(
     private var completeScrubHandoff: (() -> Unit)? = null
     private val scrubOverlay = ImageView(activity).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
-        setBackgroundColor(android.graphics.Color.BLACK)
+        setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
         visibility = View.GONE
     }
     private val audioStage = mediaColumn(activity)
@@ -318,6 +319,7 @@ class NativeMediaPlayerPanel(
         if (!audioOnly) {
             desktopControls.gravity = Gravity.CENTER
             pictureButton = materialIconAction(activity, "画面与播放", R.drawable.ic_palette_24, ::showPictureControls)
+            workbench.onWindowToolsAttached = { if (!workbench.mobile) floatVideoActions() }
             val edit = materialIconAction(activity, activity.getString(R.string.video_editor_edit),
                 R.drawable.ic_content_cut_24, ::beginEditing).asMediaPrimary()
             val header = mediaHeading(activity, title, status, end = edit)
@@ -384,6 +386,12 @@ class NativeMediaPlayerPanel(
         })
 
         player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (!audioOnly && videoSize.height > 0) {
+                    workbench.contentAspect(videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
+                }
+            }
+
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 if (audioOnly && !workbench.mobile && !disposed) loadDesktopCover(mediaMetadata.artworkData)
             }
@@ -419,6 +427,16 @@ class NativeMediaPlayerPanel(
                 status.text = activity.getString(R.string.media_player_error)
             }
             override fun onTracksChanged(tracks: Tracks) {
+                if (!audioOnly) {
+                    val video = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                    if (video != null) {
+                        val format = video.getTrackFormat((0 until video.length).first { video.isTrackSelected(it) })
+                        if (format.width > 0 && format.height > 0) {
+                            val ratio = format.width * format.pixelWidthHeightRatio / format.height
+                            workbench.contentAspect(if (format.rotationDegrees % 180 == 0) ratio else 1f / ratio)
+                        }
+                    }
+                }
                 tracksButton.isEnabled = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_TEXT }
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -599,6 +617,18 @@ class NativeMediaPlayerPanel(
         }.send()
     }
 
+    private fun floatVideoActions() {
+        val column = mediaColumn(activity)
+        val actions = listOfNotNull(playButton, seekBack, seekForward, muteButton, speedButton,
+            repeatButton, tracksButton, pictureButton)
+        actions.forEach { button ->
+            (button.parent as? android.view.ViewGroup)?.removeView(button)
+            column.addView(button.asFloatingMediaButton())
+        }
+        workbench.outsideTools.addView(column, FrameLayout.LayoutParams(-1, -2))
+        headerOptions.visibility = GONE
+    }
+
     override fun applyBuiltinMode(mode: DesktopDisplayMode) {
         videoEditor?.applyBuiltinMode(mode)
         if (playbackMode == mode) return
@@ -609,6 +639,8 @@ class NativeMediaPlayerPanel(
         desktopStrip.visibility = if (mobile) View.GONE else View.VISIBLE
         headerOptions.visibility = desktopStrip.visibility
         // Move only the actions. The player, scrub surface and timeline stay attached.
+        (workbench.outsideTools.getChildAt(0) as? LinearLayout)?.removeAllViews()
+        workbench.outsideTools.removeAllViews()
         desktopControls.removeAllViews()
         headerOptions.removeAllViews()
         transport.removeAllViews()
@@ -684,6 +716,7 @@ class NativeMediaPlayerPanel(
                 pictureButton?.let { put(headerOptions, it) }
             }
         }
+        if (!audioOnly && !mobile && workbench.windowTools) floatVideoActions()
         showPlaybackOptions()
         updateButtons()
     }
@@ -795,7 +828,9 @@ class NativeMediaPlayerPanel(
         val looping = player.repeatMode == Player.REPEAT_MODE_ONE
         repeatButton.isSelected = looping
         repeatButton.backgroundTintList = android.content.res.ColorStateList.valueOf(
-            if (looping) Material3Tokens.PrimaryContainer else android.graphics.Color.TRANSPARENT,
+            if (looping) Material3Tokens.PrimaryContainer
+            else if (workbench.windowTools && !workbench.mobile) Material3Tokens.SurfaceContainerHigh
+            else android.graphics.Color.TRANSPARENT,
         )
         repeatButton.iconTint = android.content.res.ColorStateList.valueOf(
             if (looping) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant,
