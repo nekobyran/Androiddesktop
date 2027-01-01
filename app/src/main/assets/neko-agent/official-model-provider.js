@@ -470,7 +470,6 @@ export function installModelPicker({ make, icon, button, inputField, getState, s
       source.hidden = !c.connected || providers(state).filter(ready).length < 2;
       anchor.title = c.connected ? c.providerName + " · " + c.model : "选择模型或连接供应商";
       anchor.setAttribute("aria-label", "选择模型，" + anchor.title);
-      anchor.querySelector(".connection-dot").classList.toggle("online", c.connected);
       if (!menu.hidden && (JSON.stringify(previous?.models) !== JSON.stringify(state.models) ||
           previous?.config.providerId !== c.providerId || previous?.config.model !== c.model)) render();
     },

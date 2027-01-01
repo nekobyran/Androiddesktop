@@ -32,7 +32,7 @@
 
 三段布局使用 36 dp 高的外层和 28 dp 高的岛，左右各留 4 dp。时钟内容区域最小宽度为 144 dp，通知、电池、音量或亮度、录制分别为 220、170、132、176 dp，媒体按内容取 180 至 380 dp。空间不足时按两侧实际占用限制宽度。中段固定在安全区域中轴。外层宽度和裁切范围同步变化。反向操作从当前帧开始，不重放入场动画。关闭系统动画后立即到达终点。
 
-三段式顶栏的日历、声音、无线网络等面板以独立卡片展开，距离栏段下沿 8 dp。背景和内容从触发位置下方同步缩放，300 毫秒内从 74% 放大、轻微超出原尺寸后回稳。切换入口时直接从新位置展开，原栏段保持不动。其他布局继续使用 DMS Connected 卡片。Android 的通知监听、窗口录制和媒体会话负责提供真实状态，沿用现有权限。Nyxuri 的 Linux 桌面服务、歌词提供器和独立计时服务没有移入 Android。
+三段式顶栏的声音、无线网络等独立面板以独立卡片展开，距离栏段下沿 8 dp。背景和内容从触发位置下方同步缩放，300 毫秒内从 74% 放大、轻微超出原尺寸后回稳。切换入口时直接从新位置展开，原栏段保持不动。其他布局继续使用 DMS Connected 卡片。Android 的通知监听、窗口录制和媒体会话负责提供真实状态，沿用现有权限。Nyxuri 的 Linux 桌面服务、歌词提供器和独立计时服务没有移入 Android。
 
 ## 源码依据
 
@@ -56,6 +56,22 @@ BRQ-AN00 手机上，`expandedIslandNavigation` 从时钟进入面板，依次�
 松手后的 400 毫秒内，页面按阻尼比 0.70 的欠阻尼曲线移动并回稳。图标、文字和尾部控件依次上移 8 dp、从 84% 放大到原尺寸并淡入，相邻组件相隔 36 毫秒。反向切换接续当前页位置与透明度，关闭系统动画后直接显示终态。
 
 BRQ-AN00 上的 ARM64 独立用例 `islandPageTurns` 已通过。使用两条模拟通知，向左切页时新页越过终点约 14 像素后归零。见[手机动图](../../test/longterm/nyxuri-island219-motion.gif)和[切页采样](../../test/longterm/nyxuri-island219-turns.csv)。
+
+## 原胶囊、消息中心和控制中心
+
+点击中央胶囊时，轮廓的起点取自当前胶囊实际位置和尺寸，顶边保持原位。展开时复用时钟或当前活动作为头部，下面渐显详情。收起时轮廓回到胶囊，中途反向接续当前进度。三段式的其他按钮仍在栏段下方展开独立面板。
+
+顶栏的每一段只采样一次背景，内部时钟、工作区、运行任务、通知托盘和状态容器不再叠加静态底板。选中和按压反馈单独保留。面板在全局模糊开启时用 CroppedBlurView 采样桌面或仅壁纸，文字和图标在独立层绘制。关闭全局模糊后改用主题色。控制中心在新配置和旧版升级后默认显示，优先保留在窄屏上，之后可在「顶栏 → 右侧组件」关闭。旧版把默认隐藏和手动隐藏写成同一个值，因此升级时会恢复一次入口。
+
+铃铛打开收件箱，右键或面板内的铃铛可暂停桌面弹出提示。系统通知声音和系统勿扰设置保持不变。消息按应用分组，折叠预览最新两条。展开后支持查看正文、进度、复制和应用提供的操作。可划走允许清除的通知，清除按钮只处理当前列表中的可清除项目，保留常驻任务。未授权时可从空状态打开系统通知使用权页面。
+
+参考 Nyxuri [岛的状态与尺寸](https://github.com/ech678/Nyxuri/blob/12ab3030c594b7be2219a9765a4919dd00146f06/shell/plugins/bar/island/DynamicIsland.qml)、[通知铃铛](https://github.com/ech678/Nyxuri/blob/12ab3030c594b7be2219a9765a4919dd00146f06/shell/plugins/bar/widgets/controls/NotificationHistoryWidget.qml)、[收件箱](https://github.com/ech678/Nyxuri/blob/12ab3030c594b7be2219a9765a4919dd00146f06/shell/plugins/sidebars/dashboard/notifications/NotificationList.qml)、[通知分组](https://github.com/ech678/Nyxuri/blob/12ab3030c594b7be2219a9765a4919dd00146f06/shell/plugins/sidebars/dashboard/notifications/NotificationGroup.qml)及[单条通知](https://github.com/ech678/Nyxuri/blob/12ab3030c594b7be2219a9765a4919dd00146f06/shell/plugins/sidebars/dashboard/notifications/NotificationItem.qml)。上游把收件箱放在侧栏。这里沿用 Android 顶栏的铃铛弹层，并按需求让中央胶囊本身展开。
+
+### 手机验收
+
+BRQ-AN00 的独立 ARM64 包通过 `islandInboxAndControlCenter`。胶囊从 304 × 72 像素展开至 1400 × 1194 像素，收起时在 1300 × 1093 像素处反向，下一帧从同一轮廓继续。观察[胶囊上部实录](../../test/longterm/nyxuri-inbox237-motion.gif)和[轮廓采样](../../test/longterm/nyxuri-inbox237-contour.csv)。
+
+[分组](../../test/longterm/nyxuri-inbox237-groups.png)、[展开](../../test/longterm/nyxuri-inbox237-expanded.png)、[空状态](../../test/longterm/nyxuri-inbox237-empty.png)使用五条模拟通知和双色条纹背景。画面由手机窗口采集。三段顶栏、控制中心、灵动岛和消息中心检查了模糊层，通知组展开后面板随内容增高。没有操作用户的真实通知，没有向外部应用发送回复。
 
 ## 1.0.6 手机验收
 

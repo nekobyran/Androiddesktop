@@ -106,7 +106,7 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
         private val density = resources.displayMetrics.density
         private fun dp(n: Int) = (density * n).roundToInt()
         private val blue = Color.rgb(42, 150, 255)
-        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = blue }
+        private val glow = HegimiWindowGlow(density, blue)
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeJoin = Paint.Join.ROUND }
         private val arrow = Path().apply {
             moveTo(0f, 1.5f)
@@ -130,7 +130,6 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
         private val origin = IntArray(2)
         private val location = IntArray(2)
         private var target: BorderlessDesktopWindow? = null
-        private var radius = 0f
         private var xPos = 0f
         private var yPos = 0f
         private var initialized = false
@@ -184,6 +183,8 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
 
         override fun onDetachedFromWindow() {
             viewTreeObserver.removeOnPreDrawListener(this)
+            target?.overlay?.remove(glow)
+            target = null
             horizontal.cancel()
             vertical.cancel()
             super.onDetachedFromWindow()
@@ -200,6 +201,7 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
 
         private fun syncBounds() {
             val frame = target
+            frame?.let(glow::fit)
             val full = frame == null || frame.fullscreen || !frame.isShown
             badge.visibility = VISIBLE
             if (frame == null || full) {
@@ -213,7 +215,6 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
             }
             if (bounds != box) {
                 bounds.set(box)
-                radius = if (full) 0f else frame?.visibleCornerRadius() ?: 0f
                 invalidate()
             }
             badge.x = (bounds.centerX() - badge.width / 2f).coerceIn(0f, (host.width - badge.width).coerceAtLeast(0).toFloat())
@@ -222,7 +223,14 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
         }
 
         fun bind(frame: BorderlessDesktopWindow?, id: Int, args: JSONObject) {
-            target = frame
+            if (target !== frame) {
+                target?.overlay?.remove(glow)
+                target = frame
+                if (frame != null) {
+                    glow.fit(frame)
+                    frame.overlay.add(glow)
+                }
+            }
             syncBounds()
             fun point(x: String, y: String): PointF {
                 if (!args.has(x) || !args.has(y)) return PointF(bounds.centerX(), bounds.centerY())
@@ -264,11 +272,6 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
             if (bounds.isEmpty) return
             canvas.save()
             canvas.clipRect(bounds)
-            for (i in 6 downTo 1) {
-                ring.alpha = if (i == 1) 248 else 58 - i * 8
-                ring.strokeWidth = density * i * 4
-                canvas.drawRoundRect(bounds, radius, radius, ring)
-            }
             val now = SystemClock.uptimeMillis()
             while (trail.isNotEmpty() && now - trail.first().third >= 155L) trail.removeFirst()
             if (!reduce && (horizontal.isRunning || vertical.isRunning)) trail.addLast(Triple(xPos, yPos, now))

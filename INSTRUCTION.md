@@ -21,8 +21,9 @@
 
 - 按压缩至 0.97，耗时 100–160 ms，默认 120 ms。常规开合、卡片切换用 `MotionTokens.EaseOut`，耗时 150–250 ms，默认 200–210 ms。减少动效或系统关闭动画时直接显示终态。
 - 底栏由 `DesktopBottomBarVariants.build` 生成 FullWidth 全宽、SingleIsland 单岛、DoubleIsland 左右双岛或 TripleIsland 中大两小三岛。`bottomBarBottomGapDp` 默认 18 dp。
-- 三段式顶栏与面板间隔 8 dp，不画连接弧，不改栏宽。背景和内容以触发位置对应的上沿为中心，从 74% 用 `MotionTokens.Underdamped` 在 300 ms 内回弹。收起中再点同一入口，从当前比例继续。
-- 其他顶栏用 DMS v1.5.3 Connected 和 `DmsConnectedPopout`，紧贴栏底，上沿内凹 23 dp，下沿与内容裁剪 2 dp。沿用 Material 3 配色和 DMS Material 的 150 ms 开合，切换时按位移和尺寸变化计算时长。
+- 中央灵动岛以当前胶囊位置和大小为起点展开，收起时回到原位。顶栏材质仅由栏段绘制，内部组件不重复铺底。弹层共用背景模糊，文字和图标保持清晰。
+- 三段式顶栏与其他面板间隔 8 dp，不画连接弧，不改栏宽。背景和内容以触发位置对应的上沿为中心，从 74% 用 `MotionTokens.Underdamped` 在 300 ms 内回弹。收起中再点同一入口，从当前比例继续。
+- 其余布局的非灵动岛面板用 DMS v1.5.3 Connected 和 `DmsConnectedPopout`，紧贴栏底，上沿内凹 23 dp，下沿与内容裁剪 2 dp。沿用 Material 3 配色和 DMS Material 的 150 ms 开合，切换时按位移和尺寸变化计算时长。
 
 ## 内置应用与首帧
 

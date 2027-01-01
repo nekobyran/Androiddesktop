@@ -376,7 +376,7 @@ class DesktopSettingsPanel(
     }
 
     override fun applyBuiltinMode(mode: DesktopDisplayMode) {
-        if (state.displayMode != mode) refreshPanel(store.load().copy(displayMode = mode))
+        if (state.displayMode != mode) refreshPanel(store.load(mode))
     }
 
     fun refreshFromStore() = refreshPanel(store.load())
@@ -765,6 +765,10 @@ class DesktopSettingsPanel(
         isVerticalScrollBarEnabled = false
         addView(PreferenceList(context).apply {
             val section = this
+            if (category.group in 0..2 && category != Category.Account ||
+                category in listOf(Category.MobileApps, Category.Display, Category.Terminal)) {
+                addView(sectionHeader(ui(state.displayMode.settingsLabel)))
+            }
             when (category) {
                 Category.Account -> buildAccountPage(section)
                 Category.Region -> buildRegionPage(section)
@@ -785,8 +789,9 @@ class DesktopSettingsPanel(
                 Category.Updates -> {
                     buildUpdatesPage(section)
                     addView(sectionHeader(ui("重置")))
-                    addView(actionRow(ui("恢复桌面设置默认值"), ui("重置外观、布局和窗口偏好"), R.drawable.ic_restore_24) {
-                        GlobalUiScale.reset(context)
+                    addView(actionRow(ui("恢复当前模式默认值"), ui("仅重置当前模式的外观、布局和窗口偏好"), R.drawable.ic_restore_24) {
+                        GlobalUiScale.setScale(context, state.displayMode, GlobalUiScale.defaultPercent(context))
+                        GlobalUiScale.setFont(context, state.displayMode, 100)
                         state = store.reset()
                         onCustomizationChanged(state)
                         renderCategory(selectedCategory, animate = false)
@@ -1097,7 +1102,7 @@ class DesktopSettingsPanel(
             addView(toggleRow(ui("锁定横屏"), ui("关闭后允许跟随设备方向"), state.lockLandscape, default = DesktopCustomization.Default.lockLandscape) { update { copy(lockLandscape = it) } })
         }
         addView(toggleRow(ui("高帧率（90 / 120 Hz）"), ui("优先选择设备支持的最高刷新率"), state.highRefreshRate, default = DesktopCustomization.Default.highRefreshRate) { update { copy(highRefreshRate = it) } })
-        listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android).forEach { mode ->
+        state.displayMode.let { mode ->
             val name = if (mode == DesktopDisplayMode.Desktop) "Windows 桌面" else "移动模式"
             val values = if (mode == DesktopDisplayMode.Desktop) (75..250 step 5).toList() else (50..125 step 5).toList()
             addView(choiceRow(ui("$name DPI 缩放"), values, GlobalUiScale.scale(context, mode), { "$it%" }) { value ->
@@ -1240,7 +1245,7 @@ class DesktopSettingsPanel(
         addView(choiceRow(ui("桌面显示模式"), DesktopDisplayMode.entries, state.displayMode, ::displayModeLabel, default = DesktopCustomization.Default.displayMode,
             description = if (state.displayMode == DesktopDisplayMode.Desktop) ui("桌面模式下，外部应用窗口需要先授权特权通道。") else "") { mode ->
             if (mode != DesktopDisplayMode.Desktop) DesktopSessionService.stop(context)
-            update { copy(displayMode = mode) }
+            update { store.load(mode) }
             renderCategory(Category.Desktop, animate = false)
         })
         if (state.displayMode == DesktopDisplayMode.Android) {
@@ -1257,9 +1262,12 @@ class DesktopSettingsPanel(
                 bind = DesktopSessionService.Companion::bind,
             ))
         }
+        addView(actionRow(ui("窗口打开动画"), ui(state.launchMotion.preset.title)) {
+            openPage(Category.Window.name, "窗口打开动画")
+        })
         buildDesktopGridSettings(this)
         addView(toggleRow(ui("双击打开"), ui("启动台项目需双击后启动"), state.doubleClickOpen, default = DesktopCustomization.Default.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
-        addView(toggleRow(ui("启用窗口吸附"), ui("通过窗口菜单将自由窗口贴到左侧或右侧半屏"), state.windowSnappingEnabled, default = DesktopCustomization.Default.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
+        if (state.displayMode == DesktopDisplayMode.Desktop) addView(toggleRow(ui("启用窗口吸附"), ui("通过窗口菜单将自由窗口贴到左侧或右侧半屏"), state.windowSnappingEnabled, default = DesktopCustomization.Default.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
         addView(actionRow(ui("应用小组件…"), ui("选择已安装应用提供的桌面小组件；首次添加由系统弹窗授权")) { onShowAppWidgetPicker() })
     }
     private fun shortcutMapRow() = actionRow(ui("快捷键映射"),
@@ -1851,6 +1859,7 @@ class DesktopSettingsPanel(
             addFocusRingSettings(this, state.focusRing)
             addView(sectionHeader(ui("布局与动画")))
         }
+        addLaunchSettings(this, state.launchMotion) { renderCategory(Category.Window, false) }
         addView(choiceRow(ui("窗口弹出动画"), DesktopWindowTransitionStyle.entries, state.windowOpenAnimation, ::windowTransitionLabel, default = DesktopCustomization.Default.windowOpenAnimation) {
             update { copy(windowOpenAnimation = it) }
         })
@@ -2654,7 +2663,8 @@ class DesktopSettingsPanel(
     }
     internal fun update(transform: DesktopCustomization.() -> DesktopCustomization) {
         val oldMode = state.displayMode
-        state = store.load().transform()
+        if (oldMode != store.displayMode()) return refreshFromStore()
+        state = store.load(state.displayMode).transform()
         store.save(state)
         if (state.displayMode != oldMode) applyCategoryFilter(searchInput.text.toString())
         onCustomizationChanged(state)

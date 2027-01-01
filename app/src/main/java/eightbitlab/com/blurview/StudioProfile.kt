@@ -70,7 +70,13 @@ internal object StudioProfile {
     val visible = mutableSetOf<StudioTexture>()
 
     fun prefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences("androiddesktop.lume.studio", Context.MODE_PRIVATE)
+        val mode = io.github.androiddesktop.DesktopCustomizationStore(context).displayMode()
+        return io.github.androiddesktop.modePreferences(context, "androiddesktop.lume.studio", mode)
+    }
+
+    fun switchMode(context: Context) {
+        val current = prefs(context)
+        visible.toList().forEach { it.bindMode(current) }
     }
 
     fun preview(scope: GlassScope, dial: GlassDial, value: Int) {
