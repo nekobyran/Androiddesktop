@@ -61,6 +61,34 @@ class NativeVideoEditorTest {
     }
 
     @Test
+    fun mirrorGrayscaleFillAndMuteReachExportedMp4() {
+        val source = File(folder, "red-white-square.mp4")
+        VideoEditorFixture.create(source, height = 320, whiteRightHalf = true)
+        val clip = VideoCompositionFactory.readClip(context, Uri.fromFile(source), source.name)
+        assertTrue(clip.hasAudio)
+        val project = VideoEditorProject().add(clip.copy(endUs = 800000, muted = true,
+            mirror = true, grayscale = true, fillFrame = true)).setOutputResolution(VideoOutputResolution.HD)
+        val output = File(folder, "effects.mp4")
+        val result = export(project, output)
+        assertFalse(result.hasAudio)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(output.path)
+            val frame = requireNotNull(retriever.getFrameAtTime(300000, MediaMetadataRetriever.OPTION_CLOSEST))
+            try {
+                assertEquals(1280, frame.width)
+                assertEquals(720, frame.height)
+                // A fitted square would have black bars at both sample positions.
+                assertTrue(closeColor(Color.WHITE, frame.getPixel(80, 360)))
+                val gray = frame.getPixel(1200, 360)
+                assertTrue(Color.red(gray) in 25..200)
+                assertTrue(abs(Color.red(gray) - Color.green(gray)) < 12)
+                assertTrue(abs(Color.red(gray) - Color.blue(gray)) < 12)
+            } finally { frame.recycle() }
+        } finally { retriever.release() }
+    }
+
+    @Test
     fun speedRotationAndBothCancellationPathsPreserveFiles() {
         val source = File(folder, "speed-source.mp4"); VideoEditorFixture.create(source)
         val original = source.readBytes()

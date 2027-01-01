@@ -7,7 +7,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.widget.PopupMenu
+import io.github.androiddesktop.KotlinDesignActionMenu
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
@@ -133,21 +133,16 @@ internal class EditorSearchBar(
     }
 
     private fun showOptions(anchor: View) {
-        PopupMenu(activity, anchor).apply {
-            menu.add(0, 1, 0, R.string.text_ignore_case).apply { isCheckable = true; isChecked = ignoreCase }
-            menu.add(0, 2, 1, R.string.text_regex).apply { isCheckable = true; isChecked = mode == Mode.Regex }
-            menu.add(0, 3, 2, R.string.text_word).apply { isCheckable = true; isChecked = mode == Mode.Word }
-            setOnMenuItemClickListener {
-                when (it.itemId) {
-                    1 -> ignoreCase = !ignoreCase
-                    2 -> mode = if (mode == Mode.Regex) Mode.Literal else Mode.Regex
-                    3 -> mode = if (mode == Mode.Word) Mode.Literal else Mode.Word
-                }
+        fun option(id: Int, label: Int, checked: Boolean, change: () -> Unit) =
+            KotlinDesignActionMenu.Item(id, (if (checked) "✓ " else "") + activity.getString(label)) {
+                change()
                 changed()
-                true
             }
-            show()
-        }
+        KotlinDesignActionMenu.show(anchor, listOf(
+            option(1, R.string.text_ignore_case, ignoreCase) { ignoreCase = !ignoreCase },
+            option(2, R.string.text_regex, mode == Mode.Regex) { mode = if (mode == Mode.Regex) Mode.Literal else Mode.Regex },
+            option(3, R.string.text_word, mode == Mode.Word) { mode = if (mode == Mode.Word) Mode.Literal else Mode.Word },
+        ))
     }
 
     private fun changed() {

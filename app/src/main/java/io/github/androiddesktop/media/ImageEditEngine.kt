@@ -71,6 +71,32 @@ object ImageEditEngine {
         return result
     }
 
+    /** Run on a worker. The caller owns the returned raw-orientation bitmap. */
+    fun cutoutPreview(bitmap: Bitmap, info: ImageSourceInfo, state: ImageEditState,
+        checkCancelled: () -> Unit = { if (Thread.currentThread().isInterrupted) throw CancellationException() }): Bitmap {
+        checkCancelled()
+        val preview = bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: throw IOException("无法复制预览图片")
+        try {
+            state.cutout?.let { cutout ->
+                val raw = RectF(state.crop.left, state.crop.top, state.crop.right, state.crop.bottom)
+                val inverse = Matrix()
+                check(transform(1, 1, info.orientation, state).invert(inverse))
+                inverse.mapRect(raw)
+                val w = bitmap.width
+                val h = bitmap.height
+                val left = (raw.left * w).roundToInt().coerceIn(0, w - 1)
+                val top = (raw.top * h).roundToInt().coerceIn(0, h - 1)
+                val region = Rect(left, top, (raw.right * w).roundToInt().coerceIn(left + 1, w),
+                    (raw.bottom * h).roundToInt().coerceIn(top + 1, h))
+                cutout.removeBackground(preview, region, w, h, false, checkCancelled)
+            }
+            return preview
+        } catch (failure: Throwable) {
+            preview.recycle()
+            throw failure
+        }
+    }
+
     fun colorFilter(state: ImageEditState): ColorMatrixColorFilter {
         val c = state.contrast
         val offset = 128f * (1f - c) + state.brightness * 255f
@@ -130,6 +156,7 @@ object ImageEditEngine {
             "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
             else -> throw IllegalArgumentException("导出文件名需要使用 .png 或 .jpg 后缀")
         }
+        require(state.cutout == null || format == Bitmap.CompressFormat.PNG) { "抠图需要保存为透明 PNG，请使用 .png 后缀" }
         fun checkCancelled() { if (cancellation.isCancelled || Thread.currentThread().isInterrupted) throw CancellationException() }
         checkCancelled()
         val info = readInfo(context, source)
@@ -149,11 +176,16 @@ object ImageEditEngine {
         val decodedPixels = if (useRegion) region.width().toLong() * region.height() else info.width.toLong() * info.height
         val outputWidth = Math.multiplyExact(crop.width(), state.upscale)
         val outputHeight = Math.multiplyExact(crop.height(), state.upscale)
-        val requiredBytes = (decodedPixels + outputWidth.toLong() * outputHeight) * 4L
+        val scratch = if (state.cutout == null) 0L else region.width().toLong() * region.height() * 9L
+        val requiredBytes = decodedPixels * 4L + maxOf(scratch, outputWidth.toLong() * outputHeight * 4L)
         val runtime = Runtime.getRuntime()
         val available = runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory()
         require(requiredBytes < available * 3L / 4L) { "此原图编辑需要 ${requiredBytes / 1048576} MiB 内存；请缩小裁剪区域后导出" }
-        val decodeOptions = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888; inScaled = false }
+        val decodeOptions = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+            inMutable = state.cutout != null
+        }
         val decoded = context.contentResolver.openInputStream(source).use { input ->
             val stream = input ?: throw FileNotFoundException(source.toString())
             if (useRegion) {
@@ -163,18 +195,25 @@ object ImageEditEngine {
             } else BitmapFactory.decodeStream(stream, null, decodeOptions)
         } ?: throw IOException("无法解码原图像素")
         var output: Bitmap? = null
+        var cutoutRegion: Bitmap? = null
         var temporary: File? = null
         try {
             checkCancelled()
+            val input = state.cutout?.removeBackground(decoded, region, info.width, info.height, useRegion, ::checkCancelled)
+                ?: decoded
+            if (input !== decoded) {
+                cutoutRegion = input
+                decoded.recycle()
+            }
             output = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(output)
             if (format == Bitmap.CompressFormat.JPEG) canvas.drawColor(Color.WHITE)
             val localToOutput = Matrix()
-            if (useRegion) localToOutput.setTranslate(region.left.toFloat(), region.top.toFloat())
+            if (useRegion || cutoutRegion != null) localToOutput.setTranslate(region.left.toFloat(), region.top.toFloat())
             localToOutput.postConcat(matrix)
             localToOutput.postTranslate(-crop.left.toFloat(), -crop.top.toFloat())
             localToOutput.postScale(state.upscale.toFloat(), state.upscale.toFloat())
-            canvas.drawBitmap(decoded, localToOutput, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = colorFilter(state) })
+            canvas.drawBitmap(input, localToOutput, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = colorFilter(state) })
             if (state.upscale > 1) sharpenInterpolation(output, ::checkCancelled)
             checkCancelled()
             val encodedFile = File.createTempFile(".image-edit-", ".tmp", requireNotNull(destination.parentFile))
@@ -196,7 +235,7 @@ object ImageEditEngine {
         } finally {
             temporary?.delete()
             output?.recycle()
-            decoded.recycle()
+            (cutoutRegion ?: decoded).recycle()
         }
     }
 }

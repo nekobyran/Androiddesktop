@@ -176,11 +176,7 @@ class TabbedFileManagerPanel(
         activeFilesPage?.panel?.receiveDroppedFile(path, screenX, screenY, onMoved)
     }
 
-    /** 外部分发的压缩包在当前标签页内置浏览。 */
-    fun openArchive(file: File, initialDirectory: String? = null) {
-        val panel = activeFilesPage?.panel ?: return
-        if (initialDirectory.isNullOrBlank()) panel.openArchive(file) else panel.openArchive(file, initialDirectory)
-    }
+
 
     init {
         orientation = VERTICAL
@@ -332,7 +328,7 @@ class TabbedFileManagerPanel(
         if (last) onCloseWindow()
     }
 
-    private fun detach(slot: Slot, origin: RectF?) {
+    private fun detach(slot: Slot, origin: RectF?, bounds: android.graphics.Rect? = null) {
         val last = slots.size == 1
         val page = slot.page
         AppMotion.cancel(host)
@@ -349,6 +345,7 @@ class TabbedFileManagerPanel(
             }
         }
         remove(slot, dispose = false)
+        transfer.dragBounds = bounds
         onDetachTab(transfer)
         if (last) onCloseWindow()
     }
@@ -365,6 +362,8 @@ class TabbedFileManagerPanel(
         if (dispose) slot.page.dispose()
         if (slots.isEmpty()) host.removeAllViews()
     }
+
+    private val tabDrag = io.github.androiddesktop.TabWindowDrag(this)
 
     private fun installDrag(view: View, slot: Slot) {
         var downRawX = 0f
@@ -421,12 +420,22 @@ class TabbedFileManagerPanel(
                     if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
                     dragging = true
                     target.isPressed = false
+                    if (selectionMode == null && tabDrag.move(rawX, rawY, dy, slot.page.title, slot.page.view)) {
+                        if (target.alpha != 0f) {
+                            settleNeighbors()
+                            targetIndex = slots.indexOf(slot)
+                        }
+                        target.alpha = 0f
+                        return@setOnTouchListener true
+                    }
                     // World-left stays anchored: captured layout-left + raw delta minus the chip's current layout-left.
-                    target.translationX = originLeft + dx - target.left
-                    target.translationY = dy
+                    val horizontal = abs(dx) > slop && abs(dx) > abs(dy)
+                    target.translationX = if (horizontal) originLeft + dx - target.left else 0f
+                    target.translationY = 0f
                     target.alpha = 0.82f
-                    targetIndex = (slots.indexOf(slot) + (target.translationX / unit).roundToInt()).coerceIn(0, slots.lastIndex)
-                    previewNeighbors(slot, targetIndex)
+                    val next = (slots.indexOf(slot) + (target.translationX / unit).roundToInt()).coerceIn(0, slots.lastIndex)
+                    if (targetIndex != next) previewNeighbors(slot, next)
+                    targetIndex = next
                     true
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> true
@@ -435,6 +444,7 @@ class TabbedFileManagerPanel(
                     activeId = -1
                     target.isPressed = false
                     target.removeCallbacks(armDrag)
+                    tabDrag.cancel()
                     clearVisuals(slot)
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     true
@@ -445,13 +455,19 @@ class TabbedFileManagerPanel(
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     if (activeId < 0) return@setOnTouchListener true
                     activeId = -1
-                    val dx = target.translationX; val dy = target.translationY
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
                     if (!dragging) {
                         clearVisuals(slot)
                         target.performClick()
                         return@setOnTouchListener true
                     }
-                    if (selectionMode == null && abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) {
+                    if (tabDrag.floating && abs(dy) <= dp(30)) tabDrag.cancel()
+                    val bounds = tabDrag.finish()
+                    if (bounds != null) {
+                        settleNeighbors()
+                        detach(slot, null, bounds)
+                    } else if (selectionMode == null && abs(dy) > dp(52) && abs(dy) > abs(dx) * 0.65f) {
                         val origin = chipScreenRect(slot)
                         settleNeighbors()
                         detach(slot, origin)
@@ -465,6 +481,7 @@ class TabbedFileManagerPanel(
                     target.isPressed = false
                     target.parent?.requestDisallowInterceptTouchEvent(false)
                     activeId = -1
+                    tabDrag.cancel()
                     // Nothing is reordered during the drag, so cancellation only restores the visuals.
                     clearVisuals(slot)
                     true
@@ -489,8 +506,8 @@ class TabbedFileManagerPanel(
             if (chip.translationX != shift) {
                 AppMotion.cancel(chip)
                 if (AppMotion.reducedMotion(activity)) chip.translationX = shift
-                else chip.animate().translationX(shift).setDuration(AppMotion.duration(activity, 140))
-                    .setInterpolator(MotionTokens.EaseOut).start()
+                else chip.animate().translationX(shift).setDuration(AppMotion.duration(activity, 260))
+                    .setInterpolator(MotionTokens.Underdamped).start()
             }
         }
     }
@@ -503,7 +520,7 @@ class TabbedFileManagerPanel(
             AppMotion.cancel(chip)
             if (AppMotion.reducedMotion(activity)) { chip.translationX = 0f; chip.translationY = 0f; chip.alpha = 1f }
             else chip.animate().translationX(0f).translationY(0f).alpha(1f)
-                .setDuration(AppMotion.duration(activity, 140)).setInterpolator(MotionTokens.EaseOut).start()
+                .setDuration(AppMotion.duration(activity, 260)).setInterpolator(MotionTokens.Underdamped).start()
         }
     }
 
@@ -545,7 +562,7 @@ class TabbedFileManagerPanel(
                 chip.translationX = old.centerX() - now.centerX()
                 chip.translationY = old.centerY() - now.centerY()
                 chip.animate().translationX(0f).translationY(0f)
-                    .setDuration(AppMotion.duration(activity, 180)).setInterpolator(MotionTokens.EaseOut).start()
+                    .setDuration(AppMotion.duration(activity, 260)).setInterpolator(MotionTokens.Underdamped).start()
             }
         }
     }
@@ -564,6 +581,7 @@ class TabbedFileManagerPanel(
         slots.filter { it.page.view.parent == null }.forEach { io.github.androiddesktop.UiDpiUpdater.update(it.page.view, previous, current) }
     }
     fun dispose() {
+        tabDrag.cancel()
         AppMotion.cancel(host)
         slots.forEach { it.page.dispose() }
         activePage = null
@@ -619,6 +637,8 @@ class FileTabTransfer private constructor(
     val launchOriginRect: RectF?,
     internal val directory: String? = null,
 ) {
+    internal var dragBounds: android.graphics.Rect? = null
+
     internal constructor(directory: String) : this(null, null, null, directory)
 
     internal constructor(panel: FileManagerPanel, launchOriginRect: RectF? = null) :

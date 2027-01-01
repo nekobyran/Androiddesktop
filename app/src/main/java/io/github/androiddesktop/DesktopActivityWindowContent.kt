@@ -42,6 +42,7 @@ internal fun MainActivity.DesktopHost.addWindow(
     initialDocument: DesktopDocumentRequest? = null,
     scratchpad: Boolean = false,
     restored: RestoredSurface? = null,
+    archiveInitial: io.github.androiddesktop.files.ArchiveLaunch? = null,
 ) {
     with(hostActivity) {
         val openRequestedAt = SystemClock.uptimeMillis()
@@ -82,7 +83,8 @@ internal fun MainActivity.DesktopHost.addWindow(
 
         val id = windowSeq++
         val cascadeIndex = columnViews.size
-        val initialBounds = restored?.floatingBounds ?: if (scratchpad) {
+        val tornBounds = browserInitialTab?.dragBounds ?: fileInitialTab?.dragBounds
+        val initialBounds = tornBounds ?: restored?.floatingBounds ?: if (scratchpad) {
             windowManagementState.spaces.scratchpadId = id
             val inset = windowLayer.width / 10
             Rect(inset, dp(12), windowLayer.width - inset, windowLayer.height * 3 / 5)
@@ -91,7 +93,7 @@ internal fun MainActivity.DesktopHost.addWindow(
             id = id,
             app = app,
             initialFloatingBounds = initialBounds,
-            openFloating = scratchpad || restored?.floatingBounds != null || customization.windowMode == DesktopWindowMode.Freeform,
+            openFloating = tornBounds != null || scratchpad || restored?.floatingBounds != null || customization.windowMode == DesktopWindowMode.Freeform,
             // Keep settings in the narrowest preset that still fits the 800dp Nexus layout.
             width = when {
                 customization.windowMode != DesktopWindowMode.Rules -> null
@@ -122,7 +124,7 @@ internal fun MainActivity.DesktopHost.addWindow(
         if (builtInOffice && officeCreate != null) pendingOfficeCreates[id] = officeCreate
         // 需求 16：本地 Web 应用入口必须挂在 addWindow 真正分配的 id 上。
         if (webAppEntry != null) pendingWebAppEntries[id] = webAppEntry
-        val view = buildColumnView(window, initialDocument, openRequestedAt, restored)
+        val view = buildColumnView(window, initialDocument, openRequestedAt, restored, archiveInitial)
         attachManagedWindow(id, view, initialBounds)
         if (restored != null) return
         if (builtIn && customization.displayMode == DesktopDisplayMode.Android) {
@@ -132,7 +134,7 @@ internal fun MainActivity.DesktopHost.addWindow(
         // applyWorkspaceState updates the dock once, after the final geometry is known.
         // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
         applyWorkspaceState(state, openingWindowId = id)
-        if (workspaceStarted) animateWindowOpen(view, launchOriginRect)
+        if (workspaceStarted && tornBounds == null) animateWindowOpen(view, launchOriginRect)
 
         updateConsole(
             when {
@@ -211,10 +213,11 @@ private fun MainActivity.DesktopHost.buildColumnView(
     initialDocument: DesktopDocumentRequest?,
     openRequestedAt: Long,
     restored: RestoredSurface?,
+    archiveInitial: io.github.androiddesktop.files.ArchiveLaunch?,
 ): BorderlessDesktopWindow {
     with(hostActivity) {
         val surface = FrameLayout(this).apply {
-            background = Material3Tokens.surface(Material3Tokens.Surface, dp(18))
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Material3Tokens.Surface) }
             clipToOutline = true
         }
                 val targetPackage = window.app.packageName.trim()
@@ -261,7 +264,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
                     rebuildDesktopChrome()
                 },
                 dialogHost = this,
-                onManageFileApplications = { fileApplicationRouter.showSettings() },
+                onManageFileApplications = fileApplicationRouter::addSettings,
                 onPickAvatar = { deliver ->
                     officeFilePicker.open("选择头像", BuiltinMediaKind.Image.extensions) { image -> deliver(image.uri.toString()) }
                 },
@@ -274,6 +277,12 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 panel,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
+        } else if (window.app.packageName == ARCHIVE_PACKAGE) {
+            val panel = io.github.androiddesktop.files.ArchivePanel(
+                this, fileManagerController, archiveInitial, ::openFileDocument,
+            )
+            archivePanels[window.id] = panel
+            surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
         } else if (isFileManagerApp(window.app)) {
             val panel = TabbedFileManagerPanel(
                 activity = this,
@@ -611,18 +620,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
             }
             if (restored != null) embedded.adoptSurface(restored.info, restored.portrait)
             embeddedSessions[window.id] = embedded
-            // Keep top-corner toolbar buttons inside a scaled-down application.
-            // Reuse the configured Material radius when the tile grows again.
-            val backdrop = surface.background as android.graphics.drawable.GradientDrawable
-            val normalRadius = backdrop.cornerRadius
-            surface.addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
-                val shortEdge = minOf(right - left, bottom - top)
-                val radius = minOf(normalRadius, shortEdge * 0.07f)
-                if (shortEdge > 0 && radius != backdrop.cornerRadius) {
-                    backdrop.cornerRadius = radius
-                    view.invalidateOutline()
-                }
-            }
+            embedded.configureStartup(this@buildColumnView, window.id, window.app)
             surface.addView(
                 embedded,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -813,6 +811,7 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         tiledMove = tileDrag
         content.applyBuiltinDisplayMode(customization.displayMode)
         setContent(content)
+        setWindowCorners(customization.windowRadiusDp)
         mediaPanels[id]?.let { panel ->
             val kind = windowApps[id]?.let(::mediaKind)
             if (kind == BuiltinMediaKind.Image || kind == BuiltinMediaKind.Video) {
@@ -905,7 +904,7 @@ private fun MainActivity.DesktopHost.defaultInitialFloatingBounds(app: DesktopAp
             cascadeIndex = index,
             cascadeStep = dp(12),
         )
-                isFileManagerApp(app) -> defaultFileManagerWindowBounds(index)
+                isFileManagerApp(app) || app.packageName == ARCHIVE_PACKAGE -> defaultFileManagerWindowBounds(index)
         isBrowserApp(app) -> DesktopCoreNative.defaultCenteredWindowBounds(
             parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels,
             parentHeight = windowLayer.height.takeIf { it > 0 }

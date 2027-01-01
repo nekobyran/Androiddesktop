@@ -46,6 +46,10 @@ object SvgAppIconRenderer {
             "L19.85,5.7 Q19.55,5.15 19,5.35 L17.05,6 Q16,5 14.5,4.55 L14.1,2.6 Q14,2 13.4,2 Z " +
             circle(12f, 12f, 3.6f),
     ))
+    private val ARCHIVE = Glyph(listOf(
+        "M3,3 H21 Q22,3 22,4 V7 H2 V4 Q2,3 3,3 Z " +
+            "M3,8 H10 V10 H12 V12 H10 V14 H12 V16 H10 V20 H14 V16 H12 V14 H14 V12 H12 V10 H14 V8 H21 V19 Q21,21 19,21 H5 Q3,21 3,19 Z",
+    ))
     private val FILES = Glyph(listOf(
         "M10,4 H5 C3.9,4 3,4.9 3,6 v12 c0,1.1 0.9,2 2,2 h14 c1.1,0 2,-0.9 2,-2 V9 h-9 Z",
         "M13,12 h6 v2 h-6 Z M13,15.5 h6 v2 h-6 Z",
@@ -152,6 +156,7 @@ object SvgAppIconRenderer {
         packageName.endsWith(".capture") -> CAPTURE
         packageName.endsWith(".asw") || packageName.endsWith(".aswwindow") -> WINDOWS
         packageName.endsWith(".remotehost") || packageName.endsWith(".remotewindow") -> COMPUTER
+        packageName == ARCHIVE_PACKAGE -> ARCHIVE
         packageName.endsWith(".settings") -> SETTINGS
         packageName.endsWith(".files") -> FILES
         packageName.endsWith(".browser") -> BROWSER
@@ -206,7 +211,7 @@ object SvgAppIconRenderer {
             bounds.left + width * 0.06f, bounds.top + height * 0.06f,
             bounds.right - width * 0.06f, bounds.bottom - height * 0.06f,
         )
-        val radius = min(width, height).coerceAtLeast(1f) * 0.5f
+        val radius = min(plate.width(), plate.height()) * DesktopAppearance.shape.radius
         paint.color = color
         canvas.drawRoundRect(plate, radius, radius, paint)
         return plate

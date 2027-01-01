@@ -60,7 +60,7 @@ class DesktopSettingsPanel(
     private val shortcutStore: DesktopShortcutStore,
         private val onShortcutsChanged: () -> Unit,
     private val dialogHost: DesktopMaterialDialogHost,
-    private val onManageFileApplications: () -> Unit,
+    private val onManageFileApplications: (LinearLayout) -> Unit,
     /** 需求 15：数据包 web/ 入口用内置 WebView 打开（未接线时只在设置页提示路径）。 */
     private val onPickAvatar: (((String) -> Unit) -> Unit)? = null,
     private val mobileBuiltinApps: () -> List<DesktopApp> = { emptyList() },
@@ -778,7 +778,7 @@ class DesktopSettingsPanel(
                 Category.Window -> buildWindowSettings(section)
                 Category.Launcher -> buildLauncherSettings(section)
                 Category.MobileApps -> buildMobileAppsSettings(section)
-                Category.FileApplications -> section.addView(actionRow(ui("文件打开方式"), ui("按后缀选择内置程序或已安装应用")) { onManageFileApplications() })
+                Category.FileApplications -> onManageFileApplications(section)
                 Category.Terminal -> buildTerminalAppearancePage(section)
                 Category.Plugins -> buildPlugins(section, state)
                 Category.Diagnostics -> buildDiagnostics(section, state)
@@ -916,6 +916,19 @@ class DesktopSettingsPanel(
         })
         addView(infoRow(ui("当前颜色源"), colorSourceSummary()))
         if (state.colorSource == DesktopColorSource.Custom) addView(customMonetPalette())
+        addView(sectionHeader(ui("图标与菜单")))
+        addView(choiceRow(ui("应用图标形状"), AppIconShape.entries, state.appIconShape,
+            { ui(it.label) }, default = AppIconShape.Circle) { shape -> update { copy(appIconShape = shape) } })
+        addView(sliderRow(ui("菜单圆角"), state.menuRadiusDp, 0, 32, " dp", default = 8) {
+            update { copy(menuRadiusDp = it) }
+        })
+        addView(sectionHeader(ui("应用窗口")))
+        addView(sliderRow(ui("窗口圆角"), state.windowRadiusDp, 0, 40, " dp", default = 16,
+            zeroLabel = ui("关闭")) { update { copy(windowRadiusDp = it) } })
+        addView(choiceRow(ui("启动动画背景"), listOf(true, false), state.launchBackgroundBlur,
+            { ui(if (it) "全局模糊" else "纯色") }, default = true) { blur ->
+            update { copy(launchBackgroundBlur = blur) }
+        })
         addSurfaceControls(this)
         addView(sectionHeader(ui("Super 键外观")))
         addView(preferenceRow().apply {
@@ -2362,7 +2375,7 @@ class DesktopSettingsPanel(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(20), dp(36), dp(20), dp(28))
             addView(ImageView(context).apply {
-                setImageDrawable(context.packageManager.getApplicationIcon(context.applicationInfo))
+                setImageDrawable(DesktopAppearance.icon(context.packageManager.getApplicationIcon(context.applicationInfo)))
                 contentDescription = ui("Androiddesktop 软件图标")
                 clipToOutline = true
                 outlineProvider = object : android.view.ViewOutlineProvider() {

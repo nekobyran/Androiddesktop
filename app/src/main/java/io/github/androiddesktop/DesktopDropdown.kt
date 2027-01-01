@@ -534,12 +534,8 @@ internal object DesktopDropdown {
                 return true
             }
         }.apply {
-            background = Material3Tokens.surface(
-                Material3Tokens.SurfaceContainerHighest,
-                dp(12),
-                Material3Tokens.OutlineVariant,
-                1,
-            )
+            background = DesktopAppearance.menu(resources.displayMetrics.density,
+                Material3Tokens.SurfaceContainerHighest, Material3Tokens.OutlineVariant)
             clipToOutline = true
             setPadding(dp(PopupPaddingDp), dp(PopupPaddingDp), dp(PopupPaddingDp), dp(PopupPaddingDp))
         }

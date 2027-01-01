@@ -205,6 +205,7 @@ class AndroidDesktopBrowserPanel(
 
 
     private var tabSequence = 1L
+    private val tabDrag = io.github.androiddesktop.TabWindowDrag(this)
     private val tabs = mutableListOf<BrowserTab>()
     private val dropHighlight by lazy { BrowserDropHighlight(context) }
     private var hoverDropHit: BrowserDropHit? = null
@@ -793,10 +794,22 @@ class AndroidDesktopBrowserPanel(
                     }
                     if (!dragging && abs(dx) <= slop && abs(dy) <= slop) return@setOnTouchListener true
                     dragging = true
+                    if (followTab(tab, downX + dx, downY + dy, dy)) {
+                        if (target.alpha != 0f) {
+                            targetIndex = tabs.indexOf(tab)
+                            tabChips.values.forEach { chip ->
+                                AppMotion.cancel(chip.view)
+                                chip.view.translationX = 0f
+                            }
+                        }
+                        target.alpha = 0f
+                        updateDropHighlight(event.rawX, event.rawY, target)
+                        return@setOnTouchListener true
+                    }
                     // 越出标签条左右边界后按阻尼收束，避免标签无限跟手。
                     val rowWidth = tabScroll.width
-                    val dampedDx = BrowserTabDragCoordinator.dampedFollow(dx, rowWidth * 0.55f)
-                    val dampedDy = BrowserTabDragCoordinator.dampedVertical(dy, dp(96).toFloat())
+                    val dampedDx = if (abs(dx) > abs(dy)) BrowserTabDragCoordinator.dampedFollow(dx, rowWidth * 0.55f) else 0f
+                    val dampedDy = 0f
                     // 靠近某个槽位时做磁性吸附；目标槽位用其它标签的布局中心推算。
                     val fromIndex = tabs.indexOf(tab)
                     val slotLeft = snapSlotLeft(fromIndex, dampedDx)
@@ -810,13 +823,14 @@ class AndroidDesktopBrowserPanel(
                     val from = tabs.indexOf(tab)
                     val center = left + target.width / 2f
                     // 用布局坐标（不含邻居的预位移）比较，避免预位移反过来影响目标槽位计算。
+                    val previousIndex = targetIndex
                     targetIndex = tabs.indices.count { index ->
                         index != from && tabChips.getValue(tabs[index].id).view.let {
                             center > it.left + it.width / 2f
                         }
                     }
                     val step = target.width + dp(5)
-                    tabs.forEachIndexed { index, current ->
+                    if (targetIndex != previousIndex) tabs.forEachIndexed { index, current ->
                         if (current === tab) return@forEachIndexed
                         val shift = when {
                             from < targetIndex && index in (from + 1)..targetIndex -> -step.toFloat()
@@ -824,8 +838,8 @@ class AndroidDesktopBrowserPanel(
                             else -> 0f
                         }
                         val chip = tabChips.getValue(current.id).view
-                        chip.animate().translationX(shift).setDuration(AppMotion.duration(context, 140))
-                            .setInterpolator(MotionTokens.EaseOut).start()
+                        chip.animate().translationX(shift).setDuration(AppMotion.duration(context, 260))
+                            .setInterpolator(MotionTokens.Underdamped).start()
                     }
                     updateDropHighlight(event.rawX, event.rawY, target)
                     true
@@ -833,6 +847,7 @@ class AndroidDesktopBrowserPanel(
                 MotionEvent.ACTION_POINTER_UP -> {
                     if (event.getPointerId(event.actionIndex) == activeId) {
                         activeId = -1
+                        tabDrag.cancel()
                         target.removeCallbacks(armDrag)
                         settleTabs()
                         target.parent?.requestDisallowInterceptTouchEvent(false)
@@ -857,7 +872,15 @@ class AndroidDesktopBrowserPanel(
                         )
                     val dropHit = BrowserDropHitTest.hitTest(this, event.rawX, event.rawY, sourceWindowId())
                     val crossBrowser = dropHit != null || (draggedOut && abs(target.translationX) >= abs(target.translationY))
-                    if (crossBrowser) {
+                    val vertical = event.rawY - downY
+                    if (dropHit != null || abs(vertical) <= dp(30)) tabDrag.cancel()
+                    val bounds = tabDrag.finish()
+                    if (bounds != null) {
+                        settleTabs()
+                        dropHighlight.cancel()
+                        hoverDropHit = null
+                        detachTab(tab, bounds) { null }
+                    } else if (crossBrowser) {
                         settleTabs()
                         if (!tab.isHome && tab.url.startsWith("http")) {
                             // 需求 08：先看落点下面是不是另一个浏览器类窗口；是就定向打开，
@@ -874,7 +897,7 @@ class AndroidDesktopBrowserPanel(
                             if (!handled) detachToExternalBrowser(tab)
                             if (handled) return@setOnTouchListener true
                         } else onStatus("空白标签页没有可发送的网址")
-                    } else if (abs(target.translationY) > dp(52) && abs(target.translationY) > abs(target.translationX) * 0.65f) {
+                    } else if (abs(vertical) > dp(52) && abs(vertical) > abs(target.translationX) * 0.65f) {
                         val origin = chipScreenRect(target)
                         settleTabs()
                         detachTab(tab) { origin }
@@ -882,6 +905,7 @@ class AndroidDesktopBrowserPanel(
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    tabDrag.cancel()
                     target.removeCallbacks(armDrag)
                     activeId = -1
                     target.parent?.requestDisallowInterceptTouchEvent(false)
@@ -893,6 +917,12 @@ class AndroidDesktopBrowserPanel(
                 else -> true
             }
         }
+    }
+
+    private fun followTab(tab: BrowserTab, x: Float, y: Float, dy: Float): Boolean {
+        if (tab.document != null) return false
+        val content = if (tab.isHome) tab.homeView.root else tab.webView
+        return tabDrag.move(x, y, dy, tab.title, content)
     }
 
     private fun settleTabs() {
@@ -1063,7 +1093,7 @@ class AndroidDesktopBrowserPanel(
                     entry.view.translationX = old.left - now.left
                     entry.view.translationY = old.top - now.top
                     entry.view.animate().translationX(0f).translationY(0f)
-                        .setDuration(AppMotion.duration(context, 180)).setInterpolator(MotionTokens.EaseOut).start()
+                        .setDuration(AppMotion.duration(context, 260)).setInterpolator(MotionTokens.Underdamped).start()
                 }
             }
         }
@@ -1075,7 +1105,7 @@ class AndroidDesktopBrowserPanel(
             (location[0] + chip.width).toFloat(), (location[1] + chip.height).toFloat())
     }
 
-    private fun detachTab(tab: BrowserTab, origin: () -> RectF?) {
+    private fun detachTab(tab: BrowserTab, bounds: android.graphics.Rect? = null, origin: () -> RectF?) {
         if (tab.document != null) return onStatus("请在当前窗口查看文件")
         val last = tabs.size == 1
         val launchOrigin = origin()
@@ -1093,6 +1123,7 @@ class AndroidDesktopBrowserPanel(
         (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
         (tab.homeView.root.parent as? ViewGroup)?.removeView(tab.homeView.root)
         removeTab(tab, destroyWebView = false)
+        transfer.dragBounds = bounds
         onDetachTab(transfer)
         onStatus("标签已拖出为新窗口 · ${browserHost(tab.url)}")
         if (last) {
@@ -1608,7 +1639,7 @@ class AndroidDesktopBrowserPanel(
             }
             "browser.tab.close" -> { val target = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return fail("标签页不存在"); closeTab(target); ok() }
             "browser.tab.drag" -> { updateHtmlDropHighlight(params); ok() }
-            "browser.tab.cancel" -> { hoverDropHit = null; dropHighlight.cancel(); ok() }
+            "browser.tab.cancel" -> { tabDrag.cancel(); hoverDropHit = null; dropHighlight.cancel(); ok() }
             "browser.tab.drop" -> { dropHtmlTab(params); ok() }
             "browser.navigate" -> { val value = params.optString("value").trim(); if (value.isBlank()) return fail("请输入网址或搜索内容"); navigateFromInput(value); ok() }
             "browser.forward" -> { tab?.webView?.takeIf { !tab.isHome && it.canGoForward() }?.goForward(); ok() }
@@ -1712,6 +1743,9 @@ class AndroidDesktopBrowserPanel(
 
     private fun updateHtmlDropHighlight(params: JSONObject) {
         val (x, y) = htmlScreenPosition(params)
+        val tab = tabs.firstOrNull { it.id == params.optLong("id", -1) } ?: return
+        val scale = shell.view.width / params.optDouble("viewportWidth", 1.0).coerceAtLeast(1.0)
+        followTab(tab, x, y, (params.optDouble("dy", 0.0) * scale).toFloat())
         val hit = BrowserDropHitTest.hitTest(this, x, y, sourceWindowId())
         if (hit?.target?.windowId == hoverDropHit?.target?.windowId) return
         hoverDropHit = hit
@@ -1727,6 +1761,14 @@ class AndroidDesktopBrowserPanel(
         val dy = (params.optDouble("dy", 0.0) * scale).toFloat()
         val hit = BrowserDropHitTest.hitTest(this, x, y, sourceWindowId())
         val panelPosition = IntArray(2).also { getLocationOnScreen(it) }
+        if (hit != null || abs(dy) <= dp(30)) tabDrag.cancel()
+        val bounds = tabDrag.finish()
+        if (bounds != null) {
+            hoverDropHit = null
+            dropHighlight.cancel()
+            detachTab(tab, bounds) { null }
+            return
+        }
         val outside = BrowserTabDragCoordinator.isCrossBrowserDrop(x, panelPosition[0].toFloat(), (panelPosition[0] + width).toFloat())
         hoverDropHit = null
         if (hit != null) {
@@ -1881,6 +1923,7 @@ class AndroidDesktopBrowserPanel(
     }
 
     fun dispose() {
+        tabDrag.cancel()
         if (disposed) return
         disposed = true
         NekoSharedPlugins.removeChangeListener(pluginChangeListener)
@@ -1949,6 +1992,8 @@ class BrowserTabTransfer internal constructor(
     internal val isHome: Boolean,
     internal val favicon: Bitmap?,
     internal val launchOriginRect: RectF?,
-)
+) {
+    internal var dragBounds: android.graphics.Rect? = null
+}
 
 

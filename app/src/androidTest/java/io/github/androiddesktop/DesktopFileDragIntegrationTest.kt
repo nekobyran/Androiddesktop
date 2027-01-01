@@ -36,6 +36,52 @@ class DesktopFileDragIntegrationTest {
     private val context get() = instrumentation.targetContext
     private val evidence get() = File(context.filesDir, "desktop-file-verification").apply { mkdirs() }
 
+    @Test fun fileTabWindowFollowsAndReturnsWithoutReopening() = preservingDesktop {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var owner: MainActivity.DesktopHost
+            lateinit var source: TabbedFileManagerPanel
+            lateinit var frame: BorderlessDesktopWindow
+            scenario.onActivity {
+                owner = it.widgetOwner
+                owner.addWindow(owner.fileManagerApp(), DisplayMode.PlaceholderSurface, "验收文件标签", allowDuplicate = true)
+                source = owner.fileManagerPanels.values.last()
+                frame = owner.columnViews.getValue(owner.fileManagerPanels.keys.last()) as BorderlessDesktopWindow
+            }
+            await("file frame") { onMain { frame.width > 0 && frame.alpha == 1f && source.isShown } }
+            instrumentation.waitForIdleSync()
+            val chip = onMainValue { descendants(source).first {
+                it.contentDescription?.startsWith("androiddesktop-files-tab-") == true
+            } }
+            val original = onMainValue { descendants(source).filterIsInstance<FileManagerPanel>().first() }
+            val layer = owner.windowLayer
+            val density = chip.resources.displayMetrics.density
+            val down = SystemClock.uptimeMillis()
+            fun send(action: Int, x: Int, y: Int) = onMainAction {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    20f + x * density, 20f + y * density, 0)
+                event.source = InputDevice.SOURCE_MOUSE
+                chip.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            fun floating() = descendants(layer).firstOrNull { it.contentDescription == "正在拖动标签窗口" }
+            send(MotionEvent.ACTION_DOWN, 0, 0)
+            send(MotionEvent.ACTION_MOVE, 0, 32)
+            assertTrue(onMain { floating() == null && chip.translationY == 0f })
+            send(MotionEvent.ACTION_MOVE, 0, 86)
+            val first = onMainValue { requireNotNull(floating()).translationX }
+            send(MotionEvent.ACTION_MOVE, 42, 90)
+            assertTrue(onMain { requireNotNull(floating()).translationX > first })
+            send(MotionEvent.ACTION_MOVE, 0, 0)
+            assertTrue(onMain { floating() == null && descendants(source).any { it === original } })
+            send(MotionEvent.ACTION_MOVE, 0, 82)
+            send(MotionEvent.ACTION_UP, 0, 82)
+            await("file tab committed") { onMain {
+                val receiver = owner.fileManagerPanels.values.last()
+                receiver !== source && descendants(receiver).any { it === original }
+            } }
+        }
+    }
+
     @Test fun desktopFileIntoFolderAndAppOutToPeer() {
         check(context.packageName.endsWith(".chromeqa"))
         context.getSharedPreferences(DesktopOnboardingOverlay.PREFS_NAME, Context.MODE_PRIVATE)
@@ -371,6 +417,69 @@ class DesktopFileDragIntegrationTest {
         onMainAction { controller.resolveDesktopReference(path) { result = it; latch.countDown() } }
         assertTrue(latch.await(5, TimeUnit.SECONDS))
         return requireNotNull(result)
+    }
+
+    @Test fun photoSlideshowAndAppearanceAcrossDesktopModes() = preservingDesktop {
+        val prefs = context.getSharedPreferences("desktop-photo-widgets", 0)
+        val original = prefs.getString("widgets", null)
+        val settings = DesktopCustomizationStore(context)
+        val saved = settings.load()
+        val images = listOf(android.graphics.Color.RED, android.graphics.Color.BLUE).map { color ->
+            val file = File(context.cacheDir, "widget-test-$color.png")
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            android.net.Uri.fromFile(file)
+        }
+        try {
+            prefs.edit().putString("widgets", "[]").apply()
+            assertEquals(AppIconShape.Circle, DesktopCustomization.Default.appIconShape)
+            assertEquals(8, DesktopCustomization.Default.menuRadiusDp)
+            val areas = AppIconShape.entries.map { shape ->
+                settings.save(saved.copy(appIconShape = shape, menuRadiusDp = 12))
+                val current = settings.load()
+                assertEquals(shape, current.appIconShape)
+                assertEquals(12, current.menuRadiusDp)
+                DesktopAppearance.apply(current)
+                val icon = DesktopAppearance.icon(android.graphics.drawable.ColorDrawable(android.graphics.Color.RED))
+                val pixels = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+                icon.setBounds(0, 0, 100, 100)
+                icon.draw(android.graphics.Canvas(pixels))
+                val area = (0 until 10000).count { (pixels.getPixel(it % 100, it / 100) ushr 24) > 0 }
+                pixels.recycle()
+                area
+            }
+            assertTrue(areas.zipWithNext().all { it.first < it.second })
+            for (mode in listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android)) {
+                settings.save(saved.copy(displayMode = mode, desktopCardsEnabled = true))
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    lateinit var layer: FrameLayout
+                    scenario.onActivity {
+                        layer = it.widgetOwner.desktopWidgetLayer
+                        if (mode == DesktopDisplayMode.Desktop) it.widgetOwner.photoWidgets.add(images)
+                    }
+                    fun photo() = descendants(layer).firstOrNull { it.contentDescription?.startsWith("图片组件") == true }
+                    await("restored photo in $mode") { onMain {
+                        layer.isShown && photo()?.let { card ->
+                            descendants(card).filterIsInstance<android.widget.ImageView>().firstOrNull()?.drawable != null
+                        } == true
+                    } }
+                    onMainAction {
+                        val card = requireNotNull(photo())
+                        val before = card.contentDescription
+                        card.performClick()
+                        assertNotEquals(before, card.contentDescription)
+                        card.performLongClick()
+                    }
+                    await("photo actions") { onMain { KotlinDesignActionMenu.isOpen } }
+                    onMainAction { KotlinDesignActionMenu.dismissActive() }
+                }
+            }
+        } finally {
+            prefs.edit().putString("widgets", original).apply()
+            DesktopAppearance.apply(saved)
+        }
     }
 
     private fun desktopStore() = DesktopItemStore(context, DesktopItemStore.PROFILE_DESKTOP)

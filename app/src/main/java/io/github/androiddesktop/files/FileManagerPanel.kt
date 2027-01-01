@@ -154,9 +154,10 @@ class FileManagerPanel(
     private val directoryAdapter = FileListAdapter()
     private val shortcutAdapter = DesktopTrashAdapter()
     private val trashList by lazy { ConcatAdapter(directoryAdapter, shortcutAdapter) }
-    private val archives by lazy {
-        ArchiveDialogs(activity, controller, dialogHost, onOpenFile, ::refresh, ::showOperationError)
+    private fun openCompression(directory: String, selected: List<String> = emptyList()) {
+        (activity as io.github.androiddesktop.MainActivity).openCompression(ArchiveLaunch(directory, selected))
     }
+
     private lateinit var statusView: TextView
     private lateinit var zipButton: View
     private lateinit var viewToggleButton: MaterialButton
@@ -329,11 +330,6 @@ class FileManagerPanel(
         syncAccessBarVisibility()
         directoryAdapter.notifyDataSetChanged()
         requestLayout()
-    }
-
-    /** 供宿主把外部分发的压缩包投到本窗口内置浏览（需求 09/10）。 */
-    fun openArchive(file: File, initialDirectory: String = currentPath) {
-        archives.browse(file, initialDirectory)
     }
 
     fun receiveDroppedFile(path: String) {
@@ -666,7 +662,6 @@ class FileManagerPanel(
         disposed = true
         stopPreviewVideo()
         previewGeneration++
-        archives.dispose()
         searchRunnable?.let(mainHandler::removeCallbacks)
         controller.removeAccessListener(accessListener)
         controller.removeDirectoryListener(directoryListener)
@@ -759,11 +754,11 @@ class FileManagerPanel(
                 if (multiSelectMode) exitMultiSelect() else enterMultiSelect()
             }.also { row.addView(it, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) }) }
         }
-        zipButton = iconAction(R.drawable.ic_archive_24, "创建 ZIP") {
-            zipListingPath?.let { archives.create(it, directoryAdapter.currentList) }
+        zipButton = iconAction(R.drawable.ic_archive_24, "创建压缩包") {
+            zipListingPath?.let { openCompression(it) }
         }.apply {
             isEnabled = false
-            contentDescription = "androiddesktop-files-创建 ZIP"
+            contentDescription = "androiddesktop-files-创建压缩包"
         }
         if (selectionMode == null) row.addView(zipButton, LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(2) })
         sortButton = iconAction(R.drawable.ic_sort_24, "排序") {
@@ -948,11 +943,7 @@ class FileManagerPanel(
             addView(selectAllButton, LayoutParams(dp(48), dp(48), 1f))
             addView(iconAction(R.drawable.ic_archive_24, "压缩选中项") {
                 val path = zipListingPath
-                if (path == null) DesktopFeedback.show(this@FileManagerPanel, "当前目录暂不可压缩") else archives.create(
-                    path,
-                    directoryAdapter.currentList,
-                    selectedPaths.toList(),
-                )
+                if (path == null) DesktopFeedback.show(this@FileManagerPanel, "当前目录暂不可压缩") else openCompression(path, selectedPaths.toList())
             }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
             addView(iconAction(R.drawable.ic_copy_24, "复制选中项") { copySelection(cut = false) }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
             addView(iconAction(R.drawable.ic_content_cut_24, "剪切选中项") { copySelection(cut = true) }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
@@ -2094,7 +2085,7 @@ class FileManagerPanel(
                 }
             },
             onArchive = if (directory == currentPath && zipListingPath == directory) {
-                { archives.create(directory, directoryAdapter.currentList, selectedPaths.toList()) }
+                { openCompression(directory, selectedPaths.toList()) }
             } else null,
         )
         if (fileClipboard == null || directory != currentPath) return actions
@@ -2150,9 +2141,9 @@ class FileManagerPanel(
             }
             zipListingPath?.let { destination ->
                 val paths = if (entry.path in selectedPaths) selectedPaths.toList() else listOf(entry.path)
-                val label = if (paths.size > 1) "压缩选中项为 ZIP…" else "压缩为 ZIP…"
-                add(KotlinDesignActionMenu.Item(15, label, iconRes = R.drawable.ic_archive_24) {
-                    archives.create(destination, directoryAdapter.currentList, paths)
+                val main = activity as io.github.androiddesktop.MainActivity
+                addAll(archiveContextActions(main, paths) { mode ->
+                    main.openCompression(ArchiveLaunch(destination, paths, mode = mode))
                 })
             }
             // 回收站内改名会让还原索引失效，先把项目还原再改名。
@@ -2178,13 +2169,7 @@ class FileManagerPanel(
         statusView.text = "正在准备打开 ${entry.name}…"
         controller.prepareForOpen(entry) { result ->
             result.onSuccess { file ->
-                val strategy = if (choose) null else FileFormatRegistry.resolveForFile(file, entry.name)?.strategy
-                if (strategy == FileOpenStrategy.BuiltinArchive) archives.browse(file, currentPath)
-                // PPTX 内置只读预览（ZipFile 解析 OOXML）；解析失败面板内可转系统应用。
-                else if (strategy == FileOpenStrategy.BuiltinPresentation) PresentationPreviewPanel.show(activity, dialogHost, Uri.fromFile(file), entry.name)
-                // PDF 用内置预览（PdfRenderer）；“打开方式”仍可交回系统应用。
-                else if (strategy == FileOpenStrategy.BuiltinPdf) PdfPreviewPanel.show(activity, dialogHost, Uri.fromFile(file), entry.name)
-                else onOpenFile(file, entry.name, choose)
+                onOpenFile(file, entry.name, choose)
                 statusView.text = entry.name
             }.onFailure { showOperationError("打开失败", it) }
         }

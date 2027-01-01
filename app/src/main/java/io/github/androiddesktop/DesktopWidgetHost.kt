@@ -159,6 +159,18 @@ class DesktopWidgetHost(
         if (!disposed) relayoutWidgets(persist = true)
     }
 
+    fun preview(type: DesktopWidgetType): android.graphics.Bitmap {
+        val ui = buildWidgetUi(type)
+        refreshWidget(WidgetView(Record(-1L, type, 0, 0), ui.root, ui.icon, ui.value, ui.supporting, ui.detail, ui.progress))
+        val (w, h) = widgetSize(type)
+        ui.root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+        ui.root.layout(0, 0, w, h)
+        return android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+            ui.root.draw(android.graphics.Canvas(it))
+        }
+    }
+
     fun add(type: DesktopWidgetType) {
         val existingIds = records(rawState()).mapTo(HashSet<Long>()) { it.id }
         var id = System.currentTimeMillis()

@@ -63,7 +63,9 @@ internal class SettingsBackdrop(
     private fun drawWindows(canvas: Canvas) {
         val layer = blur ?: return
         if (android.os.Build.VERSION.SDK_INT < 31 || !layer.isShown) return releaseSources()
-        val owner = (surface.parent?.parent as? BorderlessDesktopWindow) ?: return
+        var ancestor = surface.parent
+        while (ancestor != null && ancestor !is BorderlessDesktopWindow) ancestor = ancestor.parent
+        val owner = ancestor as? BorderlessDesktopWindow ?: return
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0 || owner.windowId != windowId) return
         // The separate icon layer excludes settings itself, so it cannot feed back into its own blur.

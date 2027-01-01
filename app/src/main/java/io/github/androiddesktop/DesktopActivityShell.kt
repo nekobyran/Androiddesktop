@@ -120,6 +120,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
             desktopBlurTarget.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             customization = customizationStore.load()
             // 纯色模式必须在解析任何图标之前生效，否则首帧还是彩色图标。
+            DesktopAppearance.apply(customization)
             MonochromeIconTint.setEnabled(customization.monochromeIcons)
             Material3Tokens.surfaces = customization.surfaces
             DesktopTypography.configure(customization.fonts)
@@ -203,6 +204,8 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                             when {
                                 tool == null -> desktopFileDropController.openWithPackage(file, title, packageName)
                                     .onFailure(::showDesktopFileError)
+                                tool.packageName == ARCHIVE_PACKAGE -> openCompression(
+                                    io.github.androiddesktop.files.ArchiveLaunch(fileManagerController.documentsRoot.path, listOf(path)))
                                 isFileManagerApp(tool) -> {
                                     val destination = fileManagerPanels.entries.lastOrNull { (id, panel) ->
                                         id !in filePickerDialogs && id !in closingWindowIds && panel.activeDesktopFolderId == null
@@ -291,6 +294,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
             desktopWidgetHost = DesktopWidgetHost(this, desktopWidgetLayer).also { it.restore() }
+            photoWidgets.restore()
             desktopAppWidgetController = DesktopAppWidgetController(this, desktopWidgetLayer, this).also { it.restore() }
             desktopLayer.addView(buildWindowWorkspace(), FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -458,6 +462,11 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                         val id = targetWindow.key
                         val app = windowApps[id]
                         val displayId = embeddedSessions[id]?.currentState?.displayId
+                        archivePanels[id]?.let { archive ->
+                            archive.addSource(source.path)
+                            focusColumn(id)
+                            return@setOnDragListener true
+                        }
                         val filePanel = fileManagerPanels[id]
                         val agentPanel = agentPanels[id]
                         val mediaPanel = mediaPanels[id]
@@ -718,6 +727,7 @@ internal fun MainActivity.DesktopHost.applyDesktopItemChromeInsets() {
             applyToLayer(desktopWidgetLayer) {
                 if (isDesktopWidgetHostInitialized) desktopWidgetHost.onHostBoundsChanged()
                 desktopAppWidgetController?.onHostBoundsChanged()
+                photoWidgets.layout()
             }
         }
         if (isDesktopLayerInitialized) desktopLayer.post { applyWindowWorkspaceChromeInsets() }
@@ -1036,6 +1046,7 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
     with(shellLayoutState) {
         with(hostActivity) {
             val previous = customization
+            DesktopAppearance.apply(updated)
             Material3Tokens.surfaces = updated.surfaces
             DesktopTypography.configure(updated.fonts)
             val colorSchemeChanged = previous.themeMode != updated.themeMode ||
@@ -1089,7 +1100,8 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.desktopRows != updated.desktopRows
             // 全图标纯色模式：所有图标解析器读同一个全局开关，切换后由下方 post 重刷一遍图标。
             val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
-                previous.monochromeIcons != updated.monochromeIcons
+                previous.monochromeIcons != updated.monochromeIcons || previous.appIconShape != updated.appIconShape
+            if (iconStyleChanged) dockSharedIconBitmaps.clear()
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
             if (previous.resizeTrigger != updated.resizeTrigger) {
@@ -1161,6 +1173,15 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             if (languageChanged) {
                 refreshInterfaceLanguage(previousBuiltins)
                 settingsPanels.values.toList().forEach { it.refreshFromStore() }
+            }
+            if (previous.windowRadiusDp != updated.windowRadiusDp) {
+                columnViews.values.filterIsInstance<BorderlessDesktopWindow>().forEach {
+                    it.setWindowCorners(updated.windowRadiusDp)
+                }
+                if (isNiriManagerInitialized) syncFocusRing(niriManager.snapshot())
+            }
+            if (previous.launchBackgroundBlur != updated.launchBackgroundBlur) {
+                embeddedSessions.values.forEach { it.updateStartupBlur(updated.launchBackgroundBlur) }
             }
             if (titleBarEffectsChanged) {
                 columnViews.values.forEach { view ->

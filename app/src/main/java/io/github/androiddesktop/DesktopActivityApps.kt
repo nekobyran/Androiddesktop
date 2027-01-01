@@ -48,6 +48,12 @@ internal val MainActivity.DesktopHost.mobileLibrary: MobileDrawerLibrary
 internal const val STAGE_PACKAGE = "io.github.androiddesktop.internal.stage"
 
 internal fun MainActivity.DesktopHost.openAppFromChrome(app: DesktopApp, launchAnchor: View? = null) {
+    if (Build.VERSION.SDK_INT >= 26 && PinnedShortcutStore.isShortcut(app.packageName)) {
+        runCatching { pinnedShortcutStore.launch(app) }.onFailure {
+            DesktopFeedback.show(rootLayer, "快捷方式不可用，请检查默认桌面或应用状态", true)
+        }
+        return
+    }
     if (customization.displayMode == DesktopDisplayMode.Android) mobileLibrary.recordLaunch(app)
     with(hostActivity) {
         if (app.packageName == STAGE_PACKAGE) {
@@ -146,7 +152,13 @@ internal fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAn
             // 不拦截触摸：快速连点 A/B/C 时后一次点击必须能落到下一个图标上。
             isClickable = false
             isFocusable = false
-            setBackgroundColor(Material3Tokens.Background)
+            if (customization.launchBackgroundBlur) {
+                val blur = eightbitlab.com.blurview.CroppedBlurView(context)
+                blur.setupWith(desktopBlurTarget, 1f, false)
+                    .setOverlayColor(androidx.core.graphics.ColorUtils.setAlphaComponent(Material3Tokens.Background, 85))
+                    .setBlurRadius(22f)
+                addView(blur, FrameLayout.LayoutParams(-1, -1))
+            } else setBackgroundColor(Material3Tokens.Background)
             contentDescription = "${app.label} 开屏动画"
             addView(
                 roundedLauncherIconView(112).apply {
@@ -174,7 +186,7 @@ internal fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAn
         if (mobile) {
             overlay.doOnPreDraw {
                 if (overlay.parent === rootLayer) {
-                    MobileWindowMotion.open(overlay, origin, rootLayer, overlay.getChildAt(0), launch)
+                    MobileWindowMotion.open(overlay, origin, rootLayer, overlay.getChildAt(overlay.childCount - 1), launch)
                 }
             }
         } else {
@@ -242,6 +254,12 @@ internal fun MainActivity.DesktopHost.desktopItemProfile(mode: DesktopDisplayMod
 
 internal fun MainActivity.DesktopHost.resolveAppIdentity(identity: String): DesktopApp? {
     with(hostActivity) {
+        if (Build.VERSION.SDK_INT >= 26 && PinnedShortcutStore.isShortcut(identity)) {
+            val key = identity.substringBeforeLast('@')
+            val user = identity.substringAfterLast('@').toInt()
+            val item = desktopItemStore.load().firstOrNull { it.packageName == key && it.userId == user } ?: return null
+            return DesktopApp(item.title, key, item.title.take(1), "固定快捷方式", user)
+        }
         if (identity.startsWith(internalToolPackagePrefix)) {
             builtinDesktopApps().firstOrNull { it.instanceKey == identity }?.let { return it }
         }
@@ -354,6 +372,11 @@ internal fun MainActivity.DesktopHost.settingsApp(): DesktopApp = with(applicati
 }
 
 internal fun MainActivity.DesktopHost.isSettingsApp(app: DesktopApp): Boolean = with(applicationsState) { with(hostActivity) { app.packageName == internalSettingsPackage } }
+
+internal const val ARCHIVE_PACKAGE = "io.github.androiddesktop.internal.archive"
+
+internal fun MainActivity.DesktopHost.archiveApp() =
+    DesktopApp(hostActivity.desktopText("压缩"), ARCHIVE_PACKAGE, "▤", hostActivity.desktopText("创建、浏览与解压文件"))
 
 internal fun MainActivity.DesktopHost.fileManagerApp(): DesktopApp = with(applicationsState) {
     with(hostActivity) {
@@ -891,7 +914,7 @@ internal fun MainActivity.DesktopHost.syncRunningAppLabels(apps: List<DesktopApp
 
 /** 内置自有应用（设置/文件/浏览器/文档/表格/市场/终端/Agent/四个媒体编辑器），顺序固定。 */
 internal fun MainActivity.DesktopHost.defaultBuiltinDesktopApps(): List<DesktopApp> = with(hostActivity) {
-    listOf(settingsApp(), fileManagerApp(), browserApp(), officeApp(), spreadsheetApp(), marketApp(), terminalApp(), agentApp(), ideApp(), captureApp(), aswApp(), remoteHostApp()) +
+    listOf(settingsApp(), fileManagerApp(), archiveApp(), browserApp(), officeApp(), spreadsheetApp(), marketApp(), terminalApp(), agentApp(), ideApp(), captureApp(), aswApp(), remoteHostApp()) +
             BuiltinMediaKind.entries.map(::mediaApp) +
             if (Build.VERSION.SDK_INT >= 29 && customization.displayMode == DesktopDisplayMode.Android) {
                 listOf(DesktopApp(desktopText("台前调度"), STAGE_PACKAGE, "▤", desktopText("多任务平铺、连排分屏与多窗口")))
@@ -932,4 +955,29 @@ internal fun MainActivity.DesktopHost.refreshMobileBuiltinVisibility() {
         launchableAppsCache?.let { renderLauncherApps(it, launcherQuery) }
         if (isDesktopItemHostInitialized) desktopItemHost.refresh(animate = false)
     }
+}
+
+
+@androidx.annotation.RequiresApi(26)
+internal fun MainActivity.DesktopHost.confirmShortcut(intent: Intent) {
+    val request = runCatching { pinnedShortcutStore.pending(intent) }.getOrElse {
+        DesktopFeedback.show(rootLayer, "请求已失效或当前应用不是默认桌面", true)
+        return
+    }
+    val info = requireNotNull(request.shortcutInfo)
+    hostActivity.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+        title = "添加到当前桌面",
+        message = "${info.shortLabel}\n${info.`package`}",
+        positiveAction = DesktopMaterialDialogAction("add", "添加") {
+            val point = desktopItemHost.firstFreeDesktopCell()
+            if (point == null) {
+                DesktopFeedback.show(rootLayer, R.string.desktop_grid_full)
+            } else {
+                runCatching { pinnedShortcutStore.acceptConfirmed(request, desktopItemStore, point.first, point.second) }
+                    .onSuccess { desktopItemHost.refresh() }
+                    .onFailure { DesktopFeedback.show(rootLayer, "无法固定快捷方式，系统请求已失效或权限不足", true) }
+            }
+        },
+        negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
+    ))
 }

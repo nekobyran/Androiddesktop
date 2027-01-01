@@ -160,7 +160,10 @@ class BorderlessDesktopWindow(
         background = if (dialogStyle) {
             Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
         } else {
-            Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(DesktopShape.RADIUS_DP))
+            android.graphics.drawable.GradientDrawable().apply {
+                setColor(Material3Tokens.SurfaceContainer)
+                cornerRadius = dp(appRadiusDp).toFloat()
+            }
         }
         clipToOutline = true
 
@@ -387,11 +390,30 @@ class BorderlessDesktopWindow(
         )
     }
 
+    private var appRadiusDp = 16
+
+    internal fun setWindowCorners(radiusDp: Int) {
+        if (dialogStyle) return
+        appRadiusDp = radiusDp
+        fitWindowContent()
+    }
+
+    private fun applyCorners(edge: Boolean) {
+        if (dialogStyle) return
+        val radius = if (edge) 0f else dp(appRadiusDp).toFloat()
+        val frame = background as? android.graphics.drawable.GradientDrawable
+        frame?.cornerRadius = radius
+        val content = contentHost.getChildAt(0)
+        (content?.background as? android.graphics.drawable.GradientDrawable)?.cornerRadius = 0f
+        content?.invalidateOutline()
+        invalidateOutline()
+    }
+
     internal fun visibleCornerRadius(): Float {
         if (fullscreen || mobileFullscreenActive) return 0f
         val outline = background as? android.graphics.drawable.GradientDrawable
         val frame = outline?.cornerRadius ?: DesktopShape.px(context).toFloat()
-        if (outline?.alpha != 0) return frame
+        if (!dialogStyle || outline?.alpha != 0) return frame
         val content = contentHost.getChildAt(0)
         val inner = content?.background as? android.graphics.drawable.GradientDrawable
         return if (content?.clipToOutline == true && inner != null) maxOf(frame, inner.cornerRadius) else frame
@@ -542,10 +564,6 @@ class BorderlessDesktopWindow(
         if (mobileFullscreenActive == value) return
         mobileFullscreenActive = value
         if (!value) contentHost.setPadding(0, 0, 0, 0)
-        background = Material3Tokens.surface(
-            Material3Tokens.SurfaceContainer,
-            if (value) 0 else dp(DesktopShape.RADIUS_DP),
-        )
         invalidate()
         fitWindowContent()
         updateImmersiveControls()
@@ -559,7 +577,8 @@ class BorderlessDesktopWindow(
             params.topMargin = inset
             contentHost.layoutParams = params
         }
-        contentHost.getChildAt(0)?.clipToOutline = !edge
+        applyCorners(edge)
+        contentHost.getChildAt(0)?.clipToOutline = !edge && dialogStyle
         clipToOutline = !edge
     }
 

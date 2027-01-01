@@ -38,7 +38,6 @@ import android.widget.GridView
 import android.widget.ImageView
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -219,6 +218,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val desktopDialogKeyCallbacks get() = this@MainActivity.desktopDialogKeyCallbacks
         val filePickerDialogs get() = this@MainActivity.filePickerDialogs
         val embeddedSessions get() = this@MainActivity.embeddedSessions
+        val archivePanels = linkedMapOf<Int, io.github.androiddesktop.files.ArchivePanel>()
+        val photoWidgets by lazy { DesktopPhotoWidgets(this) }
+        val pinnedShortcutStore by lazy { PinnedShortcutStore(hostActivity) }
         val fileManagerPanels get() = this@MainActivity.fileManagerPanels
         val pendingFileTabs get() = this@MainActivity.pendingFileTabs
         val settingsPanels get() = this@MainActivity.settingsPanels
@@ -290,6 +292,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private val desktopHost = DesktopHost()
+
+    internal val widgetOwner get() = desktopHost
+
+    internal fun openCompression(request: io.github.androiddesktop.files.ArchiveLaunch) {
+        desktopHost.addWindow(desktopHost.archiveApp(), DisplayMode.PlaceholderSurface, "压缩",
+            allowDuplicate = true, archiveInitial = request)
+    }
+
     internal val settingsOperations by lazy { HegimiSettingOwners(desktopHost) }
     internal fun agentFilePanel(close: () -> Unit) = with(desktopHost) {
         io.github.androiddesktop.files.TabbedFileManagerPanel(
@@ -398,7 +408,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private var startMenuTileSignature: String = ""
     private var startMenuTileNotifyRunnable: Runnable? = null
 
-    private var dockWindowMenu: PopupMenu? = null
+    private var dockWindowMenu: KotlinDesignActionMenu.Handle? = null
     private var finderClockView: TextView? = null
 
     /** 首次启动引导：选择默认模式 + 介绍基本组件，只出现一次。 */
@@ -624,6 +634,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val fileApplicationRouterDelegate = lazy {
         FileApplicationRouter(
             this, this,
+            openSpecial = { _, uri, title ->
+                val file = java.io.File(requireNotNull(uri.path))
+                openCompression(io.github.androiddesktop.files.ArchiveLaunch(
+                    fileManagerController.documentsRoot.path, archive = file, title = title))
+            },
             useDesktopApkInstaller = { customization.displayMode == DesktopDisplayMode.Desktop },
             onOpenDesktopDocument = ::openDesktopDocument,
         ) { application, uri, title ->
@@ -1111,6 +1126,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             }, 650L)
         }
         desktopLayer.post(launcherStartup)
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= 26 &&
+            intent.action == LauncherApps.ACTION_CONFIRM_PIN_SHORTCUT) {
+            val request = intent
+            desktopLayer.post { desktopHost.confirmShortcut(request) }
+        }
         // 需求 06：冷启动同样识别外部文件意图（分享/打开文件进入桌面）。
         intent?.takeIf { io.github.androiddesktop.files.DesktopFileIntent.isFileIntent(it) }?.let { incoming ->
             desktopLayer.postDelayed({ if (!isFinishing && !isDestroyed) handleExternalFileIntent(incoming) }, 700L)
@@ -1137,6 +1157,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (columnViews.isNotEmpty()) applyWorkspaceState(niriManager.snapshot())
         syncCoreWorkspaceVisibility()
         desktopAppWidgetController?.onStart()
+        desktopHost.photoWidgets.start()
     }
 
     override fun onStop() {
@@ -1153,12 +1174,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         officePanels.values.forEach { it.setForeground(false) }
         mediaPanels.values.forEach { it.setForeground(false) }
         desktopAppWidgetController?.onStop()
+        desktopHost.photoWidgets.stop()
         super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (Build.VERSION.SDK_INT >= 26 && intent.action == LauncherApps.ACTION_CONFIRM_PIN_SHORTCUT) {
+            desktopHost.confirmShortcut(intent)
+            return
+        }
         applyDebugWindowRouteOverride()
         applyDebugDockHoverOverride()
         applyDebugDockPreviewOverride()
@@ -2178,6 +2204,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         voyageWorkbench?.release()
         voyageWorkbench = null
         desktopAppWidgetController?.dispose()
+        desktopHost.photoWidgets.dispose()
         desktopAppWidgetController = null
         if (::desktopWidgetHost.isInitialized) desktopWidgetHost.dispose()
 
@@ -2202,7 +2229,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         settingsPanels.clear()
         idePanels.values.toList().forEach { it.dispose() }
         idePanels.clear()
-        desktopHost.desktopFiles.dispose()
+        desktopHost.archivePanels.values.forEach { it.dispose() }
+        desktopHost.archivePanels.clear()
         if (fileManagerControllerDelegate.isInitialized()) fileManagerController.dispose()
         if (fileApplicationRouterDelegate.isInitialized()) fileApplicationRouter.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }

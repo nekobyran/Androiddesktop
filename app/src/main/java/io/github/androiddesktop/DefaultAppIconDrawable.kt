@@ -50,7 +50,7 @@ class DefaultAppIconDrawable(
         val colorA = Color.HSVToColor(floatArrayOf(hue, 0.46f, 0.92f))
         val colorB = Color.HSVToColor(floatArrayOf((hue + 42f) % 360f, 0.72f, 0.54f))
         val rect = RectF(b.left + width * 0.08f, b.top + height * 0.08f, b.right - width * 0.08f, b.bottom - height * 0.08f)
-        val radius = min(rect.width(), rect.height()) / 2f
+        val radius = min(rect.width(), rect.height()) * DesktopAppearance.shape.radius
 
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, colorA, colorB, Shader.TileMode.CLAMP)

@@ -16,7 +16,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.ListAdapter
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 import io.github.androiddesktop.files.FileApplicationRouter
 import io.github.androiddesktop.files.AndroidFileManagerController
@@ -138,74 +137,48 @@ class FileApplicationRouterTest {
         }
     }
 
-    @Test fun materialDropdownsPersistAskAndBuiltinAfterActivityRestart() = preservingPreferences {
+    @Test fun inlineAssociationsPersistAskAndBuiltinAfterRestart() = preservingPreferences {
         val input = File(folder, "persisted.txt").apply { writeText("持久默认应用 🐱", Charsets.UTF_8) }
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            lateinit var activity: MainActivity
-            scenario.onActivity { activity = it; router(it).showSettings() }
-            val suffix = onMainValue { findDropdown(activity, "文件后缀") }
-            val application = onMainValue { findDropdown(activity, "默认打开应用") }
-            onMainAction { suffix.setText("docx", false); click(activity, "查询此后缀") }
-            await("DOCX handlers") { onMain {
-                application.isEnabled && application.text.toString() == "Androiddesktop 文档" &&
-                    settled(application) && settingsStatus(application) == "选择后自动保存，仅影响 .docx 文件。"
-            } }
-
-            // Typing a suffix invalidates the old choice list before a new query completes.
-            onMainAction {
-                suffix.setText("txt", false)
-                assertFalse("DOCX handlers cannot be saved against an unqueried TXT suffix", application.isEnabled)
-                click(activity, "查询此后缀")
+        fun select(label: String, expected: String) {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var settings: DesktopSettingsPanel
+                scenario.onActivity {
+                    activity = it
+                    val host = field<MainActivity.DesktopHost>(it, "desktopHost")
+                    host.openSettingsPage("FileApplications")
+                    settings = host.settingsPanels.values.last()
+                }
+                await("inline TXT row") { onMain {
+                    descendants(settings).any { it.contentDescription == "打开方式 .txt" && it.isShown }
+                } }
+                val before = onMainValue { windows(activity).size }
+                onMainAction { descendants(settings).first { it.contentDescription == "打开方式 .txt" }.performClick() }
+                await("inline handlers") { onMain {
+                    descendants(settings).any { it.contentDescription == ".txt · $label" && it.isShown }
+                } }
+                onMainAction {
+                    assertEquals(before, windows(activity).size)
+                    descendants(settings).first { it.contentDescription == ".txt · $label" }.performClick()
+                }
+                await("association saved") { defaults().optString("txt") == expected }
             }
-            await("TXT handlers") { onMain {
-                application.isEnabled && application.text.toString() == "Androiddesktop 文本" &&
-                    settingsStatus(application) == "选择后自动保存，仅影响 .txt 文件。"
-            } }
-            chooseDropdown(application, "每次询问")
-            await("ask saved to disk") { defaults().optString("txt") == "ask" }
-            screenshot("defaults-ask.png")
-            onMainAction { click(activity, "完成") }
         }
-
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            lateinit var activity: MainActivity
-            scenario.onActivity { activity = it; it.openFileDocument(input) }
-            await("persisted ask opens application-owned choice window") {
-                onMain { windows(activity).values.any { findButton(it, "Androiddesktop 文本") != null } }
-            }
-            onMainAction {
-                assertTrue("asking must not silently open an editor", media(activity).isEmpty())
-                click(activity, "Androiddesktop 文本")
-            }
-            await("selected application owns real text window") { onMain { media(activity).size == 1 } }
-            onMainAction { router(activity).showSettings() }
-            val suffix = onMainValue { findDropdown(activity, "文件后缀") }
-            val application = onMainValue { findDropdown(activity, "默认打开应用") }
-            await("settings dialog visibly above text editor") { onMain {
-                val dialog = frame(application)
-                val editorWindow = windows(activity)[media(activity).keys.single()]!!
-                settled(application) && dialog.z > editorWindow.z
-            } }
-            onMainAction { suffix.setText("txt", false); click(activity, "查询此后缀") }
-            await("ask read back in Material field") { onMain { application.isEnabled && application.text.toString() == "每次询问" } }
-            chooseDropdown(application, "Androiddesktop 文本")
-            await("builtin default persisted") { defaults().optString("txt") == "builtin:text" }
-            onMainAction { click(activity, "完成") }
-        }
-
+        select("每次询问", "ask")
+        select("Androiddesktop 文本", "builtin:text")
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var activity: MainActivity
             scenario.onActivity { activity = it; it.openFileDocument(input) }
             await("builtin default survives restart without asking") { onMain { media(activity).size == 1 } }
             onMainAction {
-                assertFalse(windows(activity).values.any { findButton(it, "Androiddesktop 文本") != null })
+                assertFalse(windows(activity).values.any { findAppCard(it, "Androiddesktop 文本") != null })
                 activity.openFileDocument(input, input.name, choose = true)
             }
             await("explicit Open With overrides saved default") {
-                onMain { windows(activity).values.any { findButton(it, "Androiddesktop 文本")?.let(::settled) == true } }
+                onMain { windows(activity).values.any { findAppCard(it, "Androiddesktop 文本")?.let(::settled) == true } }
             }
             screenshot("open-with-managed.png")
-            android.util.Log.i("AndroiddesktopFileAppsTest", "FILE_DEFAULTS_OK materialDropdown=true ask=true persistedBuiltin=true restart=true explicitOpenWith=true")
+            android.util.Log.i("AndroiddesktopFileAppsTest", "FILE_DEFAULTS_OK inlineList=true ask=true persistedBuiltin=true restart=true explicitOpenWith=true")
         }
     }
 
@@ -226,31 +199,6 @@ class FileApplicationRouterTest {
             GlobalUiScale.setFont(context, DesktopDisplayMode.Desktop, font)
         }
     }
-
-    private fun chooseDropdown(view: MaterialAutoCompleteTextView, label: String) {
-        instrumentation.uiAutomation.serviceInfo = instrumentation.uiAutomation.serviceInfo.apply {
-            flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        }
-        onMainAction { view.showDropDown() }
-        await("visible dropdown option $label") {
-            dropdownOptions(label).isNotEmpty()
-        }
-        screenshot("dropdown-options.png")
-        val node = dropdownOptions(label).first()
-        val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
-        val now = SystemClock.uptimeMillis()
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, bounds.exactCenterX(), bounds.exactCenterY(), 0)
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
-            try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
-            if (action == MotionEvent.ACTION_DOWN) SystemClock.sleep(80)
-        }
-        await("dropdown selection applied") { onMain { view.text.toString() == label && !view.isPopupShowing } }
-    }
-
-    private fun dropdownOptions(label: String) = instrumentation.uiAutomation.windows.asSequence()
-        .mapNotNull { it.root }.flatMap { it.findAccessibilityNodeInfosByText(label).asSequence() }
-        .filter { it.text?.toString() == label && it.isVisibleToUser }.toList()
 
     private fun screenshot(name: String) {
         instrumentation.waitForIdleSync()
@@ -278,7 +226,6 @@ class FileApplicationRouterTest {
         }
     }
     @Suppress("UNCHECKED_CAST") private fun <T> field(owner: Any, name: String): T = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner) as T
-    private fun router(activity: MainActivity) = field<Lazy<FileApplicationRouter>>(activity, "fileApplicationRouterDelegate").value
     private fun media(activity: MainActivity) = field<Map<Int, BuiltinMediaPanel>>(activity, "mediaPanels")
     private fun office(activity: MainActivity) = field<Map<Int, SelfOfficeWindowPanel>>(activity, "officePanels")
     private fun windows(activity: MainActivity) = field<Map<Int, View>>(activity, "columnViews")
@@ -286,8 +233,10 @@ class FileApplicationRouterTest {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
     }
-    private fun findDropdown(activity: MainActivity, label: String) = windows(activity).values.asSequence().flatMap(::descendants)
-        .filterIsInstance<MaterialAutoCompleteTextView>().first { it.contentDescription?.toString() == label }
+    private fun findAppCard(view: View, label: String) =
+        descendants(view).filterIsInstance<com.google.android.material.card.MaterialCardView>()
+            .firstOrNull { it.contentDescription == label && it.isShown && it.isClickable }
+
     private fun findButton(view: View, label: String) = descendants(view).filterIsInstance<MaterialButton>().firstOrNull { it.text.toString() == label }
     private fun click(activity: MainActivity, label: String) {
         // Managed dialogs share one Activity window, so a screen-coordinate tap can hit a sibling
@@ -312,11 +261,6 @@ class FileApplicationRouterTest {
         }.maxByOrNull(::windowOrder)
         assertSame("Material action $label must belong to the top window", buttonWindow, covering)
         assertTrue("Material action $label did not accept the click", button.performClick())
-    }
-    private fun settingsStatus(view: MaterialAutoCompleteTextView): String? {
-        val statusPrefix = "选择后自动保存，仅影响 ."
-        return descendants(frame(view)).filterIsInstance<TextView>()
-            .firstOrNull { it.text.toString().startsWith(statusPrefix) }?.text?.toString()
     }
     private fun windowOrder(view: View): Int {
         val window = frame(view)

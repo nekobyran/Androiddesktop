@@ -30,7 +30,7 @@ import kotlin.math.roundToInt
 /**
  * Classic-View port of KotlinDesign's AppAdaptiveActionMenu.
  *
- * Trigger-relative placement with screen-edge flipping, 14 dp menu radius, 12 dp item radius,
+ * Trigger-relative placement with screen-edge flipping, user-defined menu corners,
  * 36 dp rows, and a shared fade for opening and closing. Androiddesktop keeps a single action-menu primitive so
  * desktop, window, launcher, browser, file and widget actions cannot drift into platform PopupMenu
  * behavior again.
@@ -210,12 +210,8 @@ object KotlinDesignActionMenu {
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, verticalPadding, 0, verticalPadding)
-            background = Material3Tokens.surface(
-                Material3Tokens.SurfaceContainerHigh,
-                dp(14f),
-                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 56),
-                dp(1f).coerceAtLeast(1),
-            )
+            background = DesktopAppearance.menu(resources.displayMetrics.density,
+                Material3Tokens.SurfaceContainerHigh, ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 56))
             elevation = dp(8f).toFloat()
             clipToOutline = true
             isClickable = true

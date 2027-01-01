@@ -19,6 +19,8 @@ import com.google.android.material.button.MaterialButton
 import io.github.androiddesktop.media.BuiltinMediaKind
 import io.github.androiddesktop.media.BuiltinMediaPanel
 import io.github.androiddesktop.media.ImageCrop
+import io.github.androiddesktop.media.ImageCutout
+import io.github.androiddesktop.media.ImageSample
 import io.github.androiddesktop.media.ImageEditEngine
 import io.github.androiddesktop.media.ImageEditHistory
 import io.github.androiddesktop.media.ImageEditState
@@ -70,6 +72,58 @@ class NativeImageEditorTest {
             assertEquals(ExifInterface.ORIENTATION_NORMAL,
                 ExifInterface(output).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL))
         }
+    }
+
+    @Test
+    fun automaticAndSampledCutoutExportConnectedAlphaAfterExifCrop() {
+        val source = File(folder, "cutout-source.png")
+        val raw = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(raw)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint()
+            paint.color = Color.RED
+            canvas.drawRect(40f, 25f, 80f, 55f, paint)
+            paint.color = Color.WHITE
+            canvas.drawRect(46f, 31f, 55f, 40f, paint)
+            paint.color = Color.rgb(245, 245, 245)
+            canvas.drawRect(34f, 32f, 38f, 39f, paint)
+            source.outputStream().use { assertTrue(raw.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            ExifInterface(source).apply {
+                setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+                saveAttributes()
+            }
+            val uri = Uri.fromFile(source)
+            val info = ImageEditEngine.readInfo(context, uri)
+            val crop = ImageCrop(0.25f, 0.25f, 0.75f, 0.75f)
+            fun verify(name: String, cutout: ImageCutout, outside: Int, inside: Int) {
+                val state = ImageEditState(crop = crop, cutout = cutout)
+                val output = File(folder, "cutout-$name.png")
+                ImageEditEngine.export(context, uri, state, Uri.fromFile(output))
+                val preview = ImageEditEngine.cutoutPreview(raw, info, state)
+                try {
+                    val png = requireNotNull(BitmapFactory.decodeFile(output.path))
+                    try {
+                        assertEquals(40, png.width)
+                        assertEquals(60, png.height)
+                        fun alpha(x: Int, y: Int): Int {
+                            // Raw crop [30,90) x [20,60), rotated clockwise.
+                            val value = Color.alpha(png.getPixel(59 - y, x - 30))
+                            assertEquals(value, Color.alpha(preview.getPixel(x, y)))
+                            return value
+                        }
+                        assertEquals(outside, alpha(32, 35))
+                        assertEquals(outside, alpha(35, 35))
+                        assertEquals(inside, alpha(50, 35))
+                        assertEquals(255, alpha(65, 35))
+                        if (cutout.feather > 0) assertTrue(alpha(40, 35) in 1..254)
+                    } finally { png.recycle() }
+                } finally { preview.recycle() }
+            }
+            verify("edge", ImageCutout(tolerance = 5, feather = 10), 0, 255)
+            verify("point", ImageCutout(ImageSample(50f / 120, 35f / 80), tolerance = 0, feather = 0), 255, 0)
+            assertEquals(Color.WHITE, raw.getPixel(50, 35))
+        } finally { raw.recycle() }
     }
 
     @Test

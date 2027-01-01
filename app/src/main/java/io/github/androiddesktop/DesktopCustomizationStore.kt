@@ -349,6 +349,10 @@ data class DesktopCustomization(
     val dockEnabled: Boolean = true,
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
+    val appIconShape: AppIconShape = AppIconShape.Circle,
+    val menuRadiusDp: Int = 8,
+    val windowRadiusDp: Int = 16,
+    val launchBackgroundBlur: Boolean = true,
     val monochromeIcons: Boolean = false,
     val iconTheme: String = "",
     val autoHideDock: Boolean = false,
@@ -561,6 +565,11 @@ class DesktopCustomizationStore(context: Context) {
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, true),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
+        appIconShape = AppIconShape.entries.firstOrNull { it.name == prefs.getString("appIconShape", null) }
+            ?: AppIconShape.Circle,
+        windowRadiusDp = prefs.getInt("windowRadiusDp", 16).coerceIn(0, 40),
+        launchBackgroundBlur = prefs.getBoolean("launchBackgroundBlur", true),
+        menuRadiusDp = prefs.getInt("menuRadiusDp", 8).coerceIn(0, 32),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         iconTheme = prefs.getString(PREF_ICON_THEME, "").orEmpty(),
         autoHideDock = prefs.getBoolean(PREF_AUTO_HIDE_DOCK, DesktopCustomization.Default.autoHideDock),
@@ -792,6 +801,10 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_DOCK_ENABLED, value.dockEnabled)
             .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
+            .putString("appIconShape", value.appIconShape.name)
+            .putInt("windowRadiusDp", value.windowRadiusDp)
+            .putBoolean("launchBackgroundBlur", value.launchBackgroundBlur)
+            .putInt("menuRadiusDp", value.menuRadiusDp)
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
             .putString(PREF_ICON_THEME, value.iconTheme)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)

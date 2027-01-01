@@ -27,6 +27,46 @@ import java.util.concurrent.TimeUnit
 class BrowserTabTransferTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun managedTabFollowsAndRedocksBeforeRelease() {
+        val store = DesktopCustomizationStore(instrumentation.targetContext)
+        val saved = store.load()
+        store.save(saved.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Freeform))
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                lateinit var source: AndroidDesktopBrowserPanel
+                scenario.onActivity {
+                    host = it.widgetOwner
+                    host.addWindow(host.browserApp(), DisplayMode.PlaceholderSurface, "验收浏览器标签", allowDuplicate = true)
+                    source = host.browserPanels.values.last()
+                }
+                val shell = shellView(source)
+                awaitShell(shell)
+                val before = tabIds(shell)
+                val page = activePage(source)
+                fun floating(): Boolean {
+                    var found = false
+                    instrumentation.runOnMainSync {
+                        val layer = host.windowLayer
+                        found = (0 until layer.childCount).any { layer.getChildAt(it).contentDescription == "正在拖动标签窗口" }
+                    }
+                    return found
+                }
+                val gesture = tabGesture(shell, 0)
+                sendGesture(shell, gesture, MotionEvent.ACTION_DOWN, 0f, 0f)
+                sendGesture(shell, gesture, MotionEvent.ACTION_MOVE, 0f, 96f)
+                await("floating browser") { floating() }
+                sendGesture(shell, gesture, MotionEvent.ACTION_MOVE, 0f, 0f)
+                await("return to strip") { !floating() }
+                sendGesture(shell, gesture, MotionEvent.ACTION_UP, 0f, 0f)
+                assertSame(page, activePage(source))
+                assertEquals(before, tabIds(shell))
+            }
+        } finally {
+            store.save(saved)
+        }
+    }
+
     @Test fun dragPreservesDomAndFormAfterSourceDisposal() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var source: AndroidDesktopBrowserPanel

@@ -125,6 +125,7 @@ object MonochromeIconTint {
         color: Int = Material3Tokens.OnPrimaryContainer,
         resources: android.content.res.Resources? = null,
     ): Drawable? = of(key, source, color, resources, Material3Tokens.PrimaryContainer)
+        ?.let { if (enabled) it else DesktopAppearance.icon(it) }
 
     fun of(
         key: String,
@@ -136,7 +137,7 @@ object MonochromeIconTint {
         if (source == null) return null
         // 自有 SVG 应用图标已按统一主题色绘制，跳过二次染色；仍复制独立实例供各 View 使用。
         if (!enabled || SvgAppIconRenderer.isThemedIcon(source)) return copyOf(source, resources)
-        val cacheKey = "$color|$backplateColor|${System.identityHashCode(source)}|$key"
+        val cacheKey = "${DesktopAppearance.shape}|$color|$backplateColor|${System.identityHashCode(source)}|$key"
         val hit = cache.get(cacheKey)?.takeIf { it.source === source }
         val glyph = hit?.drawable
             ?: render(source, color, backplateColor)?.also { cache.put(cacheKey, Glyph(source, it)) }

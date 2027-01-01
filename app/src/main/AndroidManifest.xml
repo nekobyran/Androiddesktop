@@ -210,6 +210,10 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- 需求 06：接收外部“打开文件 / 分享文件”，交给桌面内文件路由器，
                  避免被误判成启动应用。 -->
             <intent-filter>

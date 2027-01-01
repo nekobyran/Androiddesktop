@@ -37,6 +37,7 @@ internal data class DesktopAppWidgetPickerEntry(
     val minHeightDp: Int,
     val existingCount: Int,
     val reconfigureId: Int?,
+    val preview: Drawable? = null,
 )
 
 internal fun desktopAppWidgetSupportsReconfigure(info: AppWidgetProviderInfo): Boolean =
@@ -67,6 +68,12 @@ internal fun createDesktopAppWidgetPickerEntry(
         ?: provider.provider.className.substringAfterLast('.')
     return DesktopAppWidgetPickerEntry(
         provider = provider,
+        preview = if (provider.previewImage == 0) null else try {
+            provider.loadPreviewImage(activity, activity.resources.displayMetrics.densityDpi)
+        } catch (error: android.content.res.Resources.NotFoundException) {
+            android.util.Log.w("WidgetPicker", provider.provider.flattenToString(), error)
+            null
+        },
         userId = userId,
         packageName = packageName,
         appLabel = appLabel,
@@ -218,6 +225,61 @@ internal class DesktopAppWidgetPicker(
         )
     }
 
+    private var columns = 2
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val count = (w / dp(164)).coerceIn(2, 5)
+        if (columns != count) {
+            columns = count
+            post { rebuildList() }
+        }
+    }
+
+    private fun grid(cards: List<View>) {
+        cards.chunked(columns).forEach { group ->
+            val row = LinearLayout(activity)
+            repeat(columns) { index ->
+                row.addView(group.getOrNull(index) ?: View(activity), LayoutParams(0, -1, 1f).apply {
+                    setMargins(dp(3), dp(3), dp(3), dp(5))
+                })
+            }
+            list.addView(row, LayoutParams(-1, -2))
+        }
+    }
+
+    private fun builtin(needle: String) {
+        val owner = (activity as? MainActivity)?.widgetOwner ?: return
+        if (!owner.isDesktopWidgetHostInitialized) return
+        val app = activity.applicationInfo.loadLabel(activity.packageManager).toString()
+        val cards = mutableListOf<View>()
+        fun matches(name: String) = "$app $name".contains(needle, true)
+        if (matches("图片 相册 轮播")) {
+            cards.add(tile("图片与轮播", "可调整大小", activity.getDrawable(R.drawable.ic_desktop_file_image_24)) {
+                handle?.dismiss()
+                owner.photoWidgets.pick()
+            })
+        }
+        DesktopWidgetType.entries.filter { matches(it.mobileLabel()) }.forEach { type ->
+            val sample = owner.desktopWidgetHost.preview(type)
+            cards.add(tile(type.mobileLabel(), "", android.graphics.drawable.BitmapDrawable(resources, sample)) {
+                handle?.dismiss()
+                owner.desktopWidgetHost.add(type)
+            })
+        }
+        if (cards.isEmpty()) return
+        list.addView(TextView(activity).apply {
+            text = app
+            setTextColor(Material3Tokens.OnSurface)
+            setPadding(dp(8), dp(10), dp(8), dp(6))
+            compoundDrawablePadding = dp(8)
+            setCompoundDrawablesRelative(DesktopAppearance.icon(activity.applicationInfo.loadIcon(activity.packageManager)).apply {
+                setBounds(0, 0, dp(28), dp(28))
+            }, null, null, null)
+        })
+        grid(cards)
+    }
+
     private fun rebuildList() {
         list.removeAllViews()
         val needle = query.trim().lowercase(Locale.ROOT)
@@ -229,7 +291,8 @@ internal class DesktopAppWidgetPicker(
                     .any { it.lowercase(Locale.ROOT).contains(needle) }
             }
         }
-        if (filtered.isEmpty()) {
+        builtin(needle)
+        if (filtered.isEmpty() && list.childCount == 0) {
             list.addView(
                 emptyState(query.isNotBlank()),
                 LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
@@ -253,14 +316,7 @@ internal class DesktopAppWidgetPicker(
                 groupHeader(group.first(), group.size),
                 LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
-            group.forEach { entry ->
-                list.addView(
-                    entryRow(entry),
-                    LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = dp(8)
-                    },
-                )
-            }
+            grid(group.map { entryRow(it) })
         }
     }
 
@@ -310,7 +366,7 @@ internal class DesktopAppWidgetPicker(
         setPadding(dp(4), if (list.childCount > 0) dp(14) else dp(2), dp(4), dp(6))
         addView(
             ImageView(activity).apply {
-                val icon = entry.appIcon
+                val icon = entry.appIcon?.let(DesktopAppearance::icon)
                 if (icon != null) {
                     setImageDrawable(icon)
                     imageTintList = null
@@ -346,102 +402,44 @@ internal class DesktopAppWidgetPicker(
     }
 
     private fun entryRow(entry: DesktopAppWidgetPickerEntry): View {
-        val reconfigureId = entry.reconfigureId
-        val card = MaterialCardView(activity).apply {
-            radius = dp(2).toFloat()
-            strokeWidth = dp(1)
-            strokeColor = ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 110)
-            setCardBackgroundColor(Material3Tokens.SurfaceContainer)
-            cardElevation = 0f
-            useCompatPadding = false
-            setContentPadding(dp(14), dp(10), dp(10), dp(10))
-            isClickable = true
-            isFocusable = true
-            rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 44))
-            contentDescription = buildString {
-                append(displayAppLabel(entry))
-                append("，")
-                append(entry.widgetLabel)
-                append("，")
-                append(sizeLabel(entry))
-                if (reconfigureId != null) append("，已在桌面，点击重新配置")
-                else if (entry.existingCount > 0) append("，已在桌面")
-            }
-            setOnClickListener { choose(entry) }
+        val detail = when {
+            entry.reconfigureId != null -> "已添加 · 重新配置"
+            entry.preview == null -> "无预览 · " + sizeLabel(entry)
+            else -> sizeLabel(entry)
         }
-        val row = LinearLayout(activity).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        return tile(entry.widgetLabel, detail, entry.preview ?: entry.appIcon) { choose(entry) }.apply {
+            contentDescription = listOf(displayAppLabel(entry), entry.widgetLabel, detail).joinToString("，")
         }
-        val textColumn = LinearLayout(activity).apply {
-            orientation = VERTICAL
-            addView(
-                TextView(activity).apply {
-                    text = entry.widgetLabel
-                    setTextColor(Material3Tokens.OnSurface)
-                    textSize = 14f
-                    typeface = Typeface.DEFAULT_BOLD
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                },
-            )
-            addView(
-                TextView(activity).apply {
-                    text = sizeLabel(entry)
-                    setTextColor(Material3Tokens.OnSurfaceVariant)
-                    textSize = 10.5f
-                    maxLines = 1
-                },
-                LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(2)
-                },
-            )
-            if (entry.existingCount > 0) {
-                addView(
-                    TextView(activity).apply {
-                        text = if (reconfigureId != null) {
-                            if (entry.existingCount > 1) {
-                                "已在桌面 ${entry.existingCount} 个 · 点击重新配置"
-                            } else {
-                                "已在桌面 · 点击重新配置"
-                            }
-                        } else {
-                            "已在桌面"
-                        }
-                        setTextColor(if (reconfigureId != null) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant)
-                        textSize = 10f
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    },
-                    LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(2)
-                    },
-                )
-            }
-        }
-        row.addView(
-            textColumn,
-            LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        row.addView(
-            ImageView(activity).apply {
-                setImageResource(if (reconfigureId != null) R.drawable.ic_tune_24 else R.drawable.ic_add_24)
-                imageTintList = ColorStateList.valueOf(Material3Tokens.Primary)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            },
-            LayoutParams(dp(24), dp(24)).apply {
-                marginStart = dp(8)
-            },
-        )
-        card.addView(
-            row,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-        return card
     }
+
+    private fun tile(title: String, detail: String, preview: Drawable?, action: () -> Unit): View =
+        MaterialCardView(activity).apply {
+            radius = dp(12).toFloat()
+            cardElevation = 0f
+            setCardBackgroundColor(Material3Tokens.SurfaceContainer)
+            isFocusable = true
+            setOnClickListener { action() }
+            addView(LinearLayout(activity).apply {
+                orientation = VERTICAL
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                addView(ImageView(activity).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageDrawable(preview)
+                }, LinearLayout.LayoutParams(-1, dp(86)))
+                addView(TextView(activity).apply {
+                    text = title
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                    setTextColor(Material3Tokens.OnSurface)
+                }, LinearLayout.LayoutParams(-1, -2))
+                if (detail.isNotEmpty()) addView(TextView(activity).apply {
+                    text = detail
+                    gravity = Gravity.CENTER
+                    textSize = 11f
+                    setTextColor(Material3Tokens.OnSurfaceVariant)
+                }, LinearLayout.LayoutParams(-1, -2))
+            })
+        }
 
     private fun choose(entry: DesktopAppWidgetPickerEntry) {
         val reconfigureId = entry.reconfigureId

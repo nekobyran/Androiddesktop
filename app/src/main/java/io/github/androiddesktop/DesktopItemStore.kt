@@ -503,7 +503,7 @@ class DesktopItemHost(
     private val onOpenDesktopFolder: (DesktopItemRecord, View?) -> Unit = { _, _ -> },
     private val onOpenTrash: () -> Unit = {},
     private val onTrashChanged: () -> Unit = {},
-    private val onArchiveDesktopFiles: ((List<String>) -> Unit)? = null,
+    private val onArchiveDesktopFiles: ((List<String>, io.github.androiddesktop.files.ArchiveMode) -> Unit)? = null,
     private val dockDrop: (View, DesktopItemRecord?, Float, Float, Boolean) -> Boolean = { _, _, _, _, _ -> false },
 ) {
     private val preferredGap = dp(8)
@@ -668,7 +668,7 @@ class DesktopItemHost(
     private fun iconFor(record: DesktopItemRecord): Drawable? =
         customIcon(record) ?: iconFor(record.packageName, record.userId, record.title)
 
-    private fun customIcon(record: DesktopItemRecord): Drawable? = store.iconDrawable(record.id)
+    private fun customIcon(record: DesktopItemRecord): Drawable? = store.iconDrawable(record.id)?.let { if (record.kind == DesktopItemKind.App) DesktopAppearance.icon(it) else it }
 
     private fun iconFor(packageName: String, userId: Int, label: String): Drawable? {
         if (packageName.isBlank()) return null
@@ -2336,9 +2336,9 @@ class DesktopItemHost(
                         }
                     })
                     onArchiveDesktopFiles?.let { archive ->
-                        add(KotlinDesignActionMenu.Item(21, "压缩为 ZIP…", iconRes = R.drawable.ic_archive_24) {
-                            val paths = if (record.id in selectedIds) selectedFilePaths() else listOf(requireNotNull(record.filePath))
-                            closeFolderOverlay { archive(paths) }
+                        val paths = if (record.id in selectedIds) selectedFilePaths() else listOf(requireNotNull(record.filePath))
+                        addAll(io.github.androiddesktop.files.archiveContextActions(context as? MainActivity, paths) { mode ->
+                            closeFolderOverlay { archive(paths, mode) }
                         })
                     }
                     add(KotlinDesignActionMenu.Item(6, context.getString(R.string.desktop_file_reference_rename), iconRes = R.drawable.ic_edit_24) {
