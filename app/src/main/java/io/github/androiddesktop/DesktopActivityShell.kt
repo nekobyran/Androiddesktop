@@ -252,8 +252,10 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 onProperties = ::showDesktopItemProperties,
                 openHomeSettings = { page, anchor -> openSettingsPage(page, anchor) },
                 setDockHidden = { hidden ->
+                    // 只隐藏桌面 Dock。切换系统导航栏会改变可用宽度，取消正在进行的长按。
+                    barsState.mobileHomeFocus = hidden
                     if (customization.mobileDockActive) {
-                        setDesktopChromeSuppressed(hidden || launcherChromeSuppressed)
+                        applyDesktopChromeSuppression()
                     } else bottomBar?.let { bar ->
                         bar.animate().cancel()
                         if (!hidden) bar.visibility = View.VISIBLE
