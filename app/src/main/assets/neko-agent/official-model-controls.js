@@ -13,43 +13,121 @@ const bind = (select, c) => {
   select.disabled = !c.reasoningEfforts?.length;
 };
 
-export function installEffort({ make, send, getState, button, openSettings }) {
-  const anchor = button("", () => show(), "composer-control effort-trigger");
-  anchor.id = "effort-trigger";
-  anchor.setAttribute("aria-haspopup", "dialog");
-  anchor.hidden = true;
-  document.getElementById("context-ring").before(anchor);
-  const dialog = make("dialog", "pref-dialog");
-  dialog.setAttribute("aria-label", "思考档位");
-  document.body.append(dialog);
-  const save = (c, value) => send("model-provider", { operation: "effort", provider: c.providerId,
-    model: c.model, reasoningEffort: value });
-  function show() {
-    const c = getState().config;
-    if (!c.connected) return openSettings("models");
-    const pane = make("div", "act-body");
-    const heading = make("div", "aw-section-heading");
-    heading.append(make("strong", "", "思考档位"), button("关闭", () => dialog.close(), "small"));
-    pane.append(heading, make("p", "pref-muted", c.providerName + " · " + c.model));
-    for (const [value, title] of options(c)) {
-      const b = button("", () => { dialog.close(); save(c, value); }, "pref-option");
-      b.setAttribute("aria-pressed", String(value === (c.reasoningEffort || "")));
-      b.append(make("span", "", title), make("small", "", value || "自动"));
-      pane.append(b);
-    }
-    pane.append(button("上下文与模型设置", () => { dialog.close(); openSettings("context"); }, "small"));
-    dialog.replaceChildren(pane);
-    dialog.showModal();
+// Adapted from the local CodexMax control-center effort capsule.
+export function installEffort({ make, send, getState, openSettings }) {
+  const effortCapsule = make("div", "effort-capsule");
+  effortCapsule.id = "effort-trigger";
+  effortCapsule.tabIndex = 0;
+  effortCapsule.hidden = true;
+  effortCapsule.setAttribute("role", "slider");
+  effortCapsule.setAttribute("aria-label", "思考档位");
+  effortCapsule.setAttribute("aria-valuemin", "1");
+  document.getElementById("model-picker-trigger").before(effortCapsule);
+  const effortThumb = make("div", "effort-thumb");
+  const motion = '<animateTransform attributeName="gradientTransform" type="rotate" from="0 .5 .5" to="360 .5 .5" dur="4s" repeatCount="indefinite"/>';
+    effortThumb.innerHTML = `<svg class="effort-thumb-ring" aria-hidden="true">
+      <defs><linearGradient id="hegimi-effort-rainbow" x1="0" y1="0" x2="1" y2="0">
+        ${motion}
+        <stop offset="0" stop-color="#18b58b"/><stop offset=".2" stop-color="#39c8ef"/>
+        <stop offset=".4" stop-color="#8067ff"/><stop offset=".6" stop-color="#f05baf"/>
+        <stop offset=".8" stop-color="#ffab45"/><stop offset="1" stop-color="#83d445"/>
+      </linearGradient></defs>
+      <rect x="1" y="1" width="58" height="18" rx="9" ry="9" fill="none"
+        stroke="url(#hegimi-effort-rainbow)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    </svg>`;
+    effortCapsule.appendChild(effortThumb);
+
+  const svg = effortThumb.querySelector("svg");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  function syncMotion() {
+    const root = document.documentElement;
+    if (reduced.matches || root.hasAttribute("data-reduced-motion") || root.dataset.prefMotion === "reduce") svg.pauseAnimations();
+    else svg.unpauseAnimations();
   }
+  reduced.addEventListener("change", syncMotion);
+  new MutationObserver(syncMotion).observe(document.documentElement, {attributeFilter:["data-pref-motion","data-reduced-motion"]});
+  syncMotion();
+  const rect = svg.querySelector("rect");
+  let levels = [], labels = [], index = -1, drag = null, signature;
+  const clamp = i => Math.max(0, Math.min(levels.length - 1, i));
+  function paint(i) {
+    index = i;
+    const width = effortCapsule.getBoundingClientRect().width;
+    const segment = (width - 2) / levels.length;
+    if (segment <= 0 || !levels.length) return;
+    effortCapsule.style.fontSize = Math.min(11, (width / levels.length - 3) / (levels.includes("persistent") ? 5.1 : 3.9)) + "px";
+    labels.forEach((node, n) => node.toggleAttribute("data-active", n === i));
+    effortThumb.hidden = i < 0;
+    effortThumb.style.width = segment + "px";
+    effortThumb.style.transform = "translateX(" + Math.max(0,i) * segment + "px)";
+    svg.setAttribute("viewBox", "0 0 " + segment + " 20");
+    rect.setAttribute("width", Math.max(0, segment - 2));
+    const current = levels[i] || "服务默认";
+    effortCapsule.setAttribute("aria-valuemin", i < 0 ? "0" : "1");
+    effortCapsule.setAttribute("aria-valuenow", i + 1);
+    effortCapsule.setAttribute("aria-valuetext", current);
+    effortCapsule.title = "思考档位 " + current + " · 滚轮、点击或拖动切换";
+  }
+  new ResizeObserver(() => paint(index)).observe(effortCapsule);
+  function save(i) {
+    const c = getState().config;
+    paint(i);
+    if (levels[i] !== c.reasoningEffort)
+      send("model-provider", { operation: "effort", provider: c.providerId, model: c.model, reasoningEffort: levels[i] });
+  }
+  function at(e) {
+    const r = effortCapsule.getBoundingClientRect();
+    return clamp(Math.floor((e.clientX - r.left - 1) / ((r.width - 2) / levels.length)));
+  }
+  effortCapsule.onpointerdown = e => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    effortCapsule.focus({preventScroll:true});
+    drag = { id:e.pointerId, start:index };
+    effortCapsule.dataset.dragging = "true";
+    effortCapsule.setPointerCapture(e.pointerId);
+  };
+  effortCapsule.onpointermove = e => { if (drag?.id === e.pointerId) paint(at(e)); };
+  effortCapsule.onpointerup = e => {
+    if (drag?.id !== e.pointerId) return;
+    drag = null;
+    delete effortCapsule.dataset.dragging;
+    save(at(e));
+  };
+  effortCapsule.onlostpointercapture = () => {
+    if (drag) paint(drag.start);
+    drag = null;
+    delete effortCapsule.dataset.dragging;
+  };
+  effortCapsule.onkeydown = e => {
+    const move = {Home:0, End:levels.length-1, ArrowLeft:index-1, ArrowRight:index+1};
+    if (!Object.prototype.hasOwnProperty.call(move, e.key)) return;
+    e.preventDefault();
+    save(clamp(move[e.key]));
+  };
+  effortCapsule.addEventListener("wheel", e => {
+    if (!e.deltaY) return;
+    e.preventDefault();
+    e.stopPropagation();
+    save(clamp(index + Math.sign(e.deltaY)));
+  }, {passive:false});
   return {
-    show,
-    update(state, previous) {
+    show() { if (effortCapsule.hidden) openSettings("context"); else effortCapsule.focus(); },
+    update(state) {
       const c = state.config;
-      if (dialog.open && (c.model !== previous?.config.model || c.providerId !== previous?.config.providerId)) dialog.close();
-      anchor.hidden = !c.connected || !c.reasoningEfforts?.length;
-      anchor.textContent = c.reasoningEffort ? "思考 · " + label(c.reasoningEffort) : "思考 · 默认";
-      anchor.title = anchor.textContent + " · " + c.model;
-      anchor.setAttribute("aria-label", "思考档位 " + (label(c.reasoningEffort) || "默认"));
+      const key = JSON.stringify([state.sessionId,c.providerId,c.model,c.reasoningEfforts,c.connected]);
+      if (signature !== key) {
+        signature = key;
+        drag = null;
+        delete effortCapsule.dataset.dragging;
+        levels = c.reasoningEfforts || [];
+        effortCapsule.hidden = !c.connected || !levels.length;
+        effortCapsule.style.width = Math.max(240, Math.min(440, levels.length * 62)) + "px";
+        effortCapsule.setAttribute("aria-valuemax", levels.length);
+        labels = levels.map(x => make("span","effort-label",x));
+        effortCapsule.replaceChildren(effortThumb, ...labels);
+      }
+      if (!drag) paint(levels.indexOf(c.reasoningEffort || c.defaultReasoningEffort));
     },
   };
 }

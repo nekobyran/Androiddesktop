@@ -28,6 +28,7 @@ internal object HegimiModels {
         val values = model.optJSONArray("supported_reasoning_levels")
             ?: model.optJSONArray("supported_reasoning_efforts")
             ?: model.optJSONArray("reasoning_efforts")
+            ?: model.optJSONObject("capabilities")?.optJSONObject("reasoning")?.optJSONArray("effort")
             ?: return JSONArray()
         return JSONArray((0 until values.length()).mapNotNull { index ->
             when (val value = values.opt(index)) {
@@ -60,12 +61,14 @@ internal object HegimiModels {
         val endpoint = URL(chatEndpoint(config.endpoint))
         val path = endpoint.path.trimEnd('/').removeSuffix("/chat/completions") + "/models" + (endpoint.query?.let { "?$it" } ?: "")
         val data = HegimiChatTransport.models(URL(endpoint.protocol, endpoint.host, endpoint.port, path), config.apiKey, catalogVersion)
+        val openCode = endpoint.host.equals("opencode.ai", ignoreCase = true)
         return (0 until data.length()).mapNotNull { index ->
             val item = data.getJSONObject(index)
             val id = item.getString("id")
             if (item.optString("type") in nonChatTypes) return@mapNotNull null
             val formats = item.optJSONObject("api")
-            if (formats != null && !formats.has("chat-completions")) return@mapNotNull null
+            if (openCode && (item.optString("type") != "chat" || id.endsWith("-free"))) return@mapNotNull null
+            if (!openCode && formats != null && !formats.has("chat-completions")) return@mapNotNull null
             val architecture = item.optJSONObject("architecture")
             val inputs = architecture?.optJSONArray("input_modalities")
                 ?: item.optJSONObject("modalities")?.optJSONArray("input")
@@ -78,7 +81,7 @@ internal object HegimiModels {
                 ?: item.optJSONObject("limit")?.optInt("context")?.takeIf { it > 0 }
             Item(id, item.optString("name").ifBlank { item.optString("display_name").ifBlank { id } }, contextTokens = context,
                 reasoningEfforts = levels(item), defaultReasoningEffort = defaultLevel(item),
-                imageInput = inputs?.let { modes -> (0 until modes.length()).any { modes.optString(it) == "image" } })
+                imageInput = inputs?.let { modes -> (0 until modes.length()).any { modes.optString(it) == "image" || modes.optString(it).startsWith("image/") } })
         }
     }
 

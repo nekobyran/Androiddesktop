@@ -801,6 +801,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         NekoAgentWorkspace(
             context = this,
             desktopStarted = { workspaceStarted },
+            operationRoot = { rootLayer },
+            operationTarget = { id -> columnViews[id] as? BorderlessDesktopWindow },
+            operationPoint = { id, x, y, display ->
+                val frame = columnViews[id] as? BorderlessDesktopWindow
+                val point = if (display) embeddedSessions[id]?.displayPointToContent(x, y) else null
+                frame?.contentPointToLocal(point?.x ?: x, point?.y ?: y)
+                    ?: android.graphics.PointF(x.toFloat(), y.toFloat())
+            },
             windows = {
                 niriManager.snapshot().windows.map { state ->
                     val app = windowApps[state.windowId]

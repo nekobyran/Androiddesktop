@@ -16,19 +16,23 @@ internal class HegimiActionPlugins(
     private val workspace: NekoAgentWorkspace,
     private val enabled: (String) -> Boolean,
     private val changed: () -> Unit,
+    host: android.widget.FrameLayout,
+    browserFactory: HegimiBrowserFactory?,
 ) {
     companion object {
         const val ACCESS = "official-tool-access"
+        const val BACKGROUND = "official-background-windows"
         const val WINDOWS = "official-window-check"
         const val LIBRARY = "official-references"
         const val JOURNAL = "official-run-journal"
         val plugins = listOf(
             Triple(ACCESS, "工具权限", "按会话选择计划、仅对话、只读或执行，按工具授权。停用不会放宽已保存的限制"),
+            Triple(BACKGROUND, "后台窗口", "在当前会话创建、操作和关闭前台不可见的浏览器及独立应用窗口"),
             Triple(WINDOWS, "窗口核验", "查询 Androiddesktop 窗口授权、焦点和窗口状态，等待窗口出现或关闭"),
             Triple(LIBRARY, "会话资料", "仅搜索和读取你主动添加到当前会话的文字"),
             Triple(JOURNAL, "执行记录", "筛选工具结果，查看异常并整理交接草稿"),
         )
-        private val readOnly = setOf("app_list", "window_list", "desktop_observe", "desktop_permissions",
+        private val readOnly = setOf("window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions",
             "reference_list", "reference_search", "reference_read", "agent_skill_list", "agent_skill_read")
         private val lock = Any()
     }
@@ -46,11 +50,31 @@ internal class HegimiActionPlugins(
         }
     }
 
-    private fun owner(name: String) = if (name == "desktop_observe" || name == "desktop_permissions") WINDOWS else LIBRARY
+    private val background = HegimiBackgroundWindows(context)
+    private val hiddenBrowser = HegimiHiddenBrowser(host, browserFactory)
+
+    private fun owner(name: String) = when {
+        name.startsWith("window_background_") -> BACKGROUND
+        name == "desktop_observe" || name == "desktop_permissions" -> WINDOWS
+        else -> LIBRARY
+    }
+
+    fun sync() {
+        if (!enabled(BACKGROUND) || !enabled("official-desktop")) {
+            background.clear()
+            hiddenBrowser.clear()
+        } else if (!enabled(HegimiWorkspacePlugins.BROWSER)) hiddenBrowser.clear()
+    }
+
+    fun dispose() {
+        background.dispose()
+        hiddenBrowser.clear()
+    }
     fun tools(id: String): List<String> = schemas.keys.filter { owner(it) == id }
 
     fun mode(session: String) = prefs.getString("mode:$session", "execute") ?: "execute"
     fun restriction(session: String, name: String): String? {
+        if (name in HegimiOperationOverlay.tools && !enabled(HegimiOperationOverlay.ID)) return "窗口操作提示已停用"
         when (policy.rule(name)) {
             "deny" -> return "权限已拒绝"
             "ask" -> if (!enabled(ACCESS)) return "审批插件已停用"
@@ -77,7 +101,8 @@ internal class HegimiActionPlugins(
         if (name !in schemas) return null
         val plugin = owner(name)
         if (!enabled(plugin)) return "插件已停用"
-        if (plugin == WINDOWS && !enabled("official-desktop")) return "桌面插件已停用"
+        if (plugin == BACKGROUND && name == "window_background_browser" && !enabled(HegimiWorkspacePlugins.BROWSER)) return "浏览器插件已停用"
+        if ((plugin == WINDOWS || plugin == BACKGROUND) && !enabled("official-desktop")) return "桌面插件已停用"
         if (plugin == LIBRARY && !prefs.contains("docs:$session")) return "尚未添加资料"
         return null
     }
@@ -138,6 +163,8 @@ internal class HegimiActionPlugins(
     }
 
     fun remove(session: String) = synchronized(lock) {
+        background.remove(session)
+        hiddenBrowser.remove(session)
         policy.cancel(session)
         if (lastWindowSession == session) lastSnapshot = null
         if (previewSession == session) preview = null
@@ -270,10 +297,33 @@ internal class HegimiActionPlugins(
         }
     }
 
+    private fun <T> onMain(block: () -> T): T {
+        val request = FutureTask { block() }
+        main.post(request)
+        try {
+            return request.get(5, TimeUnit.SECONDS)
+        } finally {
+            request.cancel(false)
+        }
+    }
+
     fun invoke(session: String, name: String, args: JSONObject): String? {
         if (name !in schemas) return null
         return try {
             check(available(name, session)) { "当前会话未授权该工具或尚无资料" }
+            if (owner(name) == BACKGROUND) {
+                if (name == "window_background_browser") {
+                    return onMain {
+                        check(available(name, session)) { "后台浏览器已停用" }
+                        hiddenBrowser.perform(session, args)
+                    }.get(25, TimeUnit.SECONDS).toString()
+                }
+                val response = background.invoke(session, name, args)
+                if (name == "window_background_list") {
+                    response.put("browser_open", onMain { hiddenBrowser.exists(session) })
+                }
+                return response.toString()
+            }
             if (name == "desktop_permissions") {
                 val data = status.probe()
                 val started = FutureTask { workspace.desktopStarted() }

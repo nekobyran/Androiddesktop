@@ -296,6 +296,12 @@ class EmbeddedAppSurfaceView(
 
     // Only ordinary direct-display windows can rejoin a surviving service.
     // Never replay a file, share intent or the gesture preceding process death.
+    internal fun displayPointToContent(x: Int, y: Int): android.graphics.Point? {
+        val info = sessionInfo ?: return null
+        return android.graphics.Point((x.toFloat() * lastViewWidth / info.width).roundToInt(),
+            (y.toFloat() * lastViewHeight / info.height).roundToInt())
+    }
+
     internal fun retainedSurface() = sessionInfo?.takeIf {
         !released && initialLaunch == null && it.codec == "surface" && it.instanceNanos > 0L &&
             sessionFirstFrameConfirmed && launchAccepted

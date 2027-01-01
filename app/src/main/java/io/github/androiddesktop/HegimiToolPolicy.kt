@@ -17,7 +17,8 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
     private val pending = ConcurrentHashMap<String, Approval>()
 
     fun group(name: String) = when {
-        name in setOf("app_list", "window_list", "desktop_observe", "desktop_permissions") -> "inspect"
+        name == "window_background_browser" -> "browser"
+        name in setOf("window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions") -> "inspect"
         name.startsWith("reference_") -> "references"
         name == "update_plan" -> "plan"
         name.startsWith("browser_") || name == "web_app_action" -> "browser"

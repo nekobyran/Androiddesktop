@@ -1,5 +1,29 @@
 # Hegimi 的模型和工作区
 
+## 0.9.9 OpenCode Go、思考档位与后台窗口
+
+### OpenCode Go 订阅
+
+在「设置 → 供应商」选择「OpenCode Go · 订阅」。如果之前已将 Go 密钥保存到「OpenCode · 按量计费」，点击该连接旁的「用此密钥连接 Go」。宿主只在两条内置 OpenCode 连接间复用你指定的密钥，不把密钥送给界面。等目录加载完，从输入框的模型选择器选 **Go 连接下的模型**。原来的计费连接与模型选择不会被静默替换。
+
+Go 请求使用 [官方订阅接口](https://opencode.ai/docs/console/go/) 的 OpenAI 兼容地址 `https://opencode.ai/inference/go/openai/v1`。按量计费仍用 `https://opencode.ai/inference/openai/v1`。模型 ID 可填写带有相应供应商前缀的名称。HTTP 402 时检查当前连接、工作区订阅、额度和模型权限，不会自动改用付费余额接口。只读目录能确认模型与参数，不能证明某个账号还有额度。
+
+输入栏直接显示模型目录提供的思考档位。点击、拖动、滚轮或左右方向键切换，Home 和 End 选择两端。按 Ctrl+Shift+E 聚焦档位条。在「模型偏好」可恢复服务默认。没有声明默认值时不预选档位。窄窗口将档位条放在模型按钮上方。交互和动效取自本地 CodexMax 的 `runtime/control-center.js` 与 `runtime/control-panel.js`，按 Android WebView 的可用宽度布局。
+
+### 操作提示与取消
+
+Agent 操作可见窗口时，蓝光沿目标边缘显示，顶部胶囊显示「hegimi 操作中」。操作桌面或全屏窗口时沿桌面边缘提示。点击「取消」中断对应会话本轮，未派发的动作不执行，已发送给应用的操作不能撤销。后台窗口不会被带到前台，可在会话里停止。
+
+带坐标的操作将内容或虚拟显示坐标映射到桌面，用 [AndroidX SpringAnimation](https://github.com/androidx/androidx/tree/androidx-main/dynamicanimation) 显示欠阻尼鼠标与衰减拖影。无坐标的窗口管理操作指向目标中心。鼠标只提供视觉提示，不向物理屏幕注入点击。关闭系统动效时直接显示目标位置。
+
+### 不占用前台的窗口
+
+在「窗口核验」选择后台操作，编辑输入框中的命令并发送。也可直接告诉 Agent 在后台操作，不要打开前台窗口。新插件「后台窗口」按会话管理，停用插件、删除会话或关闭 Agent 面板时释放对应窗口。
+
+- `window_background_browser` 使用内置浏览器工厂，创建的内容不显示、不接收前台焦点。每个会话独立使用一个浏览器，可创建、导航、读取网页、点击、输入、滚动、查询标签或关闭。浏览器沿用应用的 WebView 数据目录，不是无痕环境。
+- `window_background_create` 以包名启动外部应用，要求 Android 14 及以上、已授权的 CORE、未锁屏以及系统支持独立显示焦点。失败不会改为前台启动。用返回的 `display_id` 查看界面、点击或关闭，对应 `window_background_observe`、`window_background_tap` 和 `window_background_close`。
+- `window_background_list` 列出本会话的后台应用和浏览器状态。后台显示编号与前台窗口编号分开。计划和只读模式只允许查询列表，操作仍受工具权限控制。
+
 ## 0.9.6 使用指南
 
 点击对话左侧的设置按钮，或按 `Ctrl+,`。在标题旁选择计划、执行、只读或仅对话，在输入框右下角选择已启用的模型。按 `Ctrl+K` 打开操作列表。输入 `/` 筛选操作和命令模板，输入 `@` 切换技能。用上下方向键选择，回车或 Tab 确认，Esc 收起。
@@ -104,3 +128,9 @@ Markdown 使用 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmar
 供应商连接、搜索分组和可见性分别参考 OpenCode 的 [连接流程](https://github.com/anomalyco/opencode/blob/v1.4.0/packages/app/src/components/dialog-connect-provider.tsx)、[选择器](https://github.com/anomalyco/opencode/blob/v1.4.0/packages/app/src/components/dialog-select-model.tsx) 和 [模型设置](https://github.com/anomalyco/opencode/blob/v1.4.0/packages/app/src/components/settings-models.tsx)。计划更新参考其 [待办工具](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/tool/plugin/todo.ts)。交互在 Hegimi 现有界面中实现，不引入 OpenCode 客户端运行时或 npm 插件代码。
 
 账号请求遵循 [OpenAI 的账号目录和推理协议](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)。服务地址参考 [OpenCode Console](https://opencode.ai/docs/console/models/)、[OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list)、[Claude 兼容接口](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) 和[模型目录](https://platform.claude.com/docs/en/api/models/list)、[智谱](https://docs.bigmodel.cn/cn/guide/develop/openai/introduction)、[Ollama](https://docs.ollama.com/api/openai-compatibility)、[DeepSeek](https://api-docs.deepseek.com/)、[Kimi](https://platform.kimi.com/docs/api/chat)、[硅基流动](https://docs.siliconflow.cn/docs/userguide/quickstart)、[Mistral AI](https://docs.mistral.ai/api/endpoint/chat)、[OpenRouter](https://openrouter.ai/docs/api-reference/overview)、[Gemini](https://ai.google.dev/gemini-api/docs/openai) 和 [Groq](https://console.groq.com/docs/openai)。
+
+## 手机联机批注
+
+开发时在已授权手机的独立调试包打开 hegimi。用 ADB 把该调试进程的 WebView 调试接口转发到本机 19099 端口。通过安装了 aiohttp 的 Python 运行 `command/longterm/HegimiReview.py`，在 Codex 内置浏览器打开 [本机批注页](http://127.0.0.1:39199/)。调试包重启后需要重新绑定进程，页面会自动重连。
+
+预览页使用手机上当前会话的网页元素和工作区的样式，按浏览器宽度布局。点击和输入会作用于手机。只在无私人数据的测试会话使用，勿输入凭据。页面不代理 Android 原生窗口、文件选择、密码框或插件子页面。结束时停止预览服务并撤销该端口转发。正式包不包含预览服务。

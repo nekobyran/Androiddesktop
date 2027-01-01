@@ -26,10 +26,18 @@
   },
   {
     "id": "official-opencode",
-    "name": "OpenCode",
+    "name": "OpenCode · 按量计费",
     "provider": {
       "protocol": "openai-compatible",
       "endpoint": "https://opencode.ai/inference/openai/v1"
+    }
+  },
+  {
+    "id": "official-opencode-go",
+    "name": "OpenCode Go · 订阅",
+    "provider": {
+      "protocol": "openai-compatible",
+      "endpoint": "https://opencode.ai/inference/go/openai/v1"
     }
   },
   {

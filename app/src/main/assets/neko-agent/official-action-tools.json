@@ -2,6 +2,143 @@
   {
     "type": "function",
     "function": {
+      "name": "window_background_create",
+      "description": "用现有 CORE 创建独立后台应用窗口，不显示在前台，不移动已有任务。仅外部应用，内置浏览器请使用 window_background_browser。返回 display_id。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "package": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "package"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "window_background_list",
+      "description": "列出本会话后台应用和浏览器，不含前台窗口。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "window_background_close",
+      "description": "关闭本会话指定的后台应用窗口，释放独立显示。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "display_id": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "display_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "window_background_observe",
+      "description": "查看本会话后台应用的界面控件。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "display_id": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "display_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "window_background_tap",
+      "description": "在后台应用窗口内点击，使用独立显示坐标。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "display_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "display_id",
+          "x",
+          "y"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "window_background_browser",
+      "description": "在本会话使用不可见的内置浏览器。先 create，再用 navigate 传 value 网址，使用 observe、click、type、scroll 或 tabs，结束时 close。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "navigate",
+              "observe",
+              "click",
+              "type",
+              "scroll",
+              "tabs",
+              "close"
+            ]
+          },
+          "selector": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
       "name": "desktop_permissions",
       "description": "只读查询 Androiddesktop 窗口授权与运行条件。区分通道偏好、CORE 就绪、Shizuku 在线与授权、Root 授权记录、ADB 连接、桌面会话及锁屏。仅当 Shizuku 在线时判断其授权。Root 记录不代表当前授权。unknownFields 所列字段未知，不能当作拒绝。不请求授权。",
       "parameters": { "type": "object", "properties": {}, "additionalProperties": false }

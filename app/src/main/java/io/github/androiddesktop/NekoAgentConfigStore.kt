@@ -53,7 +53,7 @@ class NekoAgentConfigStore(context: Context) {
             contextOverride = limit,
             contextLimit = nominal,
             reasoningEffort = value?.optString("reasoningEffort").orEmpty(),
-            reasoningEfforts = if (efforts.isEmpty() && !config.chatgpt) HegimiModels.standardEfforts else efforts,
+            reasoningEfforts = if (efforts.isEmpty() && !config.chatgpt && config.pluginId !in setOf("official-opencode", "official-opencode-go")) HegimiModels.standardEfforts else efforts,
             defaultReasoningEffort = (item.opt("defaultReasoningEffort") as? String).orEmpty(),
             reserveTokens = value?.optInt("reserveTokens") ?: 0,
             maxRounds = value?.optInt("maxRounds", 12) ?: 12,

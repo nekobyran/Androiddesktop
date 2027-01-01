@@ -35,6 +35,13 @@ internal object HegimiChatTransport {
         Thread({ connection.disconnect() }, "hegimi-provider-cancel").start()
     }
 
+    fun paymentMessage(endpoint: URL): String = when {
+        !endpoint.host.equals("opencode.ai", true) -> "供应商拒绝计费，请检查账户余额与套餐（HTTP 402）"
+        endpoint.path.startsWith("/inference/go/") ->
+            "OpenCode Go 拒绝请求（HTTP 402）。请检查密钥所属工作区的订阅、使用限额及模型权限。未切换到按量计费。"
+        else -> "OpenCode 按量计费请求被拒绝（HTTP 402）。订阅用户请在供应商中连接 OpenCode Go 并选用该连接下的模型。按量用户请检查工作区余额与支出限制。"
+    }
+
     fun models(endpoint: URL, key: String, anthropicVersion: String?): JSONArray {
         val thread = Thread.currentThread()
         val connection = endpoint.openConnection() as HttpURLConnection
@@ -48,6 +55,7 @@ internal object HegimiChatTransport {
             if (key.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer $key")
             if (anthropicVersion != null) connection.setRequestProperty("anthropic-version", anthropicVersion)
             val status = connection.responseCode
+            if (status == 402) error(paymentMessage(endpoint))
             check(status in 200..299) { "模型列表请求失败（HTTP $status）" }
             return connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()).getJSONArray("data") }
         } finally {
@@ -87,6 +95,7 @@ internal object HegimiChatTransport {
                     }
                     return connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
                 }
+                if (status == 402) error(paymentMessage(endpoint))
                 if (status == 400 || status == 422) {
                     val rejection = connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                     if (removeUnsupportedOption(body, rejection)) continue
@@ -154,6 +163,7 @@ internal object HegimiChatTransport {
 
     private fun readCompletion(input: InputStream, delta: (String) -> Unit): JSONObject {
         val text = StringBuilder()
+        val reasoning = StringBuilder()
         val calls = sortedMapOf<Int, FunctionCall>()
         val result = JSONObject()
         var finish: String? = null
@@ -174,6 +184,7 @@ internal object HegimiChatTransport {
                 text.append(it)
                 delta(it)
             }
+            (part.opt("reasoning_content") as? String)?.let { reasoning.append(it) }
             val fragments = part.optJSONArray("tool_calls") ?: return@readHegimiEvents false
             for (i in 0 until fragments.length()) {
                 val fragment = fragments.getJSONObject(i)
@@ -185,6 +196,7 @@ internal object HegimiChatTransport {
         val message = JSONObject().put("role", "assistant").put("content", text.toString())
         if (calls.isNotEmpty()) {
             check(finish == "tool_calls") { "模型未完成工具调用。" }
+            if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
             message.put("tool_calls", JSONArray(calls.values.map { it.json() }))
         }
         val choice = JSONObject().put("message", message).put("finish_reason", finish)

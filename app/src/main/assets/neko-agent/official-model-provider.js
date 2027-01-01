@@ -98,6 +98,11 @@ function connectionPage(ui) {
     const fields = make("div", "provider-fields");
     if (custom) fields.append(field("供应商名称", name));
     fields.append(field("服务地址", address));
+    if (p?.id === "official-opencode-go" || p?.id === "official-opencode") {
+      fields.append(make("p", "muted", p.id === "official-opencode-go"
+        ? "使用 Go 订阅所属工作区的密钥。模型 ID 无需 opencode-go/ 前缀。"
+        : "从工作区余额按量扣费。使用订阅时请选择 OpenCode Go。"));
+    }
     if (!p?.local) fields.append(field("API 密钥", secret));
     fields.append(field("手动添加模型", manual));
     const submit = make("button", "small primary", "保存并获取模型");
@@ -153,6 +158,13 @@ function connectionPage(ui) {
     const controls = [];
     if (!p.enabled) controls.push(button("启用插件", () => ui.send("toggle-plugin", { id: p.plugin, enabled: true })));
     else {
+      if (p.id === "official-opencode" && p.connected &&
+          providers(getState()).some(go => go.id === "official-opencode-go" && go.enabled && !go.connected)) {
+        controls.push(button("用此密钥连接 Go", () => {
+          dispatch("connect-go", {});
+          search.input.value = "OpenCode Go";
+        }));
+      }
       if (p.connected) controls.push(button("管理模型", () => selectPage("models", p.id)));
       controls.push(button(p.connected ? "编辑" : "连接", () => edit(p)));
       if (p.connected) controls.push(button("断开", () => {

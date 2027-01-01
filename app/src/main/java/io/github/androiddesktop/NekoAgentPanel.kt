@@ -93,14 +93,16 @@ class NekoAgentPanel(
         changed = { NekoSharedPlugins.notifyChanged() }, report = ::notice)
     private val config get() = providers.active
     private val goals = HegimiGoalsPlugin(context)
+    private val operationOverlay = HegimiOperationOverlay(workspace)
     private val historyPlugin = HegimiHistoryPlugin(context)
     private var sharedBrowserInstance: String? = null
     private val contributions = HegimiWorkspacePlugins(this, workspace, onPickFile, browserFactory,
         share = ::shareWorkspacePage, manage = { runCatching { showPluginManager() } }, invalidate = ::invalidateWebAppSource,
         activeSession = { activeId }, emit = ::postEvent, update = ::sendState, notice = ::notice)
-    private val actions = HegimiActionPlugins(context, workspace, contributions::enabled, ::sendState)
+    private val actions = HegimiActionPlugins(context, workspace, contributions::enabled, ::sendState, this, browserFactory)
     private val officialPlugins = providers.plugins + HegimiWorkspacePlugins.plugins + HegimiActionPlugins.plugins + listOf(
         Triple(HegimiReplyPlugin.ID, "回复排版", "阅读表格、复制代码或把回复中的列表转为计划草稿"),
+        Triple(HegimiOperationOverlay.ID, "窗口操作提示", "蓝色描边、虚拟鼠标和取消按钮。停用后不允许可见窗口自动操作"),
         Triple("official-preferences", "对话偏好与快捷键", "外观、消息行为、快捷键和输入建议"),
         Triple(HegimiHistoryPlugin.ID, "上下文精简", "本地提取较早对话要点，保留原始消息并支持恢复"),
         Triple("official-chat-layout", "双形态对话工作台", "桌面停靠会话栏和快捷键，手机触控抽屉、单页工作区与会话筛选"),
@@ -177,6 +179,7 @@ class NekoAgentPanel(
                 sessions.filter { it.busy && it.usageSource.isNotBlank() && !providers.permits(it.usageSource, it.usageModel) }
                     .forEach { stopTurn(it, announce = false) }
                 contributions.sync()
+                actions.sync()
                 sendState()
             }
         }
@@ -1471,6 +1474,7 @@ class NekoAgentPanel(
             }
             runOnUi {
                 if (disposed || token != session.turnToken) return@runOnUi
+                operationOverlay.finish(session.id)
                 session.busy = false
                 session.clearPartial()
                 session.turnThread = null
@@ -1531,6 +1535,7 @@ class NekoAgentPanel(
 
     private fun stopTurn(session: Session, announce: Boolean = true) {
         if (!session.busy && session.turnThread == null) return
+        operationOverlay.finish(session.id)
         actions.policy.cancel(session.id)
         session.turnToken++
         session.clearPartial()
@@ -1734,6 +1739,7 @@ class NekoAgentPanel(
         runOnUi {
             providers.changedPlugin(id)
             contributions.sync()
+            actions.sync()
             if (!enabled) sessions.filter { it.busy && it.usagePlugin == id }
                 .forEach { stopTurn(it, announce = false) }
         }
@@ -2082,7 +2088,16 @@ class NekoAgentPanel(
         override fun authorize(name: String, args: JSONObject): Boolean {
             val native = AgentToolBridge.findTool(name) != null
             fun canRun() = if (native) nativeEnabled(name) else exposed(name)
-            return canRun() && actions.policy.authorize(sessionId, name, args) && canRun()
+            if (!canRun() || !actions.policy.authorize(sessionId, name, args) || !canRun()) return false
+            if (name !in HegimiOperationOverlay.tools) return true
+            if (!contributions.enabled(HegimiOperationOverlay.ID)) return false
+            val worker = Thread.currentThread()
+            val target = if (name == "web_app_action" && webSource != null)
+                JSONObject(args.toString()).put("window_id", webSource.windowId) else args
+            return operationOverlay.before(sessionId, target,
+                current = { !disposed && sessions.any { it.id == sessionId && it.turnThread === worker } },
+                cancel = { sessions.firstOrNull { it.id == sessionId && it.turnThread === worker }?.let { stopTurn(it) } }
+            ) && canRun() && contributions.enabled(HegimiOperationOverlay.ID)
         }
 
         fun unavailable(name: String): String? = when {
@@ -2275,6 +2290,8 @@ class NekoAgentPanel(
         }
         disposed = true
         providers.dispose()
+        operationOverlay.dispose()
+        actions.dispose()
         contributions.dispose()
         chatgptAccount.detach(chatgptListener)
         NekoSharedPlugins.removeChangeListener(pluginChangeListener)

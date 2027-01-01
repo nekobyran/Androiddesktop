@@ -13,6 +13,9 @@ const modes = [
 const enabled = (state, id) => state.plugins.some(p => p.official && p.id === id && p.enabled);
 const messages = state => state.sessions.find(s => String(s.id) === String(state.sessionId))?.messages || [];
 const names = {
+  window_background_browser: "后台浏览器", window_background_create: "创建后台窗口",
+  window_background_list: "查询后台窗口", window_background_close: "关闭后台窗口",
+  window_background_observe: "查看后台窗口", window_background_tap: "点击后台窗口",
   desktop_permissions: "检查窗口授权", desktop_observe: "核验窗口", app_launch: "启动应用", app_list: "查询应用", window_list: "列出窗口",
   window_maximize: "切换最大化", window_focus: "聚焦窗口", window_minimize: "最小化窗口",
   window_close: "关闭窗口", browser_action: "浏览网页", update_plan: "更新计划",
@@ -165,6 +168,18 @@ export function createActions({ el, icon, button, send, getState, fill, open, no
     }
     const refresh = () => emit(windows, "refresh");
     container.append(title("当前桌面", button("刷新", refresh)));
+    if (enabled(state, "official-background-windows")) {
+      const draft = (tool, args) => fill("/tool window_background_" + tool + " " + JSON.stringify(args));
+      const buttons = bar(button("查看后台窗口", () => draft("list", {})));
+      if (state.actions.mode === "execute") {
+        if (enabled(state, "official-browser")) {
+          buttons.append(button("新建后台浏览器", () => draft("browser", {action:"create"})),
+            button("关闭后台浏览器", () => draft("browser", {action:"close"})));
+        }
+        buttons.append(button("新建后台应用", () => draft("create", {package:""})));
+      }
+      container.append(buttons, note("后台窗口仅供当前会话使用。操作先放入输入框，确认发送后生效。"));
+    }
     if (!snapshot) {
       container.append(note("刷新后可查看应用窗口，不读取屏幕内容。"));
       return;

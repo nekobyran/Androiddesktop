@@ -1322,11 +1322,11 @@ final class TrustedDisplaySession implements AutoCloseable {
         wakeComposition();
         if (mirror || visible) {
             return InputInjector.touch(inputSourceDisplayId, action, x, y, downTime, eventTime, false,
-                    direct && keepFocus);
+                    !mirror && keepFocus);
         }
         prepareHiddenInputLocked();
         try {
-            return InputInjector.touch(inputSourceDisplayId, action, x, y, downTime, eventTime);
+            return InputInjector.touch(inputSourceDisplayId, action, x, y, downTime, eventTime, false, keepFocus);
         } finally {
             armHiddenInputReleaseLocked();
         }

@@ -192,6 +192,12 @@ internal class HegimiProviderCatalog(
             sync()
             when (kind) {
                 "connect" -> connect(id, message)
+                "connect-go" -> {
+                    val original = source("official-opencode")
+                    val go = source("official-opencode-go")
+                    require(original.available && go.plugin.enabled && !go.connected) { "请检查 OpenCode 的连接和启用状态。" }
+                    connect(go.id, JSONObject().put("apiKey", store.apiKey(original.id)))
+                }
                 "refresh" -> refresh(id)
                 "select" -> {
                     val model = message.getString("model")
@@ -276,7 +282,16 @@ internal class HegimiProviderCatalog(
         val secret = if (plugin.local) null else message.optString("apiKey").trim().ifBlank { null }
         val keep = current?.connected == true && current.endpoint == endpoint
         require(plugin.local || secret != null || keep) { "新连接或更改地址时需输入对应的 API 密钥。" }
-        val manual = message.optJSONArray("manual")?.strings().orEmpty().distinct()
+        val manual = message.optJSONArray("manual")?.strings().orEmpty().map { model ->
+            when (plugin.id) {
+                "official-opencode-go" -> model.removePrefix("opencode-go/")
+                "official-opencode" -> {
+                    require(!model.startsWith("opencode-go/")) { "请在 OpenCode Go 订阅连接中添加此模型。" }
+                    model.removePrefix("opencode/")
+                }
+                else -> model
+            }
+        }.distinct()
         require(manual.all { NekoAgentConfigStore.MODEL_ID.matches(it) }) { "模型 ID 只允许字母、数字及 . _ : / -，最多 128 字符。" }
         val record = JSONObject().put("plugin", plugin.id).put("name", name).put("endpoint", endpoint)
             .put("manual", JSONArray(manual))
@@ -314,7 +329,9 @@ internal class HegimiProviderCatalog(
                     else if (items.size != valid.size) errors[id] = "已略过重复或不支持的模型 ID。"
                 }.onFailure { error ->
                     val code = Regex("HTTP [0-9]{3}").find(error.message.orEmpty())?.value
-                    errors[id] = "获取模型失败" + (code?.let { "（$it）" } ?: "") +
+                    errors[id] = if (code == "HTTP 402" && source.plugin.driver !== account)
+                        HegimiChatTransport.paymentMessage(java.net.URL(source.endpoint))
+                    else "获取模型失败" + (code?.let { "（$it）" } ?: "") +
                         if (source.plugin.driver === account) "，请重新授权或刷新。" else "，可手动填写模型 ID。"
                 }
                 sync()

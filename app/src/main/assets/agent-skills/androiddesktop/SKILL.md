@@ -8,6 +8,14 @@ description: 处理 Androiddesktop 的应用与窗口操作、授权诊断、浏
 
 先识别用户要查看、制订计划还是执行操作。只用当前工具清单中允许的接口。没有可用工具时说明限制，不得把建议当作已经执行的动作。
 
+## 后台窗口
+
+用户要求后台或前台不可见时，不能用前台启动再最小化。先查 `window_background_list`，只使用本会话拥有的窗口。即使后台创建失败也不改用前台。
+
+- 内置浏览器调用 `window_background_browser`，action 依次使用 create、navigate（value 为网址）、observe。可用 tabs 查询标签，按用户授权使用 click、type 和 scroll。完成临时任务后用 close 释放。这个浏览器不需要 CORE。
+- 外部应用先查 `desktop_permissions`，再以 package 调用 `window_background_create`。只在返回成功后使用 display_id 调用 `window_background_observe`、`window_background_tap` 或 `window_background_close`。后台显示编号不是前台窗口编号。检查前台焦点时使用 `desktop_observe`。不要用整屏坐标。
+- 用户未要求保留时关闭本次创建的临时窗口。不要关闭其他任务的窗口。后台窗口不保证应用不会自己发通知。
+
 ## 窗口权限和状态
 
 - 查询授权先用 `desktop_permissions`。这是只读检查，不申请权限。区分通道偏好、Shizuku 在线与授权、后端权限、ADB 连接、CORE 服务、桌面会话、锁屏和悬浮窗许可。仅在 Shizuku 在线时判断其授权。rootAuthorizationRecorded 只是本机记录，不能证明当前有 Root 权限。unknownFields 中的项目按未知处理。
