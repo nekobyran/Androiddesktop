@@ -11,7 +11,7 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** BarHoverPill reveals the measured text through a clip, without stretching its glyphs. */
-internal class NyxuriBarHover(private val button: FrameLayout) {
+internal class NyxuriBarHover(private val button: FrameLayout, private val mode: BarReadout = BarReadout.Hover) {
     private val context = button.context
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
     private val compact = button.layoutParams.width
@@ -45,7 +45,7 @@ internal class NyxuriBarHover(private val button: FrameLayout) {
         }
         button.setOnFocusChangeListener { _, focused -> reveal(focused || button.isHovered) }
         button.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewAttachedToWindow(v: View) = reveal(false)
             override fun onViewDetachedFromWindow(v: View) {
                 motion?.cancel()
                 target = 0
@@ -57,10 +57,11 @@ internal class NyxuriBarHover(private val button: FrameLayout) {
     fun update(value: String) {
         if (label.text == value) return
         label.text = value
-        if (button.isHovered || button.isFocused) reveal(true)
+        if (mode == BarReadout.Always || button.isHovered || button.isFocused) reveal(true)
     }
 
-    private fun reveal(open: Boolean) {
+    private fun reveal(hovered: Boolean) {
+        val open = mode == BarReadout.Always || (mode == BarReadout.Hover && hovered)
         val span = if (open) ceil(label.paint.measureText(label.text.toString())).toInt().coerceAtMost(dp(76)) else 0
         if (target == span) return
         target = span

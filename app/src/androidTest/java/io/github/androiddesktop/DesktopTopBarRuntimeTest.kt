@@ -33,6 +33,204 @@ class DesktopTopBarRuntimeTest {
     )
 
     @Test
+    fun hegimiSkinnedFirstFrame() {
+        val context = instrumentation.targetContext
+        assumeTrue(context.packageName.endsWith(".nyxurirail"))
+        val store = DesktopCustomizationStore(context)
+        val previous = store.load()
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        store.save(DesktopCustomization.Default.copy(displayMode = DesktopDisplayMode.Desktop, lockLandscape = false))
+        try {
+            withMigrationWindow { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity { host = readField(it, "desktopHost") }
+                await("workspace") { onMainValue { host.workspaceStarted && host.windowLayer.width > 0 } }
+                onMain {
+                    for (intro in listOf("壁纸支持", "窗口资源策略", "运行区规则", "材质说明")) {
+                        check(SettingsSearch.find(context, intro, DesktopDisplayMode.Desktop).none { it.anchor == intro })
+                    }
+                    host.addWindow(host.agentApp(), DisplayMode.PlaceholderSurface, "")
+                }
+                val samples = mutableListOf<String>()
+                var first = ""
+                val deadline = SystemClock.uptimeMillis() + 20_000L
+                while (first.isEmpty() && SystemClock.uptimeMillis() < deadline) {
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    onMain {
+                        val panel = host.agentPanels.values.firstOrNull()
+                        if (panel == null) {
+                            if (samples.isEmpty()) samples.add("waiting for panel")
+                            latch.countDown()
+                        } else {
+                            val web = readField<android.webkit.WebView>(panel, "webView")
+                            web.evaluateJavascript("""(function(){
+                              const root=document.documentElement;
+                              if (!document.querySelector('#input')) return 'loading';
+                              return [getComputedStyle(document.body).opacity, root.dataset.prefTheme,
+                                  root.dataset.windowBackdrop, root.dataset.displayMode,
+                                  visualViewport.scale*devicePixelRatio, document.readyState,
+                                  root.hasAttribute('data-opening'), innerWidth].join(',');
+                            })()""") {
+                                val sample = it.trim('"')
+                                if (samples.lastOrNull() != sample) samples.add(sample)
+                                if (sample.startsWith("1,")) first = sample
+                                latch.countDown()
+                            }
+                        }
+                    }
+                    latch.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                    if (first.isEmpty()) SystemClock.sleep(16)
+                }
+                java.io.File(context.filesDir, "rail-hegimi.txt").writeText(samples.joinToString("\n"))
+                check(first.isNotEmpty()) { samples.takeLast(4).joinToString() }
+                val parts = first.split(',')
+                check(parts[1].isNotEmpty() && parts[2] == "builtin" && parts[3] == "Desktop") { first }
+                val profile = GlobalUiScale.profile(context.applicationContext, DesktopDisplayMode.Desktop)
+                assertEquals(profile.densityDpi / 160.0, parts[4].toDouble(), 0.03)
+            }
+        } finally {
+            store.save(previous)
+            prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
+        }
+    }
+
+    @Test
+    fun nyxuriBarVariants() {
+        val context = instrumentation.targetContext
+        assumeTrue(context.packageName.endsWith(".nyxurirail"))
+        val store = DesktopCustomizationStore(context)
+        val previous = store.load()
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        val base = DesktopCustomization.Default.copy(displayMode = DesktopDisplayMode.Desktop, lockLandscape = false)
+        prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        store.save(base)
+        try {
+            withMigrationWindow { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity {
+                    activity = it
+                    host = readField(it, "desktopHost")
+                }
+                fun bar() = readField<DesktopTopBarLayout>(activity, "finderBar")
+                fun task(app: DesktopApp): View? = bar().findViewWithTag("topbar-running-${app.instanceKey}")
+                fun capture(view: View, name: String, height: Int = view.height) {
+                    val bitmap = android.graphics.Bitmap.createBitmap(view.width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bitmap)
+                    canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
+                    view.draw(canvas)
+                    java.io.File(context.filesDir, "rail-$name.png").outputStream().use {
+                        check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    bitmap.recycle()
+                }
+                await("desktop") { onMainValue { host.workspaceStarted && host.windowLayer.width > 0 } }
+                val browser = host.browserApp()
+                val settings = host.settingsApp()
+                onMain {
+                    host.addWindow(settings, DisplayMode.PlaceholderSurface, "")
+                    host.addWindow(browser, DisplayMode.PlaceholderSurface, "")
+                }
+                await("two running apps") { onMainValue {
+                    task(browser)?.isShown == true && task(settings)?.isShown == true && (task(browser)?.width ?: 0) > 0
+                } }
+                onMain { requireNotNull(task(settings)).performClick() }
+                await("task switch") { onMainValue { focusedIdentity(activity) == settings.instanceKey } }
+                onMain { requireNotNull(task(browser)).performClick() }
+                await("browser focused") { onMainValue { focusedIdentity(activity) == browser.instanceKey && host.browserPanels.isNotEmpty() } }
+                val profile = GlobalUiScale.profile(context.applicationContext, DesktopDisplayMode.Desktop)
+                var measured = ""
+                await("browser shell profile") {
+                    val reply = java.util.concurrent.CountDownLatch(1)
+                    onMain {
+                        val shell = readField<WebAppShellHost>(host.browserPanels.values.first(), "shell")
+                        shell.view.evaluateJavascript("""(function() {
+                            const v=window.visualViewport, toolbar=document.querySelector('.browser-toolbar');
+                            if (!toolbar || !window.androidDesktopDisplayProfile || !v) return '';
+                            return [v.width, v.scale * devicePixelRatio, toolbar.offsetHeight, toolbar.scrollWidth, toolbar.clientWidth].join(',');
+                        })()""") {
+                            measured = it.trim('"')
+                            reply.countDown()
+                        }
+                    }
+                    reply.await(1, java.util.concurrent.TimeUnit.SECONDS) && measured.contains(',')
+                }
+                onMain {
+                    val shell = readField<WebAppShellHost>(host.browserPanels.values.first(), "shell")
+                    val metrics = measured.split(',').map(String::toDouble)
+                    val expected = profile.densityDpi / 160.0
+                    java.io.File(context.filesDir, "rail-profile.txt").writeText("viewport,density,height,scrollWidth,clientWidth\n$measured\nwidthPx=${shell.view.width},expected=$expected,textZoom=${shell.view.settings.textZoom}")
+                    capture(shell.view, "browser", minOf(shell.view.height, (320 * expected).roundToInt()))
+                    assertEquals(expected, metrics[1], 0.03)
+                    assertEquals(shell.view.width.toDouble(), metrics[0] * expected, 3.0)
+                    assertTrue(metrics[3] <= metrics[4] + 1)
+                    assertEquals((profile.fontScale * 100).roundToInt(), shell.view.settings.textZoom)
+                }
+                for (style in listOf(DesktopTopBarLayoutStyle.TripleSection, DesktopTopBarLayoutStyle.FullWidth,
+                        DesktopTopBarLayoutStyle.Floating, DesktopTopBarLayoutStyle.Framed)) {
+                    if (style != DesktopTopBarLayoutStyle.TripleSection) {
+                        val widgets = TopBarWidgets(
+                            face = if (style == DesktopTopBarLayoutStyle.Floating) BarFace.Capsule else BarFace.Flat,
+                            modes = mapOf(BarWidget.Network to BarReadout.Always, BarWidget.Bluetooth to BarReadout.Hidden,
+                                BarWidget.Microphone to BarReadout.Icon))
+                        val changed = base.copy(finderLayoutStyle = style, barWidgets = widgets, finderShowBattery = true)
+                        store.save(changed)
+                        assertEquals(widgets, store.load().barWidgets)
+                        onMain { host.applyDesktopCustomization(changed) }
+                    }
+                    await("visible $style") { onMainValue {
+                        val view = bar()
+                        view.layoutStyle == style && view.isShown && view.translationY == 0f && !view.isLayoutRequested &&
+                            task(browser)?.width?.let { it > 0 } == true
+                    } }
+                    onMain {
+                        val view = bar()
+                        val wifi = view.findViewWithTag<View>("topbar-Network")
+                        val bluetooth = view.findViewWithTag<View>("topbar-Bluetooth")
+                        val running = requireNotNull(task(browser))
+                        capture(view, style.name)
+                        assertTrue(running.isShown && wifi.isShown)
+                        assertTrue(abs(view.center.left + view.center.right - view.width - view.paddingLeft + view.paddingRight) <= 2)
+                        assertTrue(view.startPill.right + view.row.left <= view.center.left)
+                        assertTrue(view.controlsPill.left + view.row.left >= view.center.right)
+                        fun centerY(item: View): Int {
+                            val pos = IntArray(2)
+                            item.getLocationInWindow(pos)
+                            return pos[1] + item.height / 2
+                        }
+                        assertTrue(abs(centerY(running) - centerY(wifi)) <= 1)
+                        if (style == DesktopTopBarLayoutStyle.TripleSection) {
+                            check(bluetooth.isShown)
+                            check(view.findViewWithTag<View>("topbar-Performance") == null)
+                            check(view.findViewWithTag<View>("topbar-ControlCenter") == null)
+                        } else {
+                            check(bluetooth == null)
+                            check(wifi.width > wifi.height)
+                        }
+                    }
+                }
+                onMain {
+                    val view = bar()
+                    val width = (400 * view.resources.displayMetrics.density).roundToInt()
+                    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, width, view.measuredHeight)
+                    capture(view, "narrow")
+                    assertTrue(requireNotNull(task(browser)).isShown)
+                    check(view.findViewWithTag<View>("topbar-status-overflow").isShown)
+                    assertTrue(view.controlsPill.left + view.row.left >= view.center.right)
+                }
+            }
+        } finally {
+            store.save(previous)
+            prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
+        }
+    }
+
+    @Test
     fun islandTurnsAndFreeformEntry() {
         val context = instrumentation.targetContext
         assumeTrue(context.packageName.endsWith(".nyxuribar"))

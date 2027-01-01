@@ -225,6 +225,7 @@ class NekoAgentPanel(
         webView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) refreshDisplayProfile()
         }
+        backdrop.sync(contributions.enabled("official-preferences"))
         loadSessions()
         providers.sync()
         configureWebView()
@@ -2588,8 +2589,8 @@ class NekoAgentPanel(
             if (pageReady && webView.width > 0) {
                 postEvent(JSONObject().put("event", "display-profile")
                     .put("displayMode", profile.mode.name)
-                    .put("widthPx", (profile.widthDp * density).roundToInt())
-                    .put("heightPx", (profile.heightDp * density).roundToInt())
+                    .put("widthPx", webView.width)
+                    .put("heightPx", webView.height)
                     .put("widthDp", profile.widthDp).put("heightDp", profile.heightDp)
                     .put("density", density).put("fontScale", profile.fontScale)
                     .put("reducedMotion", AppMotion.reducedMotion(context)))

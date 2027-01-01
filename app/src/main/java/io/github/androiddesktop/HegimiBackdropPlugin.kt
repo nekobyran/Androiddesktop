@@ -58,6 +58,7 @@ internal class HegimiBackdropPlugin(
     private var disposed = false
     private var pendingPick = -1L
     private var imageKey: String? = null
+    private var loading = false
     private var imageTarget: BlurTarget? = null
     private var layer: View? = null
     private var layerTarget: BlurTarget? = null
@@ -88,7 +89,7 @@ internal class HegimiBackdropPlugin(
 
     fun state(): JSONObject {
         val available = source != "none" || desktop != null
-        return JSONObject().put("effect", effect).put("source", source).put("blur", radius)
+        return JSONObject().put("loading", loading).put("effect", effect).put("source", source).put("blur", radius)
             .put("wallpaper", source != "none").put("available", available)
             .put("glassAvailable", available && source != "video" && DesktopLiquidGlass.available)
             .put("revision", prefs.getLong("revision", 0L)).put("active", active == true)
@@ -284,6 +285,7 @@ internal class HegimiBackdropPlugin(
     }
 
     private fun load(key: String) {
+        loading = true
         CoreIoDispatcher.execute {
             try {
                 val bitmap = checkNotNull(if (key == BUILTIN) {
@@ -299,7 +301,11 @@ internal class HegimiBackdropPlugin(
                 }
             } catch (error: Exception) {
                 main.post {
-                    if (enabled && imageKey == key) report("壁纸读取失败，${error.message}", true)
+                    if (enabled && imageKey == key) {
+                        loading = false
+                        changed()
+                        report("壁纸读取失败，${error.message}", true)
+                    }
                 }
             }
         }
@@ -355,6 +361,7 @@ internal class HegimiBackdropPlugin(
         imageTarget?.let { host.removeView(it) }
         imageTarget = null
         imageKey = null
+        loading = false
         thumbnail = null
     }
 }

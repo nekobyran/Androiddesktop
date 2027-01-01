@@ -68,7 +68,7 @@ class WebAppRuntimePanel(
     private var canInstallContainer = false
     private var backendGeneration = 0
     private var requestedShellHeight = 64
-    private var displayProfile = GlobalUiScale.profile(context)
+    private var displayProfile = GlobalUiScale.profile(context.applicationContext)
     private var appliedDisplayProfile: GlobalUiScale.Profile? = null
     private var appliedViewportWidthCss = -1.0
     private var drawerOpen = false
@@ -581,7 +581,7 @@ class WebAppRuntimePanel(
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val nextProfile = GlobalUiScale.profile(context)
+        val nextProfile = GlobalUiScale.profile(context.applicationContext)
         val changed = nextProfile != displayProfile
         displayProfile = nextProfile
         dispatchDisplayProfile(force = changed)

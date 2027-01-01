@@ -58,6 +58,13 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                         return focusedId?.let { windowApps[it]?.label } ?: "Androiddesktop"
                     }
                                     override fun runningAppCount(): Int = niriManager.snapshot().windows.size
+                    override fun spaceIds() = windowManagementState.spaces.orderedIds()
+                    override fun currentSpace() = windowManagementState.spaces.current
+                    override fun activateSpace(id: Int) = switchSpace(id)
+                    override fun closeTask(identity: String) {
+                        val id = windowApps.entries.lastOrNull { it.value.instanceKey == identity }?.key ?: return
+                        removeColumn(id)
+                    }
                     override fun runningApps(): List<DesktopApp> = windowApps.values
                         .filter { it.packageName.isNotBlank() }
                         .distinctBy { it.instanceKey }

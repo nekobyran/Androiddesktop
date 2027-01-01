@@ -132,6 +132,7 @@ internal class WebAppShellHost(
     @SuppressLint("SetJavaScriptEnabled")
     fun start() {
         view.settings.apply {
+            useWideViewPort = true
             javaScriptEnabled = true
             domStorageEnabled = false
             allowFileAccess = false
@@ -205,7 +206,7 @@ internal class WebAppShellHost(
             kotlin.math.abs(viewportWidthCss - appliedViewportWidthCss) < 0.5) return
         appliedDisplayProfile = profile
         appliedViewportWidthCss = viewportWidthCss
-        GlobalUiScale.applyDisplayProfileToWebView(view, profile, viewportWidthCss)
+        GlobalUiScale.applyDisplayProfileToWebView(view, profile, viewportWidthCss, pinScale = true)
     }
 
     private fun dispatchCurrentDisplayProfile(force: Boolean) {
