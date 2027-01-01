@@ -119,6 +119,7 @@ private fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAnc
         }
         val mobile = customization.displayMode == DesktopDisplayMode.Android
         if (mobile) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
             androidLaunchTransitionOverlays.forEach { overlay ->
                 AppMotion.cancel(overlay)
                 rootLayer.removeView(overlay)

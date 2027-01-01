@@ -37,14 +37,16 @@ internal object MobileWindowMotion {
 
         val animation = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = LaunchDurationMs
-            interpolator = MotionTokens.DmsEmphasizedDecel
+            interpolator = MotionTokens.Underdamped
             addUpdateListener {
-                val t = it.animatedValue as Float
+                val scaleProgress = it.animatedValue as Float
+                // Only the size overshoots. Continuing the arc would pull a fullscreen edge offscreen.
+                val t = scaleProgress.coerceAtMost(1f)
                 val inverse = 1f - t
                 val centerX = inverse * inverse * startX + 2f * inverse * t * controlX + t * t * endX
                 val centerY = inverse * inverse * startY + 2f * inverse * t * controlY + t * t * endY
-                val currentWidth = origin.width() + (width - origin.width()) * t
-                val currentHeight = origin.height() + (height - origin.height()) * t
+                val currentWidth = origin.width() + (width - origin.width()) * scaleProgress
+                val currentHeight = origin.height() + (height - origin.height()) * scaleProgress
                 view.scaleX = currentWidth / width
                 view.scaleY = currentHeight / height
                 view.translationX = centerX - currentWidth / 2f - left
