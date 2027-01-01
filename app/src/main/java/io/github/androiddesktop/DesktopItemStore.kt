@@ -491,7 +491,7 @@ class DesktopItemHost(
     /** 移动桌面编辑栏的“小组件”入口由宿主接入组件选择器。 */
     private val onAddMobileWidget: () -> Unit = {},
     /** 桌面模式没有文件夹浮层，由宿主打开对应的文件管理器窗口。 */
-    private val onOpenDesktopFolder: (DesktopItemRecord) -> Unit = {},
+    private val onOpenDesktopFolder: (DesktopItemRecord, View?) -> Unit = { _, _ -> },
     private val onOpenTrash: () -> Unit = {},
     private val onTrashChanged: () -> Unit = {},
     private val onArchiveDesktopFiles: ((List<String>) -> Unit)? = null,
@@ -1382,17 +1382,22 @@ class DesktopItemHost(
 
     private fun buildFolderPreview(folder: DesktopItemRecord, side: Int): View {
         val preview = FrameLayout(context).apply {
-            background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 230),
-                (side * 16 / 56).coerceAtLeast(dp(6)),
-                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 72),
-                dp(1).coerceAtLeast(1),
-            )
+            val surface = Material3Tokens.SurfaceContainerHighest
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    ColorUtils.blendARGB(surface, Material3Tokens.Primary, 0.09f),
+                    ColorUtils.blendARGB(surface, Material3Tokens.SurfaceContainerLow, 0.68f),
+                ),
+            ).apply {
+                cornerRadius = side * 0.27f
+                setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 96))
+            }
             clipToOutline = true
         }
         val children = store.load().filter {
             it.parentFolderId == folder.id && it.kind != DesktopItemKind.Folder && visibleItem(it)
-        }.take(4)
+        }.take(if (side >= dp(44)) 9 else 4)
         if (children.isEmpty()) {
             val glyph = (side * 34 / 56).coerceAtLeast(dp(12))
             preview.addView(ImageView(context).apply {
@@ -1401,25 +1406,21 @@ class DesktopItemHost(
                 imageTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
             }, FrameLayout.LayoutParams(glyph, glyph, Gravity.CENTER))
         } else {
-            // 2x2 缩略图按图标框等比缩放：图标框会随格子变窄，写死 dp 会溢出框外。
-            val mobile = mobileDrag()
-            val size = if (!mobile) (side * 22 / 56).coerceAtLeast(dp(8)) else when (children.size) {
-                1 -> side * 2 / 3
-                2 -> side * 9 / 20
-                else -> side * 21 / 56
-            }
-            val gap = (side * 3 / 56).coerceAtLeast(1)
+            val columns = if (children.size > 4) 3 else min(2, children.size)
+            val rows = (children.size + columns - 1) / columns
+            val gap = (side * 0.055f).roundToInt().coerceAtLeast(1)
+            val inset = (side * if (columns == 1) 0.19f else 0.10f).roundToInt()
+            val size = ((side - inset * 2 - gap * (columns - 1)) / columns).coerceAtLeast(1)
             val step = size + gap
             children.forEachIndexed { index, child ->
-                val row = index / 2
-                val rowSize = if (mobile) min(2, children.size - row * 2) else 2
-                val rows = if (mobile) (children.size + 1) / 2 else 2
+                val row = index / columns
+                val rowSize = min(columns, children.size - row * columns)
                 val image = buildLeafIcon(child).apply { contentDescription = child.title }
                 if (child.kind == DesktopItemKind.App && !store.hasIcon(child.id)) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
                 preview.addView(
                     image,
                     FrameLayout.LayoutParams(size, size).apply {
-                        marginStart = (side - size - (rowSize - 1) * step) / 2 + index % 2 * step
+                        marginStart = (side - size - (rowSize - 1) * step) / 2 + index % columns * step
                         topMargin = (side - size - (rows - 1) * step) / 2 + row * step
                     },
                 )
@@ -2032,7 +2033,10 @@ class DesktopItemHost(
         if (record.id == RecycleBinStore.ICON_ID) return onOpenTrash()
         when (record.kind) {
             DesktopItemKind.Folder -> showFolder(record, anchor)
-            DesktopItemKind.App -> resolveApp(instanceKeyFor(record.packageName, record.userId))?.let { launchApp(it, anchor) }
+            DesktopItemKind.App -> resolveApp(instanceKeyFor(record.packageName, record.userId))?.let {
+                val icon = (itemViews[record.id] as? ViewGroup)?.getChildAt(0)
+                launchApp(it, if (mobileDrag()) icon ?: anchor else anchor)
+            }
             DesktopItemKind.File -> launchFile(requireNotNull(record.filePath), record.title, false)
         }
     }
@@ -2070,7 +2074,7 @@ class DesktopItemHost(
             DesktopItemKind.App, DesktopItemKind.File -> buildList {
                 val isFile = record.kind == DesktopItemKind.File
                 add(KotlinDesignActionMenu.Item(1, context.getString(if (isFile) R.string.desktop_file_reference_open else R.string.desktop_item_open), iconRes = R.drawable.ic_open_24) {
-                    closeFolderOverlay { openRecord(record, record.parentFolderId?.let(itemViews::get) ?: anchor) }
+                    openFromFolderOrDesktop(record, anchor)
                 })
                 if (!isFile && record.userId == android.os.Process.myUid() / 100_000 &&
                     context.packageManager.getLaunchIntentForPackage(record.packageName) != null
@@ -2128,7 +2132,7 @@ class DesktopItemHost(
      * 文件夹里的一个应用磁贴。图标是异步解码的：这里先绑占位图并登记到 folderIconViews，
      * 真实图标进缓存后由 refreshIcons() 按包名回填，不会像以前那样查不到应用就永远停在字母占位图。
      */
-    private fun buildFolderChildTile(child: DesktopItemRecord, folderId: String): View {
+    private fun buildFolderChildTile(child: DesktopItemRecord): View {
         val image = buildLeafIcon(child).apply { contentDescription = child.title }
         if (child.kind == DesktopItemKind.App && !store.hasIcon(child.id)) folderIconViews[image] = instanceKeyFor(child.packageName, child.userId)
         val tile = LinearLayout(context).apply {
@@ -2151,17 +2155,29 @@ class DesktopItemHost(
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         tile.setOnClickListener {
-            currentRecord(child.id)?.let { record -> closeFolderOverlay { openRecord(record, itemViews[folderId] ?: layer) } }
+            currentRecord(child.id)?.let { record -> openFromFolderOrDesktop(record, image) }
         }
         tile.setOnContextClickListener { showItemMenu(child, tile); true }
         tile.setOnLongClickListener { showItemMenu(child, tile); true }
         return tile
     }
 
+    private fun openFromFolderOrDesktop(record: DesktopItemRecord, anchor: View) {
+        if (record.kind == DesktopItemKind.App && activeFolderOverlay != null) {
+            // Resolve the tapped child's bounds before its overlay is detached.
+            val icon = (anchor as? LinearLayout)?.getChildAt(0) ?: anchor
+            openRecord(record, icon)
+            closeFolderOverlay(immediate = true)
+        } else {
+            closeFolderOverlay { openRecord(record, anchor) }
+        }
+    }
+
     private fun showFolder(folder: DesktopItemRecord, anchor: View? = itemViews[folder.id]) {
         val currentFolder = currentRecord(folder.id)?.takeIf { it.kind == DesktopItemKind.Folder } ?: return
         if (!mobileDrag()) {
-            onOpenDesktopFolder(currentFolder)
+            val preview = (itemViews[currentFolder.id] as? ViewGroup)?.getChildAt(0)
+            onOpenDesktopFolder(currentFolder, preview ?: anchor)
             return
         }
         if (isMobileSelectionActive()) return
@@ -2225,7 +2241,7 @@ class DesktopItemHost(
                 }
                 rowChildren.forEach { child ->
                     row.addView(
-                        buildFolderChildTile(child, currentFolder.id),
+                        buildFolderChildTile(child),
                         LinearLayout.LayoutParams(tileWidth, tileHeight),
                     )
                 }
