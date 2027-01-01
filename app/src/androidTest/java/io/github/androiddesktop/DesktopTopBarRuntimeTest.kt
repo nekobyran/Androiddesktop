@@ -255,6 +255,70 @@ class DesktopTopBarRuntimeTest {
         }
     }
 
+    private fun DesktopLiveIsland.tapIsland(fraction: Float) {
+        val island = this
+        val xy = IntArray(2)
+        onMain {
+            island.view.getLocationOnScreen(xy)
+            xy[0] += (island.view.width * fraction).roundToInt()
+            xy[1] += island.view.height / 2
+        }
+        val start = SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val event = android.view.MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                xy[0].toFloat(), xy[1].toFloat(), 0)
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                instrumentation.sendPointerSync(event)
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun islandVolumeTap() = withIslandDesktop { activity, _, controller ->
+        val island = readField<DesktopLiveIsland>(controller, "liveIsland")
+        val bar = readField<View>(activity, "finderBar")
+        await("island ready") { onMainValue {
+            bar.translationY == 0f && island.view.width > 0 && activity.hasWindowFocus()
+        } }
+        onMain {
+            val signals = readField<NyxuriIslandSignals>(island, "signals")
+            signals.javaClass.getDeclaredField("lastVolume").apply { isAccessible = true }.setInt(signals, -1)
+            island.refreshLevels()
+        }
+        await("volume") { onMainValue { readField<View?>(island, "levelValue")?.isShown == true } }
+        island.tapIsland(0.5f)
+        await("volume expanded") { onMainValue {
+            readField<View?>(controller, "dateTimeDashView")?.isShown == true
+        } }
+        onMain { controller.dismissTopBarPanel() }
+        await("closed") { onMainValue { readField<View?>(controller, "dateTimeDashView") == null } }
+    }
+
+    @Test
+    fun islandNotificationTap() = withIslandDesktop { activity, _, controller ->
+        val island = readField<DesktopLiveIsland>(controller, "liveIsland")
+        val bar = readField<View>(activity, "finderBar")
+        await("island ready") { onMainValue {
+            bar.translationY == 0f && island.view.width > 0 && activity.hasWindowFocus()
+        } }
+        onMain {
+            controller.setWorkspaceVisible(false)
+            val now = System.currentTimeMillis()
+            island.update(listOf(DesktopNotificationRepository.Entry("tap", activity.packageName,
+                "Androiddesktop", "下载完成", "项目文件", now, now, now, null))) { true }
+        }
+        await("notice") { onMainValue {
+            readField<View?>(island, "noticeClock")?.isShown == true && readField<View?>(island, "leaving") == null
+        } }
+        island.tapIsland(0.5f)
+        await("notification expanded") { onMainValue {
+            readField<View?>(controller, "dateTimeDashView")?.isShown == true
+        } }
+    }
+
     @Test
     fun segmentedCardMotion() = withIslandDesktop { activity, _, controller ->
         val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
@@ -367,28 +431,9 @@ class DesktopTopBarRuntimeTest {
         await("island ready") { onMainValue {
             bar.translationY == 0f && island.view.width > 0 && activity.hasWindowFocus()
         } }
-        fun tapIsland(fraction: Float) {
-            val xy = IntArray(2)
-            onMain {
-                island.view.getLocationOnScreen(xy)
-                xy[0] += (island.view.width * fraction).roundToInt()
-                xy[1] += island.view.height / 2
-            }
-            val start = SystemClock.uptimeMillis()
-            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-                val event = android.view.MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
-                    xy[0].toFloat(), xy[1].toFloat(), 0)
-                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-                try {
-                    instrumentation.sendPointerSync(event)
-                } finally {
-                    event.recycle()
-                }
-            }
-        }
         var previous: View? = null
         for (edge in listOf(0.015f, 0.985f)) {
-            tapIsland(edge)
+            island.tapIsland(edge)
             await("expanded from $edge") { onMainValue {
                 val current = readField<View?>(controller, "dateTimeDashView")
                 current !== previous && current?.isShown == true && controller.hasOpenTopBarPanel()
@@ -404,7 +449,7 @@ class DesktopTopBarRuntimeTest {
             island.showBrightness(130)
         }
         await("brightness visible") { onMainValue { readField<View?>(island, "levelValue")?.isShown == true } }
-        tapIsland(0.5f)
+        island.tapIsland(0.5f)
         await("expanded island") { onMainValue {
             readField<View?>(controller, "dateTimeDashView")?.let {
                 it !== previous && it.isShown && it.width > 0 && controller.hasOpenTopBarPanel()

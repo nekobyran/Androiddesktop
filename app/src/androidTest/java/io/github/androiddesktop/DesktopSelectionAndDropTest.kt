@@ -76,13 +76,11 @@ class DesktopSelectionAndDropTest {
                 assertTrue(host.dropShortcut(file, 0f, 0f, folder))
                 assertEquals(folder, store.load().single { it.id == file }.parentFolderId)
                 onto(child, other)
-                val merged = store.load().single { it.id == other }.parentFolderId
-                assertNotNull(merged)
-                assertEquals(merged, store.load().single { it.id == child }.parentFolderId)
+                assertNull(store.load().single { it.id == other }.parentFolderId)
+                assertNull(store.load().single { it.id == child }.parentFolderId)
                 onto(file, file2)
-                val docs = store.load().single { it.id == file2 }.parentFolderId
-                assertNotNull(docs)
-                assertEquals(docs, store.load().single { it.id == file }.parentFolderId)
+                assertNull(store.load().single { it.id == file2 }.parentFolderId)
+                assertNull(store.load().single { it.id == file }.parentFolderId)
                 assertTrue(host.switchProfile(DesktopItemStore.PROFILE_MOBILE))
                 val big = store.addFolder("大文件夹", 0, 0)
                 store.resizeFolder(big, FolderSpan(4, 4))
@@ -117,10 +115,12 @@ class DesktopSelectionAndDropTest {
                     setOnContextClickListener { contextClicks++; true }
                     setOnClickListener { clicks++ }
                     addView(View(activity), FrameLayout.LayoutParams(100, 100).apply { leftMargin = 100; topMargin = 100 })
+                    addView(View(activity), FrameLayout.LayoutParams(80, 80).apply { leftMargin = 225; topMargin = 225 })
                 }
                 activity.addContentView(desktop, ViewGroup.LayoutParams(500, 500))
                 val item = desktop.getChildAt(0)
-                DesktopSelectionController(desktop, { mapOf("one" to item) }, { true }) { selected = it }.apply {
+                DesktopSelectionController(desktop, { mapOf("one" to item, "two" to desktop.getChildAt(1)) }, { true }) { selected = it }.apply {
+                    onEmptyLongPress = { _, _ -> contextClicks++ }
                     install(); install()
                 }
             }
@@ -131,7 +131,8 @@ class DesktopSelectionAndDropTest {
             scenario.onActivity {
                 send(desktop, down, MotionEvent.ACTION_MOVE, 240f, 240f)
                 send(desktop, down, MotionEvent.ACTION_UP, 240f, 240f)
-                assertEquals(setOf("one"), selected)
+                assertEquals(setOf("one", "two"), selected)
+                assertEquals(0, contextClicks)
                 assertTrue(desktop.performContextClick())
                 assertEquals(1, contextClicks)
                 val tap = SystemClock.uptimeMillis()
@@ -140,6 +141,83 @@ class DesktopSelectionAndDropTest {
                 assertTrue(selected.isEmpty())
                 assertEquals(1, clicks)
                 (desktop.parent as ViewGroup).removeView(desktop)
+            }
+        }
+    }
+
+    @Test fun desktopMovesOpensAndFilesWithoutMerging() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var host: DesktopItemHost
+            lateinit var store: DesktopItemStore
+            lateinit var layer: FrameLayout
+            lateinit var first: String
+            lateinit var second: String
+            lateinit var file: String
+            lateinit var folder: String
+            var opened: Pair<String, String>? = null
+            val prefix = "drop-" + UUID.randomUUID()
+            val prefs = mutableSetOf<String>()
+            scenario.onActivity { activity ->
+                val isolated = object : ContextWrapper(activity.applicationContext) {
+                    override fun getApplicationContext(): Context = this
+                    override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                        prefs += prefix + name
+                        return super.getSharedPreferences(prefix + name, mode)
+                    }
+                }
+                store = DesktopItemStore(isolated)
+                val apps = listOf(DesktopApp("A", "test.first", "A", ""), DesktopApp("B", "test.second", "B", ""))
+                layer = FrameLayout(activity)
+                activity.addContentView(layer, ViewGroup.LayoutParams(900, 900))
+                host = DesktopItemHost(activity, layer, layer, BlurTarget(activity), BlurTarget(activity), store,
+                    { apps }, { id -> apps.find { it.instanceKey == id } }, { ColorDrawable(Color.BLUE) },
+                    { _, _ -> }, { _, _, _ -> }, activity, gridColumns = { 4 }, gridRows = { 4 },
+                    launchFileWithApp = { path, _, pkg -> opened = path to pkg })
+                host.switchProfile(DesktopItemStore.PROFILE_DESKTOP)
+                first = store.addApp(apps[0], null, 0, 0)
+                second = store.addApp(apps[1], null, 0, 0)
+                file = store.addFile("/test/sample.txt", "sample.txt", null, 0, 0)
+                folder = store.addFolder("Folder", 0, 0)
+                host.refresh(animate = false)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { host.arrange() }
+            SystemClock.sleep(400)
+            fun record(id: String) = store.load().first { it.id == id }
+            fun drag(id: String, to: String) {
+                val source = host.selectionViews().getValue(id)
+                val target = host.selectionViews().getValue(to)
+                val down = SystemClock.uptimeMillis()
+                val dx = target.x - source.x
+                val dy = target.y - source.y
+                send(source, down, MotionEvent.ACTION_DOWN, 0f, 0f)
+                send(source, down, MotionEvent.ACTION_MOVE, dx, dy)
+                assertFalse(host.javaClass.getDeclaredField("dragBlur").apply { isAccessible = true }.getBoolean(host))
+                send(source, down, MotionEvent.ACTION_UP, dx, dy)
+            }
+            scenario.onActivity {
+                val before = record(second)
+                drag(first, second)
+                assertEquals(before.x to before.y, record(first).let { it.x to it.y })
+                assertEquals(1, store.load().count { it.kind == DesktopItemKind.Folder })
+            }
+            SystemClock.sleep(350)
+            scenario.onActivity {
+                val app = host.selectionViews().getValue(second)
+                assertTrue(host.dropShortcut(file, app.x + app.width / 2f, app.y + app.height / 2f))
+                assertEquals("/test/sample.txt" to "test.second", opened)
+                assertNull(record(file).parentFolderId)
+                drag(first, folder)
+            }
+            SystemClock.sleep(400)
+            scenario.onActivity { activity ->
+                assertEquals(folder, record(first).parentFolderId)
+                val view = host.selectionViews().getValue(folder)
+                assertTrue(host.dropShortcut(file, view.x + view.width / 2f, view.y + view.height / 2f))
+                assertEquals(folder, record(file).parentFolderId)
+                assertEquals(1, store.load().count { it.kind == DesktopItemKind.File })
+                (layer.parent as ViewGroup).removeView(layer)
+                prefs.forEach { activity.deleteSharedPreferences(it) }
             }
         }
     }
