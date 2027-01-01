@@ -13,7 +13,8 @@ internal class HostedAppSurface(context: Context) : FrameLayout(context) {
             if (paint != null && paint.alpha != 0 && !paint.bounds.isEmpty) {
                 val save = canvas.save()
                 @Suppress("DEPRECATION")
-                canvas.clipRect(panel.left, panel.top, panel.right, panel.bottom, android.graphics.Region.Op.DIFFERENCE)
+                canvas.clipRect(panel.left.toFloat(), panel.top.toFloat(), panel.right.toFloat(),
+                    panel.bottom.toFloat(), android.graphics.Region.Op.DIFFERENCE)
                 canvas.scale(width.toFloat() / paint.bounds.width(), height.toFloat() / paint.bounds.height())
                 paint.draw(canvas)
                 canvas.restoreToCount(save)
