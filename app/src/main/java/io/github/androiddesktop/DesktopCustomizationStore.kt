@@ -374,6 +374,12 @@ data class DesktopCustomization(
     val overviewPaper: OverviewPaper = OverviewPaper(),
     val corners: Map<DesktopCorner, CornerAction> = DesktopCorner.entries.associateWith { it.defaultAction },
     val windowSnappingEnabled: Boolean = true,
+    val windowPinEnabled: Boolean = true,
+    val windowAspectRatioEnabled: Boolean = true,
+    val windowInteractiveResizePreview: Boolean = true,
+    val windowDensityPreservedOnExpansion: Boolean = true,
+    val windowFastDragTranslation: Boolean = true,
+    val fastWindowRestore: Boolean = true,
     val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val chromeLaunchStyle: DesktopChromeLaunchStyle = DesktopChromeLaunchStyle.Original,
 
@@ -614,6 +620,12 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             }
         },
         windowSnappingEnabled = prefs.getBoolean(PREF_WINDOW_SNAPPING, DesktopCustomization.Default.windowSnappingEnabled),
+        windowPinEnabled = prefs.getBoolean(PREF_WINDOW_PIN_ENABLED, DesktopCustomization.Default.windowPinEnabled),
+        windowAspectRatioEnabled = prefs.getBoolean(PREF_WINDOW_ASPECT_RATIO_ENABLED, DesktopCustomization.Default.windowAspectRatioEnabled),
+        windowInteractiveResizePreview = prefs.getBoolean(PREF_WINDOW_INTERACTIVE_RESIZE_PREVIEW, DesktopCustomization.Default.windowInteractiveResizePreview),
+        windowDensityPreservedOnExpansion = prefs.getBoolean(PREF_WINDOW_DENSITY_PRESERVED_ON_EXPANSION, DesktopCustomization.Default.windowDensityPreservedOnExpansion),
+        windowFastDragTranslation = prefs.getBoolean(PREF_WINDOW_FAST_DRAG_TRANSLATION, DesktopCustomization.Default.windowFastDragTranslation),
+        fastWindowRestore = prefs.getBoolean(PREF_FAST_WINDOW_RESTORE, DesktopCustomization.Default.fastWindowRestore),
         windowTransitionStyle = enumValue(ENUM_WINDOW_TRANSITION_STYLE, PREF_WINDOW_TRANSITION_STYLE, DesktopCustomization.Default.windowTransitionStyle),
         chromeLaunchStyle = enumValue(ENUM_CHROME_LAUNCH_STYLE, PREF_CHROME_LAUNCH_STYLE, DesktopCustomization.Default.chromeLaunchStyle),
         bottomBarEnabled = prefs.getBoolean(PREF_BOTTOM_ENABLED, DesktopCustomization.Default.bottomBarEnabled),
@@ -862,6 +874,12 @@ class DesktopCustomizationStore private constructor(context: Context, private va
                 for ((corner, action) in value.corners) putString("hot_corner_${corner.key}", action.key)
             }
             .putBoolean(PREF_WINDOW_SNAPPING, value.windowSnappingEnabled)
+            .putBoolean(PREF_WINDOW_PIN_ENABLED, value.windowPinEnabled)
+            .putBoolean(PREF_WINDOW_ASPECT_RATIO_ENABLED, value.windowAspectRatioEnabled)
+            .putBoolean(PREF_WINDOW_INTERACTIVE_RESIZE_PREVIEW, value.windowInteractiveResizePreview)
+            .putBoolean(PREF_WINDOW_DENSITY_PRESERVED_ON_EXPANSION, value.windowDensityPreservedOnExpansion)
+            .putBoolean(PREF_WINDOW_FAST_DRAG_TRANSLATION, value.windowFastDragTranslation)
+            .putBoolean(PREF_FAST_WINDOW_RESTORE, value.fastWindowRestore)
             .putString(PREF_WINDOW_TRANSITION_STYLE, value.windowTransitionStyle.name)
             .putString(PREF_CHROME_LAUNCH_STYLE, value.chromeLaunchStyle.name)
             .putBoolean(PREF_BOTTOM_ENABLED, value.bottomBarEnabled)
@@ -1218,6 +1236,12 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         const val PREF_WORKSPACE_AUTO_RETURN = "workspace_auto_back_and_forth"
         const val PREF_OVERVIEW_CORNER = "overview_hot_corner"
         const val PREF_WINDOW_SNAPPING = "window_snapping_enabled"
+        const val PREF_WINDOW_PIN_ENABLED = "window_pin_enabled"
+        const val PREF_WINDOW_ASPECT_RATIO_ENABLED = "window_aspect_ratio_enabled"
+        const val PREF_WINDOW_INTERACTIVE_RESIZE_PREVIEW = "window_interactive_resize_preview"
+        const val PREF_WINDOW_DENSITY_PRESERVED_ON_EXPANSION = "window_density_preserved_on_expansion"
+        const val PREF_WINDOW_FAST_DRAG_TRANSLATION = "window_fast_drag_translation"
+        const val PREF_FAST_WINDOW_RESTORE = "fast_window_restore"
         const val PREF_WINDOW_TRANSITION_STYLE = "window_transition_style"
         const val PREF_CHROME_LAUNCH_STYLE = "chrome_launch_style"
         const val PREF_BOTTOM_ENABLED = "bottom_bar_enabled"

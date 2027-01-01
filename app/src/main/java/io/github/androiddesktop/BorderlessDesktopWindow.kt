@@ -43,6 +43,11 @@ class BorderlessDesktopWindow(
     private val onInputAttempt: ((Int) -> Unit)? = null,
     private val onSecondaryWake: ((Int) -> Unit)? = null,
     private val onPointerHover: ((BorderlessDesktopWindow) -> Boolean)? = null,
+    /** 浮动窗拖动改尺寸开始；内嵌应用窗口据此延后虚拟显示重排，只在松手后提交一次。 */
+    private val onInteractiveResizeStart: (Int) -> Unit = {},
+    private val onInteractiveResizeEnd: (Int) -> Unit = {},
+    /** 开启后拖动只改 translation，松手才提交 LayoutParams，避免逐帧重排整窗内容。 */
+    private val fastDragTranslation: () -> Boolean = { true },
 ) : FrameLayout(context) {
     private val density get() = resources.displayMetrics.density
     private var resizeTrigger = WindowResizeTrigger()
@@ -60,6 +65,35 @@ class BorderlessDesktopWindow(
     internal val canFitMedia get() = freeformEnabled && !fullscreen && !mobileFullscreenActive
     private val minWidthPx get() = dp(if (fitMediaWindow) 48 else 280)
     private val minHeightPx get() = dp(if (fitMediaWindow) 48 else 170)
+    // 比例预设可能小于常规最小尺寸（短横屏上的竖屏比例）。放宽只对当前窗口生效，手动放大后
+    // 逐步恢复常规下限，与 paperfly DesktopSession.remember 的下限规则一致。
+    private var relaxedMinWidthPx = 0
+    private var relaxedMinHeightPx = 0
+    private val effectiveMinWidthPx get() = if (relaxedMinWidthPx in 1 until minWidthPx) relaxedMinWidthPx else minWidthPx
+    private val effectiveMinHeightPx get() = if (relaxedMinHeightPx in 1 until minHeightPx) relaxedMinHeightPx else minHeightPx
+
+    /**
+     * 当前浮动窗口锁定的内容区宽高比（内容宽度 / 内容高度，不含标题栏）。
+     * null 表示自由缩放；由宿主在切换菜单项或窗口不再浮动时更新。
+     */
+    var lockedAspect: Float? = null
+        private set
+
+    fun setLockedAspect(value: Float?) {
+        lockedAspect = value?.takeIf { it.isFinite() && it > 0f }
+    }
+
+    fun relaxMinimumTo(width: Int, height: Int) {
+        if (dialogStyle) return
+        relaxedMinWidthPx = minOf(minWidthPx, width.coerceAtLeast(1))
+        relaxedMinHeightPx = minOf(minHeightPx, height.coerceAtLeast(1))
+    }
+
+    /** 当前生效的最小尺寸，供比例锁定拖拽与宿主布局共用。 */
+    internal fun effectiveMinimum(): IntArray = intArrayOf(effectiveMinWidthPx, effectiveMinHeightPx)
+
+    /** 常规最小尺寸（不含比例预设带来的临时放宽），供比例预设重新拟合时使用。 */
+    internal fun defaultMinimum(): IntArray = intArrayOf(minWidthPx, minHeightPx)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var appRadiusDp = DesktopShape.RADIUS_DP
     internal var updateBackdrop: ((DesktopCustomization) -> Unit)? = null
@@ -182,6 +216,7 @@ class BorderlessDesktopWindow(
     private var handleStartLeft = 0
     private var handleStartTop = 0
     private var handleMoved = false
+    private var dragPreviewBounds: Rect? = null
     internal var tiledMove: NiriTileDrag? = null
     private var tiledPress = false
     private var ignoreHandle = false
@@ -551,10 +586,10 @@ class BorderlessDesktopWindow(
     fun constrainedWindowBounds(bounds: Rect): Rect {
         val parentWidth = (parent as? View)?.width ?: 0
         val parentHeight = (parent as? View)?.height ?: 0
-        val width = bounds.width().coerceAtLeast(minWidthPx).let {
+        val width = bounds.width().coerceAtLeast(effectiveMinWidthPx).let {
             if (parentWidth > 0) it.coerceAtMost(parentWidth) else it
         }
-        val height = bounds.height().coerceAtLeast(minHeightPx).let {
+        val height = bounds.height().coerceAtLeast(effectiveMinHeightPx).let {
             if (parentHeight > 0) it.coerceAtMost(parentHeight) else it
         }
         val maxLeft = (parentWidth - width).coerceAtLeast(0)
@@ -565,6 +600,7 @@ class BorderlessDesktopWindow(
     }
 
     fun applyWindowBounds(bounds: Rect, notify: Boolean = true) {
+        commitDragPreview()
         val constrained = constrainedWindowBounds(bounds)
         val existing = layoutParams as? FrameLayout.LayoutParams
         if (existing != null &&
@@ -580,10 +616,16 @@ class BorderlessDesktopWindow(
         params.leftMargin = constrained.left
         params.topMargin = constrained.top
         layoutParams = params
+        // 手动放大后逐步恢复常规下限；比例预设先放宽再提交，因此这里只会保留不高于默认值的结果。
+        if (!dialogStyle) {
+            relaxedMinWidthPx = minOf(minWidthPx, constrained.width())
+            relaxedMinHeightPx = minOf(minHeightPx, constrained.height())
+        }
         if (notify) notifyBoundsChanged()
     }
 
     fun applyWindowPosition(left: Int, top: Int, notify: Boolean = true) {
+        commitDragPreview()
         val params = layoutParams as? FrameLayout.LayoutParams ?: return
         val parentView = parent as? View ?: return
         val bounds = currentBounds()
@@ -591,6 +633,43 @@ class BorderlessDesktopWindow(
         params.topMargin = top.coerceIn(0, (parentView.height - bounds.height()).coerceAtLeast(0))
         layoutParams = params
         if (notify) notifyBoundsChanged()
+    }
+
+    /**
+     * Handle drag: reuse the already rasterized window while moving. Only a
+     * single layout pass is requested on release instead of one per touch move.
+     */
+    private fun moveWindowFromHandle(left: Int, top: Int) {
+        if (!fastDragTranslation()) {
+            commitDragPreview()
+            applyWindowPosition(left, top)
+            return
+        }
+        val params = layoutParams as? FrameLayout.LayoutParams ?: return
+        val parentView = parent as? View ?: return
+        val bounds = currentBounds()
+        val targetLeft = left.coerceIn(0, (parentView.width - bounds.width()).coerceAtLeast(0))
+        val targetTop = top.coerceIn(0, (parentView.height - bounds.height()).coerceAtLeast(0))
+        translationX = (targetLeft - params.leftMargin).toFloat()
+        translationY = (targetTop - params.topMargin).toFloat()
+        val target = dragPreviewBounds ?: Rect()
+        target.set(targetLeft, targetTop, targetLeft + bounds.width(), targetTop + bounds.height())
+        dragPreviewBounds = target
+        onBoundsChanged(windowId, Rect(target))
+    }
+
+    private fun commitDragPreview(): Boolean {
+        val target = dragPreviewBounds ?: return false
+        val params = layoutParams as? FrameLayout.LayoutParams ?: return false
+        dragPreviewBounds = null
+        translationX = 0f
+        translationY = 0f
+        if (params.leftMargin != target.left || params.topMargin != target.top) {
+            params.leftMargin = target.left
+            params.topMargin = target.top
+            layoutParams = params
+        }
+        return true
     }
 
     fun currentBounds(): Rect {
@@ -669,6 +748,7 @@ class BorderlessDesktopWindow(
         if (freeformEnabled == value) return
         pendingResizeEdges = 0
         freeformEnabled = value
+        if (!value) setLockedAspect(null)
         onFloatingChanged?.invoke(value)
         resizeEdges = 0
         invalidate()
@@ -825,6 +905,7 @@ class BorderlessDesktopWindow(
                 hideResizeHud()
                 Log.i("AndroiddesktopWindow", "resizeFinish id=$windowId bounds=${currentBounds().flattenToString()} freeform=$freeformEnabled")
                 onResizeFinished(windowId, currentBounds())
+                onInteractiveResizeEnd(windowId)
                 return true
             }
         }
@@ -842,6 +923,7 @@ class BorderlessDesktopWindow(
         resizeEdges = pendingResizeEdges
         pendingResizeEdges = 0
         Log.i("AndroiddesktopWindow", "resizeStart id=$windowId edges=$resizeEdges bounds=${resizeStartBounds.flattenToString()} freeform=$freeformEnabled")
+        onInteractiveResizeStart(windowId)
         showResizeHud()
         dismissActionMenu()
         parent?.requestDisallowInterceptTouchEvent(true)
@@ -853,6 +935,7 @@ class BorderlessDesktopWindow(
         removeCallbacks(openHeldMenu)
         heldAnchor = null
         tiledMove?.detach(this)
+        commitDragPreview()
         dismissActionMenu()
         resizeHud.animate().cancel()
         super.onDetachedFromWindow()
@@ -898,7 +981,7 @@ class BorderlessDesktopWindow(
                 } else if (handleMoved && freeformEnabled) {
                     val left = handleStartLeft + dx.roundToInt()
                     val top = handleStartTop + dy.roundToInt()
-                    applyWindowPosition(left, top)
+                    moveWindowFromHandle(left, top)
                 }
                 return true
             }
@@ -910,6 +993,7 @@ class BorderlessDesktopWindow(
                 } else if (tiledPress) {
                     tiledMove?.drop(this, event.rawX, event.rawY)
                 } else {
+                    commitDragPreview()
                     notifyBoundsChanged()
                     onMoveFinished(windowId, currentBounds())
                 }
@@ -918,6 +1002,7 @@ class BorderlessDesktopWindow(
             MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (tiledPress) tiledMove?.cancel()
+                if (commitDragPreview()) notifyBoundsChanged()
                 return true
             }
         }
@@ -994,8 +1079,31 @@ class BorderlessDesktopWindow(
 
     private fun resizeFromPointer(rawX: Float, rawY: Float) {
         val parentView = parent as? View ?: return
+        val aspect = lockedAspect
+        if (aspect != null && aspect > 0f && parentView.width > 0 && parentView.height > 0) {
+            // 比例锁定：把指针位移投影到内容区比例对角线，参考 paperfly DesktopSession.dragLocked。
+            val frame = FloatingWindowGeometry.Frame(
+                bounds = FloatingWindowGeometry.Bounds(
+                    resizeStartBounds.left, resizeStartBounds.top,
+                    resizeStartBounds.width(), resizeStartBounds.height(),
+                ),
+                chromePx = contentTopInsetPx(),
+                parentWidth = parentView.width,
+                parentHeight = parentView.height,
+                minWidthPx = effectiveMinWidthPx,
+                minHeightPx = effectiveMinHeightPx,
+            )
+            val resized = FloatingWindowGeometry.lockedResize(
+                frame, resizeEdges, rawX - resizeDownRawX, rawY - resizeDownRawY, aspect,
+            )
+            applyWindowBounds(Rect(resized.left, resized.top, resized.right, resized.bottom))
+            onUserResize(windowId, resized.width, (resized.height - contentTopInsetPx()).coerceAtLeast(1))
+            return
+        }
         val dx = (rawX - resizeDownRawX).roundToInt()
         val dy = (rawY - resizeDownRawY).roundToInt()
+        val limitWidth = effectiveMinWidthPx
+        val limitHeight = effectiveMinHeightPx
         var left = resizeStartBounds.left
         var top = resizeStartBounds.top
         var right = resizeStartBounds.right
@@ -1005,24 +1113,24 @@ class BorderlessDesktopWindow(
         if (resizeEdges and EDGE_RIGHT != 0) right += dx
         if (resizeEdges and EDGE_TOP != 0) top += dy
         if (resizeEdges and EDGE_BOTTOM != 0) bottom += dy
-        if (right - left < minWidthPx) {
-            if (resizeEdges and EDGE_LEFT != 0) left = right - minWidthPx else right = left + minWidthPx
+        if (right - left < limitWidth) {
+            if (resizeEdges and EDGE_LEFT != 0) left = right - limitWidth else right = left + limitWidth
         }
-        if (bottom - top < minHeightPx) {
-            if (resizeEdges and EDGE_TOP != 0) top = bottom - minHeightPx else bottom = top + minHeightPx
+        if (bottom - top < limitHeight) {
+            if (resizeEdges and EDGE_TOP != 0) top = bottom - limitHeight else bottom = top + limitHeight
         }
 
         left = left.coerceAtLeast(0)
         top = top.coerceAtLeast(0)
         right = right.coerceAtMost(parentView.width)
         bottom = bottom.coerceAtMost(parentView.height)
-        if (right - left < minWidthPx) {
-            if (resizeEdges and EDGE_LEFT != 0) left = (right - minWidthPx).coerceAtLeast(0)
-            else right = (left + minWidthPx).coerceAtMost(parentView.width)
+        if (right - left < limitWidth) {
+            if (resizeEdges and EDGE_LEFT != 0) left = (right - limitWidth).coerceAtLeast(0)
+            else right = (left + limitWidth).coerceAtMost(parentView.width)
         }
-        if (bottom - top < minHeightPx) {
-            if (resizeEdges and EDGE_TOP != 0) top = (bottom - minHeightPx).coerceAtLeast(0)
-            else bottom = (top + minHeightPx).coerceAtMost(parentView.height)
+        if (bottom - top < limitHeight) {
+            if (resizeEdges and EDGE_TOP != 0) top = (bottom - limitHeight).coerceAtLeast(0)
+            else bottom = (top + limitHeight).coerceAtMost(parentView.height)
         }
         applyWindowBounds(Rect(left, top, right, bottom))
         onUserResize(windowId, right - left, (bottom - top - contentTopInsetPx()).coerceAtLeast(1))

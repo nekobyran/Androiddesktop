@@ -584,6 +584,8 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 wirelessGuidePanel?.refreshStatus()
             }
             if (restored != null) embedded.adoptSurface(restored.info, restored.portrait)
+            embedded.setDensityPreservationEnabled(customization.windowDensityPreservedOnExpansion)
+            embedded.fastWindowRestore = customization.fastWindowRestore
             embeddedSessions[window.id] = embedded
             embedded.configureStartup(this@buildColumnView, window.id)
             surface.addView(
@@ -830,6 +832,11 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
             }
             finishWindowResize(windowId)
         },
+        onInteractiveResizeStart = { windowId ->
+            if (customization.windowInteractiveResizePreview) embeddedSessions[windowId]?.beginInteractiveResize()
+        },
+        onInteractiveResizeEnd = { windowId -> embeddedSessions[windowId]?.endInteractiveResize() },
+        fastDragTranslation = { customization.windowFastDragTranslation },
         onUserResize = { windowId, width, height -> remoteHostViews[windowId]?.requestRemoteResize(width, height) },
         edgeResizeAllowed = ::edgeResizeAllowed,
         windowActionItems = ::buildWindowActionItems,

@@ -20,6 +20,8 @@ internal class DesktopActivityWindowsState {
     var pendingWorkspaceOpeningWindowId: Int? = null
     val fullscreenTransitions = mutableMapOf<Int, Int>()
     var fullscreenTransitionSequence = 0
+    /** 置顶显示（始终绘制在普通浮动窗口之上）的窗口；只影响绘制层级，不改变焦点归属。 */
+    val pinnedWindows = mutableSetOf<Int>()
 }
 
 internal fun MainActivity.DesktopHost.buildWindowWorkspace(): View {
@@ -203,6 +205,8 @@ internal fun MainActivity.DesktopHost.minimizeWindow(id: Int) {
     with(hostActivity) {
         if (id in closingWindowIds) return
         val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
+        // 置顶随最小化取消；还原后需要重新置顶。
+        windowManagementState.pinnedWindows.remove(id)
         if (!minimizedWindowIds.add(id)) return
         if (dockPreviewWindowId == id) hideDockWindowPreview()
         val generation = NiriWindowMotion.cancelWindowMotion(frame)
@@ -535,6 +539,7 @@ internal fun MainActivity.DesktopHost.removeColumnImmediate(id: Int) {
             closingWindowIds.remove(id)
             fullscreenRestoreBounds.remove(id)
             fullscreenTransitions.remove(id)
+            windowManagementState.pinnedWindows.remove(id)
             filePickerDialogs.remove(id)
             desktopDialogDismissCallbacks.remove(id)?.invoke()
             refreshDockApps()
@@ -754,11 +759,26 @@ private fun MainActivity.DesktopHost.applyWindowStacking(state: NiriWorkspaceSta
             it.windowId !in minimizedWindowIds && it.windowId !in closingWindowIds &&
                 columnViews[it.windowId]?.visibility == View.VISIBLE
         }
-        val ordinary = visible.filterNot { it.app.packageName.startsWith(internalDialogPackagePrefix) }
-        val dialogs = visible.filter { it.app.packageName.startsWith(internalDialogPackagePrefix) }
-        val ordered = (ordinary.filterNot { it.focused } + ordinary.filter { it.focused } +
-            dialogs.filterNot { it.focused } + dialogs.filter { it.focused })
-            .mapNotNull { columnViews[it.windowId] }
+        // 置顶只对仍是浮动状态的普通窗口有效：切回平铺、铺满边缘或关闭后自动取消。
+        val floatingIds = state.windows
+            .filter { it.floating && !it.maximizedToEdges && it.windowId !in closingWindowIds }
+            .mapTo(HashSet()) { it.windowId }
+        val pins = windowManagementState.pinnedWindows
+        if (customization.windowPinEnabled) pins.retainAll(floatingIds) else pins.clear()
+        if (!customization.windowAspectRatioEnabled) {
+            columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.setLockedAspect(null) }
+        }
+        val entries = visible.map { window ->
+            val frame = columnViews[window.windowId] as? BorderlessDesktopWindow
+            WindowStackOrder.Entry(
+                id = window.windowId,
+                focused = window.focused,
+                dialog = window.app.packageName.startsWith(internalDialogPackagePrefix),
+                fullscreen = frame?.fullscreen == true,
+                pinned = window.windowId in pins,
+            )
+        }
+        val ordered = WindowStackOrder.order(entries).mapNotNull { columnViews[it] }
         val hasFullscreen = ordered.any { it is BorderlessDesktopWindow && it.fullscreen }
         embeddedSessions.forEach { (id, output) ->
             output.setOverlapSurface(hasFullscreen && id == state.focusedWindowId)
@@ -984,6 +1004,12 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
         val moveActionsEnabled = window != null &&
             (columnViews[windowId] as? BorderlessDesktopWindow)?.fullscreen != true
         val tiledActionsEnabled = moveActionsEnabled && window?.floating == false
+        val frame = columnViews[windowId] as? BorderlessDesktopWindow
+        // 置顶与内容比例只对普通浮动窗口开放；内部对话框保持原有模态层级。
+        val windowOpsEnabled = window != null && frame?.canFitMedia == true && window.floating && !window.maximizedToEdges &&
+            !window.app.packageName.startsWith(internalDialogPackagePrefix)
+        val pinned = windowId in windowManagementState.pinnedWindows
+        val aspectLocked = frame?.lockedAspect != null
 
         fun actionItem(
             action: DesktopShortcutAction,
@@ -1142,7 +1168,137 @@ internal fun MainActivity.DesktopHost.buildWindowActionItems(windowId: Int): Lis
                 iconRes = R.drawable.ic_fullscreen_24,
             ),
             actionItem(DesktopShortcutAction.ToggleFloating).copy(groupId = 5),
+        ) + buildList {
+            if (customization.windowPinEnabled) {
+                add(
+                    KotlinDesignActionMenu.Item(
+                        id = 31_001,
+                        label = desktopText(if (pinned) "取消置顶" else "置顶显示"),
+                        groupId = 6,
+                        iconRes = R.drawable.ic_pin_24,
+                        enabled = windowOpsEnabled,
+                        onInvoke = { toggleWindowPinned(windowId) },
+                    ),
+                )
+            }
+            if (customization.windowAspectRatioEnabled) {
+                add(
+                    KotlinDesignActionMenu.Item(
+                        id = 31_002,
+                        label = desktopText("窗口比例"),
+                        groupId = 6,
+                        iconRes = R.drawable.ic_crop_24,
+                        enabled = windowOpsEnabled,
+                        children = buildList {
+                            WINDOW_ASPECT_PRESETS.forEachIndexed { index, (label, ratio) ->
+                                add(
+                                    KotlinDesignActionMenu.Item(
+                                        id = 32_100 + index,
+                                        label = label,
+                                        groupId = 6,
+                                        onInvoke = { applyWindowAspectPreset(windowId, ratio) },
+                                    ),
+                                )
+                            }
+                            add(
+                                KotlinDesignActionMenu.Item(
+                                    id = 32_200,
+                                    label = desktopText(if (aspectLocked) "解除比例锁定" else "锁定当前比例"),
+                                    groupId = 7,
+                                    iconRes = R.drawable.ic_lock_24,
+                                    onInvoke = { toggleWindowAspectLock(windowId) },
+                                ),
+                            )
+                        },
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/** 浮动窗口的比例预设，参考 paperfly-stage 的 PC 多窗口比例菜单。 */
+private val WINDOW_ASPECT_PRESETS = listOf(
+    "9:16" to 9f / 16f,
+    "3:4" to 3f / 4f,
+    "1:1" to 1f,
+    "4:3" to 4f / 3f,
+    "16:9" to 16f / 9f,
+)
+
+private fun MainActivity.DesktopHost.floatingWindowForAction(windowId: Int): Pair<NiriWindowState, BorderlessDesktopWindow>? {
+    with(hostActivity) {
+        val frame = columnViews[windowId] as? BorderlessDesktopWindow ?: return null
+        if (!frame.canFitMedia || windowId in minimizedWindowIds || windowId in closingWindowIds) return null
+        val window = niriManager.snapshot().windows.firstOrNull { it.windowId == windowId } ?: return null
+        if (!window.floating || window.maximizedToEdges ||
+            window.app.packageName.startsWith(internalDialogPackagePrefix)
+        ) return null
+        return window to frame
+    }
+}
+
+/**
+ * 置顶显示：只改变绘制层级，不改变键盘焦点；最小化、关闭或退出浮动时自动取消。
+ * 思路来自 paperfly-stage v2.3.0 的 DesktopSession.togglePin。
+ */
+internal fun MainActivity.DesktopHost.toggleWindowPinned(windowId: Int) {
+    with(hostActivity) {
+        if (!customization.windowPinEnabled) return
+        floatingWindowForAction(windowId) ?: return
+        val pins = windowManagementState.pinnedWindows
+        if (!pins.remove(windowId)) pins.add(windowId)
+        // 指针聚焦的未抬升优化会跳过重排，这里显式请求一次层级结算。
+        windowManagementState.pointer.unraised = null
+        applyWindowStacking(niriManager.snapshot())
+    }
+}
+
+private fun MainActivity.DesktopHost.floatingGeometry(
+    window: NiriWindowState,
+    frame: BorderlessDesktopWindow,
+    minimum: IntArray = frame.effectiveMinimum(),
+): FloatingWindowGeometry.Frame {
+    val bounds = frame.currentBounds()
+    val parent = frame.parent as? View
+    return FloatingWindowGeometry.Frame(
+        bounds = FloatingWindowGeometry.Bounds(bounds.left, bounds.top, bounds.width(), bounds.height()),
+        chromePx = frame.contentTopInsetPx(),
+        parentWidth = parent?.width ?: window.bounds.width().coerceAtLeast(bounds.width()),
+        parentHeight = parent?.height ?: window.bounds.height().coerceAtLeast(bounds.height()),
+        minWidthPx = minimum[0],
+        minHeightPx = minimum[1],
+    )
+}
+
+/** 按预设比例适配浮动窗口：保留内容区中心与面积，短屏可放宽该窗的最小尺寸。 */
+internal fun MainActivity.DesktopHost.applyWindowAspectPreset(windowId: Int, aspect: Float) {
+    with(hostActivity) {
+        if (!customization.windowAspectRatioEnabled) return
+        val (window, frame) = floatingWindowForAction(windowId) ?: return
+        // 预设重新按常规下限拟合；放不进工作区时再放宽该窗下限（paperfly applyAspect 先复位下限再 fitAspect）。
+        val fitted = FloatingWindowGeometry.presetBounds(
+            floatingGeometry(window, frame, frame.defaultMinimum()), aspect,
         )
+        frame.relaxMinimumTo(fitted.width, fitted.height)
+        if (frame.lockedAspect != null) {
+            frame.setLockedAspect(FloatingWindowGeometry.contentAspect(fitted, frame.contentTopInsetPx()))
+        }
+        frame.applyWindowBounds(Rect(fitted.left, fitted.top, fitted.right, fitted.bottom))
+    }
+}
+
+/** 锁定/解除当前内容区比例：锁定时拖动边角按比例等比缩放。 */
+internal fun MainActivity.DesktopHost.toggleWindowAspectLock(windowId: Int) {
+    with(hostActivity) {
+        if (!customization.windowAspectRatioEnabled) return
+        val (window, frame) = floatingWindowForAction(windowId) ?: return
+        if (frame.lockedAspect != null) {
+            frame.setLockedAspect(null)
+        } else {
+            val geometry = floatingGeometry(window, frame)
+            frame.setLockedAspect(FloatingWindowGeometry.contentAspect(geometry.bounds, geometry.chromePx))
+        }
     }
 }
 

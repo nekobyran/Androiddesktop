@@ -71,7 +71,7 @@ internal object SettingsSearch {
         ),
         Category.Desktop to listOf(
             "桌面显示模式", "Android 应用启动方式", "领航工作台", "双击打开",
-            "启用窗口吸附", "应用小组件…",
+            "启用窗口吸附", "窗口置顶", "窗口比例", "拖动时静态预览", "扩张时保留内容密度", "拖动时轻量位移", "优先恢复窗口画面", "应用小组件…",
             "桌面每行图标", "桌面每屏行数", "后台桌面会话",
         ),
         Category.TopBar to listOf(
@@ -370,7 +370,7 @@ internal object SettingsSearch {
                 if (mode == DesktopDisplayMode.Desktop) {
                     if (label in listOf("应用窗口顶栏", "Android 应用启动方式") || label.startsWith("移动模式 ")) continue
                 } else {
-                    if (label in listOf("领航工作台", "后台桌面会话", "启用窗口吸附", "自动隐藏系统顶栏", "锁定横屏") ||
+                    if (label in listOf("领航工作台", "后台桌面会话", "启用窗口吸附", "窗口置顶", "窗口比例", "拖动时静态预览", "扩张时保留内容密度", "拖动时轻量位移", "优先恢复窗口画面", "自动隐藏系统顶栏", "锁定横屏") ||
                         label.startsWith("Windows 桌面 ")) continue
                     if (page == Category.Window && label in desktopWindowLabels) continue
                     if (page == Category.Account && (label == "热角" || DesktopCorner.entries.any { it.label == label })) continue

@@ -1184,6 +1184,19 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyWindowRegions(updated) }
                 if (previous.copy(resizeTrigger = updated.resizeTrigger) == updated) return
             }
+            if (previous.windowPinEnabled && !updated.windowPinEnabled) windowManagementState.pinnedWindows.clear()
+            if (previous.windowAspectRatioEnabled && !updated.windowAspectRatioEnabled) {
+                columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.setLockedAspect(null) }
+            }
+            if (previous.windowInteractiveResizePreview && !updated.windowInteractiveResizePreview) {
+                embeddedSessions.values.forEach { it.endInteractiveResize() }
+            }
+            if (previous.windowDensityPreservedOnExpansion != updated.windowDensityPreservedOnExpansion) {
+                embeddedSessions.values.forEach { it.setDensityPreservationEnabled(updated.windowDensityPreservedOnExpansion) }
+            }
+            if (previous.fastWindowRestore != updated.fastWindowRestore) {
+                embeddedSessions.values.forEach { it.fastWindowRestore = updated.fastWindowRestore }
+            }
             windowManagementState.spaces.setLeadingEmpty(updated.workspaceAboveFirst)
             if (!updated.workbenchEnabled && previous.workbenchEnabled) voyageWorkbench?.close()
             if (previous.desktopCardsEnabled != updated.desktopCardsEnabled && isDesktopWidgetLayerInitialized) {

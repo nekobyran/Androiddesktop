@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
-import android.graphics.Paint
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -121,6 +120,25 @@ class EmbeddedAppSurfaceView(
         return minOf(sessionDensityDpi, shortEdge * 160 / targetDp).coerceIn(80, 1000)
     }
 
+    private fun resizedDensity(previous: PrivilegedCoreClient.TrustedDisplayInfo, width: Int, height: Int): Int =
+        if (!preserveDensityOnExpansion) {
+            fittedDensity(width, height)
+        } else {
+            DisplayDensityPolicy.preservingOnExpansion(
+                previous.width,
+                previous.height,
+                previous.densityDpi,
+                width,
+                height,
+                fittedDensity(width, height),
+            )
+        }
+
+    /** 设置项变化时由宿主同步；新建窗口创建后也会立即写入当前设置值。 */
+    internal fun setDensityPreservationEnabled(enabled: Boolean) {
+        preserveDensityOnExpansion = enabled
+    }
+
     private val output = EmbeddedDisplayOutput.create(
         context,
         object : EmbeddedDisplayOutput.Listener {
@@ -172,10 +190,15 @@ class EmbeddedAppSurfaceView(
     private var resizeRunnable: Runnable? = null
     /** Size-change request time that the latency metrics measure from. */
     private var resizeRequestNanos = 0L
-    /** 50 ms fast path: cached frame shown over the surface until the resize lands. */
-    private var resizeSnapshotShown = false
-    private var resizeSnapshotCoreDone = false
-    private var resizeSnapshotTimeout: Runnable? = null
+    @Volatile private var preserveDensityOnExpansion = true
+    private val resizeOverlay = EmbeddedResizeOverlay(
+        mainHandler, launchPlaceholder, snapshotView, launchIconView, frameCache,
+        confirmed = { !released && hasConfirmedSurface() },
+        cancelFrame = {
+            output.pendingTextureResize = null
+            decoder?.cancelResizeFrame()
+        },
+    )
     @Volatile private var coreRecoveryAttempted = false
     private var sessionInfo: PrivilegedCoreClient.TrustedDisplayInfo? = null
 
@@ -350,9 +373,6 @@ class EmbeddedAppSurfaceView(
     fun releaseSession() {
         if (released) return
         released = true
-        resizeSnapshotTimeout?.let(mainHandler::removeCallbacks)
-        resizeSnapshotTimeout = null
-        resizeSnapshotShown = false
         frameCache.unbind(snapshotView)
         stopActiveSession(permanent = true)
         output.release()
@@ -860,15 +880,61 @@ class EmbeddedAppSurfaceView(
     internal fun deferGridResize() {
         if (sessionInfo?.codec != "surface") return
         gridRevision++
+        clearQueuedResize()
+        gridResizeAfter = SystemClock.uptimeMillis() + if (fastWindowRestore) 180L else 680L
+    }
+
+    internal var fastWindowRestore = true
+    private var restoreBeforeResize = -1L
+
+    private fun clearQueuedResize() {
         coldStart.cancelGridResize()
-        // Under pressure Android can deliver successive opens half a second
-        // apart. Reconfiguring between them can tear down an app mid-launch.
-        gridResizeAfter = SystemClock.uptimeMillis() + 680L
         resizeRunnable?.let(output.view::removeCallbacks)
         resizeRunnable = null
+        gridResizeAfter = 0L
+        resizeRequestNanos = 0L
+    }
+
+    private fun prioritizeCurrentSize() {
+        clearQueuedResize()
+        val size = requestedSize()
+        scheduleTrustedResize(size[0], size[1])
+    }
+
+    internal fun beginInteractiveResize() {
+        if (released || resizeOverlay.dragging) return
+        clearQueuedResize()
+        resizeOverlay.begin(sessionInfo != null && launchAccepted && foregroundRequested && !frozen && !renderingSuspended)
+    }
+
+    internal fun endInteractiveResize() {
+        if (!resizeOverlay.dragging) return
+        resizeOverlay.end()
+        // 松手后等布局提供最终尺寸，已有请求完成时也会按最新尺寸重新调度。
+        output.view.post {
+            if (released || resizeOverlay.dragging) return@post
+            val info = sessionInfo
+            val size = requestedSize()
+            if (info == null || !launchAccepted || !foregroundRequested || renderingSuspended ||
+                frozen || size[0] <= 0 || size[1] <= 0
+            ) {
+                resizeOverlay.hide()
+                return@post
+            }
+            val (width, height) = resolution.plan(info, size[0], size[1])
+            if (!resolution.requiresResize(info, width, height)) {
+                resizeOverlay.hide()
+                return@post
+            }
+            if (!resizeInFlight && resizeRunnable == null) {
+                gridResizeAfter = 0L
+                scheduleTrustedResize(size[0], size[1])
+            }
+        }
     }
 
     private fun scheduleTrustedResize(viewWidth: Int, viewHeight: Int) {
+        if (resizeOverlay.dragging || restoreBeforeResize == renderingGeneration || viewWidth <= 0 || viewHeight <= 0) return
         if (renderingSuspended || resizeRunnable != null || resizeInFlight) return
         val info = sessionInfo ?: return
         if (released || !launchAccepted || !foregroundRequested) return
@@ -880,10 +946,11 @@ class EmbeddedAppSurfaceView(
             if (released || renderingSuspended || sessionInfo?.displayId != info.displayId) return@Runnable
             gridResizeAfter = 0L
             val latest = requestedSize()
+            if (latest[0] <= 0 || latest[1] <= 0 || resizeOverlay.dragging || restoreBeforeResize == renderingGeneration) return@Runnable
             val latestPlan = resolution.plan(info, latest[0], latest[1])
             resizeTrustedSession(latestPlan[0], latestPlan[1])
         }
-        val wait = gridResizeAfter - SystemClock.uptimeMillis()
+        val wait = if (fastWindowRestore && windowFocused) 0L else gridResizeAfter - SystemClock.uptimeMillis()
         if (wait > 0L) {
             val enqueue = Runnable { coldStart.queueGridResize(task) }
             resizeRunnable = enqueue
@@ -919,12 +986,23 @@ class EmbeddedAppSurfaceView(
         }
         // 50 ms perceived resize: the last confirmed frame already covers the new bounds, so the
         // window never flashes stale-size or black content while the core rebuilds the encoder.
-        if (!directAttached) showResizeSnapshot()
+        if (!directAttached) resizeOverlay.show()
+        val frameEpoch = decoderGeneration
+        val gate = if (fastWindowRestore && resizeOverlay.shown && (decoder != null || (directAttached && output.sameLayer))) {
+            ResizeFrameGate {
+                if (!released && frameEpoch == decoderGeneration) resizeOverlay.hide()
+            }
+        } else null
+        resizeOverlay.coreDone = false
+        if (gate != null) {
+            if (directAttached) output.pendingTextureResize = gate
+            else decoder?.awaitResizeFrame(requestedWidth, requestedHeight, gate)
+        }
         if (requestNanos > 0L) {
             // Perceived resize ends when the cached-frame overlay is presented, not when the
             // encoder finishes: the vsync timestamp of the next frame is the honest measure.
             android.view.Choreographer.getInstance().postFrameCallback { frameNanos ->
-                if (!released && resizeSnapshotShown) {
+                if (!released && resizeOverlay.shown) {
                     val snapshotMs = nanosToMs(frameNanos - requestNanos)
                     WindowPerfMetrics.recordResizeSnapshotMs(snapshotMs)
                     Log.i("AndroiddesktopPerf", "resizeSnapshotFrameMs=${"%.2f".format(snapshotMs)}")
@@ -936,18 +1014,20 @@ class EmbeddedAppSurfaceView(
             if (revision != gridRevision) {
                 post {
                     resizeInFlight = false
+                    resizeOverlay.hide()
                     val latest = requestedSize()
                     scheduleTrustedResize(latest[0], latest[1])
                 }
                 return@executeDisplay
             }
+            gate?.begin()
             val resized = runCatching {
                 coreClient.resizeTrustedDisplay(
                     displayId = previous.displayId,
                     packageName = targetPackage,
                     width = requestedWidth,
                     height = requestedHeight,
-                    densityDpi = fittedDensity(requestedWidth, requestedHeight),
+                    densityDpi = resizedDensity(previous, requestedWidth, requestedHeight),
                     fps = requestedFps,
                     live = true,
                 )
@@ -963,11 +1043,11 @@ class EmbeddedAppSurfaceView(
                 resizeInFlight = false
                 val next = resized.info
                 if (released || sessionInfo?.displayId != previous.displayId) {
-                    hideResizeSnapshot()
+                    resizeOverlay.hide()
                     return@post
                 }
                 if (!resized.success || next == null) {
-                    hideResizeSnapshot()
+                    resizeOverlay.hide()
                     WindowPerfMetrics.recordResizeCoreMs(elapsedMs)
                     Log.i(
                         "AndroiddesktopPerf",
@@ -1011,9 +1091,10 @@ class EmbeddedAppSurfaceView(
                     "AndroiddesktopPerf",
                     "resizeLatency coreMs=${"%.2f".format(elapsedMs)} visualMs=${"%.2f".format(visualMs)}",
                 )
-                resizeSnapshotCoreDone = true
+                resizeOverlay.coreDone = gate == null
+                gate?.committed()
                 if (directAttached) {
-                    hideResizeSnapshot()
+                    if (gate == null) resizeOverlay.hide()
                     onDirectResize?.invoke()
                     if (sessionFirstFrameConfirmed) checkCompactContent(next)
                 } else requestLayout()
@@ -1129,6 +1210,10 @@ class EmbeddedAppSurfaceView(
         }
         if (info.codec == "surface") {
             val generation = renderingGeneration
+            if (fastWindowRestore && sessionFirstFrameConfirmed && !resizeInFlight) {
+                restoreBeforeResize = generation
+                clearQueuedResize()
+            }
             attachingGeneration = generation
             fun attach(urgent: Boolean) {
                 dispatchVisibility(urgent, generation, attaching = true) {
@@ -1216,7 +1301,7 @@ class EmbeddedAppSurfaceView(
                                 cacheConfirmedSurfaceFrame()
                             }
                         } else verifyFirstFrame(info, 0)
-                        if (resizeSnapshotShown && resizeSnapshotCoreDone) hideResizeSnapshot()
+                        if (resizeOverlay.shown && resizeOverlay.coreDone) resizeOverlay.hide()
                     }
                 }
             },
@@ -1266,6 +1351,7 @@ class EmbeddedAppSurfaceView(
         decoder?.stop()
         decoder = null
         sessionInfo = null
+        resizeOverlay.clear()
         startInFlight = false
         launchAccepted = false
         lastLaunchResponse = ""
@@ -1387,6 +1473,7 @@ class EmbeddedAppSurfaceView(
         if (renderingSuspended || !outputAttached) return
         if (released || sessionInfo?.displayId != info.displayId || !launchAccepted) return
         if (confirmedDecoderGeneration == decoderGeneration && confirmedRenderingGeneration == renderingGeneration) return
+        restoreBeforeResize = -1L
         confirmedDecoderGeneration = decoderGeneration
         confirmedRenderingGeneration = renderingGeneration
         if (!sessionFirstFrameConfirmed) idleCheckAfterMs = SystemClock.uptimeMillis() + 12_000L
@@ -1466,6 +1553,10 @@ class EmbeddedAppSurfaceView(
         val resumingApp = directAttached && foregroundResumeStartNanos != 0L && sessionFirstFrameConfirmed &&
             firstFrameRelaunchAttempts == 0 && initialLaunch == null
         val checkResume = resumingApp && attempt == 6
+        if (attempt == 6 && restoreBeforeResize == renderingGeneration) {
+            restoreBeforeResize = -1L
+            prioritizeCurrentSize()
+        }
         if (!checkResume && (attempt < FRAME_PROBE_RETRIES || lateProbe)) {
             val probeEpoch = decoderGeneration
             val renderEpoch = renderingGeneration
@@ -1712,6 +1803,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun hideLaunchPlaceholder() {
+        if (resizeOverlay.shown) return
         launchPlaceholder.animate().cancel()
         if (directAttached || sharedFrameBudgetFps in 1..15) {
             launchPlaceholder.visibility = GONE
@@ -1725,7 +1817,7 @@ class EmbeddedAppSurfaceView(
             .setInterpolator(MotionTokens.EaseOut)
             .withEndAction {
                 if (!released) {
-                    if (resizeSnapshotShown) {
+                    if (resizeOverlay.shown) {
                         // The resize fast path owns the same overlay; keep it until that ends.
                         launchPlaceholder.alpha = 1f
                     } else {
@@ -1733,52 +1825,6 @@ class EmbeddedAppSurfaceView(
                         frameCache.unbind(snapshotView)
                         launchPlaceholder.alpha = 1f
                     }
-                }
-            }
-            .start()
-    }
-
-    /**
-     * 50 ms resize fast path: the last confirmed frame is already in [WindowFrameCache], so stretch
-     * it over the new bounds immediately. The bitmap stays owned by the cache (never recycled here).
-     */
-    private fun showResizeSnapshot() {
-        if (released || resizeSnapshotShown || !hasConfirmedSurface()) return
-        if (frameCache.latestFrame() == null) return
-        launchPlaceholder.animate().cancel()
-        launchPlaceholder.alpha = 1f
-        launchPlaceholder.visibility = View.VISIBLE
-        frameCache.bind(snapshotView, launchIconView)
-        snapshotView.scaleType = ImageView.ScaleType.CENTER_CROP
-        resizeSnapshotShown = true
-        resizeSnapshotCoreDone = false
-        resizeSnapshotTimeout?.let(mainHandler::removeCallbacks)
-        val timeout = Runnable {
-            resizeSnapshotTimeout = null
-            hideResizeSnapshot()
-        }
-        resizeSnapshotTimeout = timeout
-        mainHandler.postDelayed(timeout, RESIZE_SNAPSHOT_MAX_MS)
-    }
-
-    /** Restores the live surface once the new size produced a frame, or when the fast path times out. */
-    private fun hideResizeSnapshot() {
-        if (!resizeSnapshotShown) return
-        resizeSnapshotShown = false
-        resizeSnapshotCoreDone = false
-        resizeSnapshotTimeout?.let(mainHandler::removeCallbacks)
-        resizeSnapshotTimeout = null
-        if (!hasConfirmedSurface()) return
-        launchPlaceholder.animate().cancel()
-        launchPlaceholder.animate()
-            .alpha(0f)
-            .setDuration(90L)
-            .setInterpolator(MotionTokens.EaseOut)
-            .withEndAction {
-                if (!released && !resizeSnapshotShown) {
-                    launchPlaceholder.visibility = View.GONE
-                    frameCache.unbind(snapshotView)
-                    launchPlaceholder.alpha = 1f
                 }
             }
             .start()
@@ -1832,6 +1878,7 @@ class EmbeddedAppSurfaceView(
         }
         inputPriority = interacting
         windowFocused = focused
+        if (fastWindowRestore && focusChanged && focused && gridResizeAfter != 0L) prioritizeCurrentSize()
         this.unfocusedFps = nextFps
         this.unfocusedDelayMs = nextDelay
         this.minimizedReleaseDelayMs = nextRelease
@@ -1963,7 +2010,10 @@ class EmbeddedAppSurfaceView(
         backgroundSuspendRunnable = null
         foregroundRequested = foreground
         if (foreground && !windowFocused) unfocusedSinceMs = SystemClock.uptimeMillis()
-        if (!foreground) warmStart.finish()
+        if (!foreground) {
+            warmStart.finish()
+            resizeOverlay.clear()
+        }
         idleSampler.reset()
         renderingGeneration++
         if (foreground && startWhenVisible && sessionInfo == null && output.isReady) {
@@ -1985,6 +2035,7 @@ class EmbeddedAppSurfaceView(
         }
         if (foreground && !frozen && !renderingSuspended && outputAttached && currentState.launched) {
             confirmedRenderingGeneration = renderingGeneration
+            if (launchPlaceholder.visibility == VISIBLE && hasConfirmedSurface()) hideLaunchPlaceholder()
             foregroundResumeStartNanos = 0L
             val requested = requestedSize()
             scheduleTrustedResize(requested[0], requested[1])
@@ -2252,33 +2303,6 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-    private fun previewSize(width: Int, height: Int): IntArray {
-        val rawWidth = width.coerceAtLeast(1).toFloat()
-        val rawHeight = height.coerceAtLeast(1).toFloat()
-        // Title-bar/Dock thumbnails are small; 480 px keeps captures cheap and still crisp.
-        val scale = minOf(1f, PREVIEW_MAX_EDGE_PX.toFloat() / maxOf(rawWidth, rawHeight))
-        return intArrayOf(
-            (rawWidth * scale).roundToInt().coerceAtLeast(1),
-            (rawHeight * scale).roundToInt().coerceAtLeast(1),
-        )
-    }
-
-    private fun previewContentSize(
-        targetWidth: Int,
-        targetHeight: Int,
-        sourceWidth: Int,
-        sourceHeight: Int,
-    ): IntArray {
-        val scale = minOf(
-            targetWidth.toFloat() / sourceWidth,
-            targetHeight.toFloat() / sourceHeight,
-        )
-        return intArrayOf(
-            (sourceWidth * scale).roundToInt().coerceIn(1, targetWidth),
-            (sourceHeight * scale).roundToInt().coerceIn(1, targetHeight),
-        )
-    }
-
     private fun updateOutputBufferSize(info: PrivilegedCoreClient.TrustedDisplayInfo) {
         if (decoder != null) return
         if (output.sameLayer || (info.codec == "surface" && (resolution.fixedBuffer || compactViewport))) {
@@ -2286,28 +2310,6 @@ class EmbeddedAppSurfaceView(
         } else {
             output.setBufferSize(0, 0)
         }
-    }
-
-    private fun compositePreview(source: Bitmap, width: Int, height: Int, fullResolution: Boolean = false): Bitmap {
-        val target = if (fullResolution) intArrayOf(width.coerceAtLeast(1), height.coerceAtLeast(1)) else previewSize(width, height)
-        val content = previewContentSize(target[0], target[1], source.width, source.height)
-        if (content[0] == source.width && content[1] == source.height &&
-            target[0] == source.width && target[1] == source.height
-        ) {
-            return source
-        }
-        val frame = Bitmap.createBitmap(target[0], target[1], Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(frame)
-        canvas.drawColor(Material3Tokens.SurfaceContainerLow)
-        val left = (target[0] - content[0]) / 2f
-        val top = (target[1] - content[1]) / 2f
-        canvas.drawBitmap(
-            source,
-            null,
-            android.graphics.RectF(left, top, left + content[0], top + content[1]),
-            Paint(Paint.FILTER_BITMAP_FLAG),
-        )
-        return frame
     }
 
     fun updateDisplayProfile(densityDpi: Int, fontScale: Float) {
@@ -2353,18 +2355,21 @@ class EmbeddedAppSurfaceView(
             val (requestedWidth, requestedHeight) = resolution.target(requested[0], requested[1])
             val resize = requested[0] > 0 && requested[1] > 0 &&
                 resolution.requiresResize(info, requestedWidth, requestedHeight)
-            if (info.codec == "surface" && !resize) {
+            val restoreFirst = fastWindowRestore && sessionFirstFrameConfirmed && !outputAttached && !resizeInFlight
+            if (info.codec == "surface" && (!resize || restoreFirst)) {
                 // No visibility IPC is required before attaching the real surface.
                 renderingSuspended = false
                 if (outputAttached) verifyFirstFrame(info, 0)
                 else if (output.isReady) startDecoder(info, "foreground restore")
                 return
             }
+            val liveResize = fastWindowRestore
             dispatchVisibility(inputPriority, generation) {
                 if (!foregroundRequested || frozen) return@dispatchVisibility
                 val resized = if (resize) {
                     coreClient.resizeTrustedDisplay(info.displayId, targetPackage,
-                        requestedWidth, requestedHeight, fittedDensity(requestedWidth, requestedHeight), info.fps)
+                        requestedWidth, requestedHeight, resizedDensity(info, requestedWidth, requestedHeight), info.fps,
+                        live = liveResize)
                         .takeIf { it.success }?.info
                 } else null
                 val result = if (info.codec == "surface") PrivilegedCoreClient.Result(true, "attach on output ready")
@@ -2801,9 +2806,9 @@ class EmbeddedAppSurfaceView(
         }
         decoderGeneration++
         directAttached = false
-        coldStart.cancelGridResize()
-        resizeRunnable?.let(output.view::removeCallbacks)
-        resizeRunnable = null
+        clearQueuedResize()
+        resizeOverlay.clear()
+        restoreBeforeResize = -1L
         decoder?.stop()
 
         decoder = null
@@ -2831,9 +2836,9 @@ class EmbeddedAppSurfaceView(
         backgroundSuspendRunnable = null
         unfocusedRunnable?.let(mainHandler::removeCallbacks)
         unfocusedRunnable = null
-        coldStart.cancelGridResize()
-        resizeRunnable?.let(output.view::removeCallbacks)
-        resizeRunnable = null
+        clearQueuedResize()
+        resizeOverlay.clear()
+        restoreBeforeResize = -1L
         resizeInFlight = false
         startInFlight = false
         launchAccepted = false
@@ -2958,10 +2963,7 @@ class EmbeddedAppSurfaceView(
         const val MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS = 1
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1
         const val FIRST_FRAME_DECODER_RESTART_DELAY_MS = 120L
-        /** Upper bound for the resize snapshot overlay; a static app may never render a new notice. */
-        const val RESIZE_SNAPSHOT_MAX_MS = 1_000L
-        /** Preview thumbnails stay at or below this edge; full-resolution captures bypass it. */
-        const val PREVIEW_MAX_EDGE_PX = 480
+
 
         /**
          * 窗口内容密度：160dpi = Android 基准 mdpi，1dp 恰好等于 1px，

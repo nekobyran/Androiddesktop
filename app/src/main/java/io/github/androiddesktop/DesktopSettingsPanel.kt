@@ -1299,7 +1299,15 @@ class DesktopSettingsPanel(
         })
         buildDesktopGridSettings(this)
         addView(toggleRow(ui("双击打开"), ui("启动台项目需双击后启动"), state.doubleClickOpen, default = DesktopCustomization.Default.doubleClickOpen) { update { copy(doubleClickOpen = it) } })
-        if (state.displayMode == DesktopDisplayMode.Desktop) addView(toggleRow(ui("启用窗口吸附"), ui("通过窗口菜单将自由窗口贴到左侧或右侧半屏"), state.windowSnappingEnabled, default = DesktopCustomization.Default.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
+        if (state.displayMode == DesktopDisplayMode.Desktop) {
+            addView(toggleRow(ui("启用窗口吸附"), ui("通过窗口菜单将自由窗口贴到左侧或右侧半屏"), state.windowSnappingEnabled, default = DesktopCustomization.Default.windowSnappingEnabled) { update { copy(windowSnappingEnabled = it) } })
+            addView(toggleRow(ui("窗口置顶"), ui("允许将浮动窗口保持在其他窗口上方"), state.windowPinEnabled, default = DesktopCustomization.Default.windowPinEnabled) { update { copy(windowPinEnabled = it) } })
+            addView(toggleRow(ui("窗口比例"), ui("在窗口菜单选择比例，或锁定当前内容比例"), state.windowAspectRatioEnabled, default = DesktopCustomization.Default.windowAspectRatioEnabled) { update { copy(windowAspectRatioEnabled = it) } })
+            addView(toggleRow(ui("拖动时静态预览"), ui("缩放窗口时显示静态预览，松手后再调整应用尺寸"), state.windowInteractiveResizePreview, default = DesktopCustomization.Default.windowInteractiveResizePreview) { update { copy(windowInteractiveResizePreview = it) } })
+            addView(toggleRow(ui("扩张时保留内容密度"), ui("放大窗口时保持文字和控件大小，显示更多内容"), state.windowDensityPreservedOnExpansion, default = DesktopCustomization.Default.windowDensityPreservedOnExpansion) { update { copy(windowDensityPreservedOnExpansion = it) } })
+            addView(toggleRow(ui("拖动时轻量位移"), ui("移动窗口时平移画面，松手后再更新布局"), state.windowFastDragTranslation, default = DesktopCustomization.Default.windowFastDragTranslation) { update { copy(windowFastDragTranslation = it) } })
+            addView(toggleRow(ui("优先恢复窗口画面"), ui("分辨率变化后先恢复直连窗口画面，再适配尺寸"), state.fastWindowRestore, default = DesktopCustomization.Default.fastWindowRestore) { update { copy(fastWindowRestore = it) } })
+        }
         addView(actionRow(ui("应用小组件…"), ui("选择已安装应用提供的桌面小组件；首次添加由系统弹窗授权")) { onShowAppWidgetPicker() })
     }
     private fun shortcutMapRow() = actionRow(ui("快捷键映射"),

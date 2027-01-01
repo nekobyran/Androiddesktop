@@ -38,6 +38,40 @@ class TrustedDisplayDecoder(
     @Volatile private var worker: Thread? = null
     private val frameBudget = FrameCpuBudget()
 
+    // Only inspect buffers while a resize is pending. The regular frame notice
+    // is throttled for thumbnail caching and may miss a static app's only frame.
+    private class ResizeFrame(val width: Int, val height: Int, val gate: ResizeFrameGate) {
+        @Volatile var output: MediaCodec? = null
+        var firstPts = 0L
+
+        fun observe(codec: MediaCodec, index: Int, pts: Long) {
+            // The encoder's source PTS is forwarded unchanged by TrustedDisplaySession.
+            // A pre-request frame may reach the render listener after the resize.
+            if (output === codec || !gate.accepts(pts * 1_000L)) return
+            val format = codec.getOutputFormat(index)
+            val w = if (format.containsKey("crop-right") && format.containsKey("crop-left"))
+                format.getInteger("crop-right") - format.getInteger("crop-left") + 1
+            else format.getInteger(MediaFormat.KEY_WIDTH)
+            val h = if (format.containsKey("crop-bottom") && format.containsKey("crop-top"))
+                format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1
+            else format.getInteger(MediaFormat.KEY_HEIGHT)
+            if (w == width && h == height) {
+                firstPts = pts
+                output = codec
+            }
+        }
+    }
+
+    @Volatile private var resizeFrame: ResizeFrame? = null
+
+    internal fun awaitResizeFrame(width: Int, height: Int, gate: ResizeFrameGate) {
+        resizeFrame = ResizeFrame(width, height, gate)
+    }
+
+    internal fun cancelResizeFrame() {
+        resizeFrame = null
+    }
+
     val isRunning: Boolean get() = running.get()
 
     internal fun setWorkerCpuPercent(percent: Int) = frameBudget.setPercent(percent)
@@ -51,6 +85,7 @@ class TrustedDisplayDecoder(
     }
 
     fun stop() {
+        cancelResizeFrame()
         running.set(false)
         runCatching { socket?.close() }
         worker?.interrupt()
@@ -80,7 +115,12 @@ class TrustedDisplayDecoder(
             val firstFrameReported = AtomicBoolean(false)
             var lastFrameNoticeMs = 0L
             fun listen(codec: MediaCodec) {
-                codec.setOnFrameRenderedListener({ _, _, _ ->
+                codec.setOnFrameRenderedListener({ rendered, pts, nanos ->
+                    val pending = resizeFrame
+                    if (pending != null && pending.output === rendered && pts >= pending.firstPts &&
+                        running.get() && pending.gate.rendered(nanos)) {
+                        resizeFrame = null
+                    }
                     val now = SystemClock.uptimeMillis()
                     if (running.get() && (firstFrameReported.compareAndSet(false, true) ||
                             now - lastFrameNoticeMs >= FRAME_CACHE_REFRESH_MS)) {
@@ -183,6 +223,7 @@ class TrustedDisplayDecoder(
                     if (index < 0) continue
                     val render = !retired && running.get() && info.size > 0 &&
                         info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                    if (render) resizeFrame?.observe(codec, index, info.presentationTimeUs)
                     codec.releaseOutputBuffer(index, render)
                     if (render) outputReady()
                 }

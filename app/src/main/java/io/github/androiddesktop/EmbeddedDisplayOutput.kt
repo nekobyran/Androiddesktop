@@ -37,6 +37,7 @@ internal abstract class EmbeddedDisplayOutput(
 
     /** True when frames belong to the window's own view layer instead of a separate layer. */
     abstract val sameLayer: Boolean
+    internal var pendingTextureResize: ResizeFrameGate? = null
     abstract val surface: Surface?
     val isReady: Boolean get() = surface?.isValid == true
 
@@ -231,13 +232,17 @@ private class TextureDisplayOutput(
     }
 
     override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+        pendingTextureResize = null
         listener.onOutputLost()
         textureSurface?.release()
         textureSurface = null
         return true
     }
 
-    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
+        val gate = pendingTextureResize ?: return
+        if (gate.rendered(surfaceTexture.timestamp)) pendingTextureResize = null
+    }
 
     override fun copyFrame(target: Bitmap, onResult: (Boolean) -> Unit) {
         if (Looper.myLooper() != Looper.getMainLooper()) {

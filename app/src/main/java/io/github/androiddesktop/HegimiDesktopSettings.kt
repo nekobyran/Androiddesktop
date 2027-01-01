@@ -159,6 +159,12 @@ internal class HegimiDesktopSettings(private val context: Context) {
         "unfocusedWindowDelaySeconds" to number(0..180, { it.unfocusedWindowDelaySeconds }) { copy(unfocusedWindowDelaySeconds = it) },
         "minimizedWindowReleaseSeconds" to number(0..60, { it.minimizedWindowReleaseSeconds }) { copy(minimizedWindowReleaseSeconds = it) },
         "windowSnappingEnabled" to flag({ it.windowSnappingEnabled }) { copy(windowSnappingEnabled = it) },
+        "windowPinEnabled" to flag({ it.windowPinEnabled }) { copy(windowPinEnabled = it) },
+        "windowAspectRatioEnabled" to flag({ it.windowAspectRatioEnabled }) { copy(windowAspectRatioEnabled = it) },
+        "windowInteractiveResizePreview" to flag({ it.windowInteractiveResizePreview }) { copy(windowInteractiveResizePreview = it) },
+        "windowDensityPreservedOnExpansion" to flag({ it.windowDensityPreservedOnExpansion }) { copy(windowDensityPreservedOnExpansion = it) },
+        "windowFastDragTranslation" to flag({ it.windowFastDragTranslation }) { copy(windowFastDragTranslation = it) },
+        "fastWindowRestore" to flag({ it.fastWindowRestore }) { copy(fastWindowRestore = it) },
         "windowTransitionStyle" to choice(DesktopWindowTransitionStyle.entries, { it.windowTransitionStyle }) { copy(windowTransitionStyle = it) },
         "chromeLaunchStyle" to choice(DesktopChromeLaunchStyle.entries, { it.chromeLaunchStyle }) { copy(chromeLaunchStyle = it) },
     )
