@@ -61,6 +61,7 @@ class WindowTitleEffectsClipTest {
                 root.addView(frame, FrameLayout.LayoutParams((240 * density).roundToInt(), (180 * density).roundToInt()))
                 activity.setContentView(root)
             }
+            val issues = mutableListOf<String>()
             for ((blur, reflection) in listOf(true to false, true to true, false to true)) {
                 scenario.onActivity { frame.setTitleBarEffects(blur, 18, reflection) }
                 awaitFrames(scenario)
@@ -77,6 +78,13 @@ class WindowTitleEffectsClipTest {
                     assertTrue("Content sample must be inside the window", sampleX in 0 until bitmap.width && sampleY in 0 until bitmap.height)
                     if (reflection) {
                         val seam = point[1] + frame.contentTopInsetPx() - 1
+                        val samples = listOf(0, 1, 3, 6, frame.width / 4, frame.width / 2, frame.width - 2)
+                        val trace = listOf(-12, -3, 0, 1, 5).joinToString(" ") { y ->
+                            "$y=" + samples.joinToString(",") { x ->
+                                Integer.toHexString(bitmap.getPixel(point[0] + x, seam + y))
+                            }
+                        }
+                        android.util.Log.i("TitlePixelSample", "blur=$blur $trace")
                         if (!blur) {
                             val center = point[0] + frame.width / 2
                             val blend = bitmap.getPixel(center, seam)
@@ -86,8 +94,9 @@ class WindowTitleEffectsClipTest {
                         }
                         for (x in listOf(point[0] + 1, sampleX, point[0] + frame.width - 2)) {
                             val reflected = bitmap.getPixel(x, seam)
-                            assertTrue("Unexpected tint or mirrored corner at $x ($blur): $reflected",
-                                Color.red(reflected) > 240 && Color.green(reflected) < 15 && Color.blue(reflected) < 15)
+                            if (Color.red(reflected) <= 240 || Color.green(reflected) >= 15 || Color.blue(reflected) >= 15) {
+                                issues += "Unexpected tint or mirrored corner at $x ($blur): $reflected"
+                            }
                         }
                     }
                     val pixel = bitmap.getPixel(sampleX, sampleY)
@@ -97,6 +106,7 @@ class WindowTitleEffectsClipTest {
                     bitmap.recycle()
                 }
             }
+            assertTrue(issues.joinToString(), issues.isEmpty())
         } finally {
             scenario.close()
         }

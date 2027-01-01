@@ -167,7 +167,7 @@ internal class WindowTitleEffects(
         } else null
         val radius = if (blurEnabled) blurRadiusDp * density else 0f
         val blur = if (radius > 0f) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null
-        setRenderEffect(if (blur != null && seam != null) RenderEffect.createChainEffect(blur, seam) else seam ?: blur)
+        setRenderEffect(if (blur != null && seam != null) RenderEffect.createChainEffect(seam, blur) else seam ?: blur)
     }
 
     private fun contentDrawn() {
