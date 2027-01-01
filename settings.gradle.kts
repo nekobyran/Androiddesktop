@@ -16,7 +16,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Androiddesktop"
-include(":app", ":stage", ":hidden-api-stubs", ":wireless-adb")
+include(":app", ":stage", ":hidden-api-stubs")
 project(":stage").projectDir = file("project/stage")
 project(":hidden-api-stubs").projectDir = file("project/stage/hidden-api-stubs")
-project(":wireless-adb").projectDir = file("project/stage/wireless-adb")

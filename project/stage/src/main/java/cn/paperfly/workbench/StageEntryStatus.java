@@ -27,7 +27,7 @@ final class StageEntryStatus {
 
     void reconnecting() {
         clear();
-        show("Shizuku 连接中断，正在重新连接…");
+        show("正在重新连接薮猫窗口服务…");
     }
 
     void awaitingDesktop() {

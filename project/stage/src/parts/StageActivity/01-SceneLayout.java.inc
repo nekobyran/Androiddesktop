@@ -12,7 +12,7 @@
     private void checkStartup(){
         if(started||ending||paused||stopped||isFinishing()||isDestroyed()||draft==null)return;
         if(BridgeState.service()!=null&&backdropHost.isSceneReady()){connect();return;}
-        String message=BridgeState.service()==null?"工作台服务未连接，请在首页重新连接"
+        String message=BridgeState.service()==null?"工作台服务未连接，请在薮猫桌面重新连接"
                 :"工作台画面尚未就绪，请返回首页重试";
         Toast.makeText(this,message,Toast.LENGTH_LONG).show();
         returnHome();
@@ -22,10 +22,10 @@
                 ||externalStageActive()||isChangingConfigurations()||!isDeviceInteractive()
                 ||externalPresenter!=null&&externalPresenter.mayNeedGestureRecovery())return false;
         java.lang.ref.WeakReference<StageActivity> owner=new java.lang.ref.WeakReference<>(this);
-        if(!cn.paperfly.workbench.activation.ShizukuActivation.recoverInterrupted(service.asBinder(),ok->{
+        ((StageBridge.Host)getApplication()).connectStage(ok->{
             StageActivity stage=owner.get();
             if(stage!=null)stage.finishStageRecovery(ok);
-        }))return false;
+        });
         // The dead process owned the displays. Save the session, retire its input and
         // surfaces, and never pass these display ids or its session token to a new helper.
         reconnectingStage=true;
@@ -44,7 +44,7 @@
         }
         reconnectingStage=false;
         if(!paused&&!stopped&&isDeviceInteractive()){
-            notice("Shizuku 连接中断，请返回首页重新激活");
+            notice("窗口连接中断，请返回薮猫桌面重试");
         }
         finish();
     }
@@ -54,8 +54,8 @@
         if(started&&(connected==null||service==null||service.asBinder()!=connected.asBinder())){
             if(connected==null&&recoverInterruptedStage())return;
             String message=externalPresenter!=null&&externalPresenter.mayNeedGestureRecovery()
-                    ?"连接中断，系统三指手势可能仍暂停，请用 USB 或无线调试重新激活以恢复"
-                    :"连接已断开，请返回首页重新激活";
+                    ?"连接中断，系统三指手势可能仍暂停，请返回薮猫桌面重新连接"
+                    :"连接已断开，请返回薮猫桌面重新连接";
             Toast.makeText(this,message,Toast.LENGTH_LONG).show();
             leave();
             return;

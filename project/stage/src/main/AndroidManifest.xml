@@ -2,14 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <queries>
-        <package android:name="moe.shizuku.privileged.api" />
-        <package android:name="roro.stellar.manager" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -83,7 +79,6 @@
             android:taskAffinity="${applicationId}.stage"
             android:configChanges="density|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:resizeableActivity="true" />
-        <activity android:name=".activation.WirelessActivationActivity" android:theme="@style/StageBaseTheme" android:exported="false" android:resizeableActivity="true" />
         <provider android:name=".TransferFileProvider" android:authorities="${applicationId}.transfer"
             android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".ShareRelayActivity"
@@ -118,7 +113,6 @@
                 <data android:scheme="paperfly" />
             </intent-filter>
         </activity>
-        <service android:name=".activation.WirelessActivationService" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <provider android:name=".BridgeProvider"
             android:authorities="${applicationId}.bridge"
             android:enabled="true"

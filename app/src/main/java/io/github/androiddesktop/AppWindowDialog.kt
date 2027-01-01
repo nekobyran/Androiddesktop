@@ -22,7 +22,13 @@ internal fun Context.desktopDialogOwner(): MainActivity? {
     return (owner as? MainActivity)?.takeIf { it.usesDesktopWindows }
 }
 
-class DesktopApplication : Application(), WindowPrompt.Host {
+class DesktopApplication : Application(), WindowPrompt.Host, cn.paperfly.workbench.StageBridge.Host {
+    private val stage by lazy { DesktopStageConnection(this) }
+
+    override fun connectStage(result: java.util.function.Consumer<Boolean>) {
+        stage.connect(result)
+    }
+
     override fun prompt(activity: Activity): WindowPrompt = AppWindowDialog(activity, platform = true)
     override fun desktopMode() = DesktopCustomizationStore(this).displayMode() == DesktopDisplayMode.Desktop
 }

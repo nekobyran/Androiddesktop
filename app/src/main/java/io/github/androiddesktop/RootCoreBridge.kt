@@ -95,6 +95,11 @@ object RootCoreBridge {
         return Result(true, false, "Root 已授权，但窗口核心尚未就绪；可在设置中重新连接")
     }
 
+    internal fun startStage(context: Context, request: java.util.UUID): Boolean {
+        if (!isAuthorized(context)) return false
+        return runSu(stageServerCommand(context, request), 10).first == 0
+    }
+
     private fun rememberAuthorization(context: Context, granted: Boolean) {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putBoolean(AUTHORIZED, granted).apply()
     }

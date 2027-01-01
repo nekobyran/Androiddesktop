@@ -1,7 +1,7 @@
 package cn.paperfly.workbench;
 
 enum BridgeSource {
-    NONE, SHELL, ROOT, SHIZUKU;
+    NONE, SHELL, ROOT;
 
     static BridgeSource standalone(int uid) {
         if (uid == 2000) return SHELL;
@@ -9,11 +9,4 @@ enum BridgeSource {
         return NONE;
     }
 
-    boolean allowsStandaloneAttach(BridgeSource incoming, boolean shizukuPending) {
-        return this == NONE && !shizukuPending && (incoming == SHELL || incoming == ROOT);
-    }
-
-    boolean allowsShizukuAttach(boolean requestMatches) {
-        return this == NONE && requestMatches;
-    }
 }

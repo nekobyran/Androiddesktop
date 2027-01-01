@@ -398,6 +398,9 @@ class DesktopCustomizationStore(context: Context) {
 
     fun displayMode(): DesktopDisplayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode)
 
+    internal fun privilegeChannel(): DesktopPrivilegeChannel =
+        enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel)
+
     internal fun interfaceLanguage(): DesktopLanguage {
         val code = prefs.getString(PREF_INTERFACE_LANGUAGE, null)
         return DesktopLanguage.entries.firstOrNull { it.code == code } ?: DesktopCustomization.Default.interfaceLanguage
@@ -430,7 +433,7 @@ class DesktopCustomizationStore(context: Context) {
         unfocusedWindowDelaySeconds = prefs.getInt(PREF_UNFOCUSED_WINDOW_DELAY_SECONDS, DesktopCustomization.Default.unfocusedWindowDelaySeconds).coerceIn(0, 180),
         minimizedWindowReleaseSeconds = prefs.getInt(PREF_MINIMIZED_WINDOW_RELEASE_SECONDS, DesktopCustomization.Default.minimizedWindowReleaseSeconds).coerceIn(0, 60),
                                                                                                                                                                                                                                                                 windowRoute = DebugWindowRouteOverride.route ?: windowRouteValue(),
-        privilegeChannel = enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel),
+        privilegeChannel = privilegeChannel(),
         themeMode = enumValue(ENUM_THEME_MODE, PREF_THEME_MODE, DesktopCustomization.Default.themeMode),
         fonts = DesktopFonts.read(prefs),
         cursor = DesktopCursor.read(prefs),
