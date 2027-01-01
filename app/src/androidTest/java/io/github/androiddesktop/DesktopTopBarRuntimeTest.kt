@@ -256,6 +256,111 @@ class DesktopTopBarRuntimeTest {
     }
 
     @Test
+    fun segmentedCardMotion() = withIslandDesktop { activity, _, controller ->
+        val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+        await("segmented layout") { onMainValue {
+            bar.layoutStyle == DesktopTopBarLayoutStyle.TripleSection && bar.translationY == 0f &&
+                bar.width > 0 && activity.hasWindowFocus()
+        } }
+        val button = bar.findViewWithTag<View>("topbar-Volume")
+        val popup = readField<Lazy<DmsConnectedPopout>>(controller, "topBarPopout\$delegate")
+        fun card() = readField<View?>(popup.value, "contentHost")
+        fun overlay() = readField<View?>(popup.value, "overlay")
+        fun y(view: View) = IntArray(2).also(view::getLocationInWindow)[1]
+        fun x(view: View) = IntArray(2).also(view::getLocationInWindow)[0]
+        fun settled() = controller.hasOpenTopBarPanel() && card()?.scaleX == 1f &&
+            readField<android.animation.ValueAnimator?>(popup.value, "bodyAnimator") == null
+        val density = bar.resources.displayMetrics.density
+        val samples = mutableListOf<Pair<Long, android.graphics.Bitmap>>()
+        val rows = mutableListOf("phase,ms,width,scale,alpha,offsetY,gap")
+        var phase = "open"
+        var peak = 0f
+        var moved = false
+        val start = SystemClock.uptimeMillis()
+        val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+            val root = overlay()
+            val panel = card()
+            if (root != null && panel != null && panel.width > 0 && samples.size < 90) {
+                val elapsed = SystemClock.uptimeMillis() - start
+                val surface = bar.surfaceForAnchor(button)
+                val gap = y(root) + panel.top - y(surface) - surface.height
+                rows.add("$phase,$elapsed,${panel.width},${panel.scaleX},${panel.alpha},${panel.translationY},$gap")
+                if (phase == "open") peak = maxOf(peak, panel.scaleX)
+                if (panel.translationY != 0f || gap < 7 * density || !bar.currentSectionEdges().contentEquals(bar.restingSectionEdges())) moved = true
+                if (phase != "switch" && (samples.lastOrNull()?.first ?: -10L) + 10 <= elapsed) {
+                    val width = (410 * density).roundToInt()
+                    val image = android.graphics.Bitmap.createBitmap(width, (286 * density).roundToInt(), android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(image)
+                    canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
+                    canvas.translate(width - root.width.toFloat(), (y(root) - y(bar)).toFloat())
+                    canvas.save()
+                    canvas.translate((x(bar) - x(root)).toFloat(), (y(bar) - y(root)).toFloat())
+                    bar.draw(canvas)
+                    canvas.restore()
+                    root.draw(canvas)
+                    samples.add(elapsed to image)
+                }
+            }
+            true
+        }
+        onMain {
+            check(button.isShown && !AppMotion.reducedMotion(activity))
+            button.performClick()
+            check(requireNotNull(card()).scaleX < 1f)
+            bar.viewTreeObserver.addOnPreDrawListener(listener)
+        }
+        try {
+            await("spring settled") { onMainValue { settled() } }
+            onMain {
+                val panel = requireNotNull(card())
+                check(readField<View?>(popup.value, "surfaceView") == null)
+                check(panel.clipToOutline && panel.pivotY == 0f)
+                val body = requireNotNull(panel.findViewWithTag<View>("topbar-panel-body"))
+                check(body.isShown && body.width > 0 && body.height > 0)
+                check(x(panel) >= x(bar) && x(panel) + panel.width <= x(bar) + bar.width)
+                check(abs(x(panel) + panel.pivotX - x(button) - button.width / 2f) <= 2f)
+                phase = "close"
+                controller.dismissTopBarPanel()
+            }
+            await("reverse closing card") { onMainValue {
+                val panel = card() ?: return@onMainValue false
+                val scale = panel.scaleX
+                if (scale !in 0.76f..0.99f) return@onMainValue false
+                phase = "resume"
+                button.performClick()
+                assertSame(panel, card())
+                assertEquals(scale, panel.scaleX, 0.001f)
+                true
+            } }
+            await("reopened") { onMainValue { settled() } }
+            onMain {
+                phase = "switch"
+                bar.center.performClick()
+                check(requireNotNull(card()).scaleX < 1f)
+            }
+            await("island panel") { onMainValue { settled() } }
+            onMain {
+                check(readField<View?>(controller, "dateTimeDashView")?.isShown == true)
+                controller.dismissTopBarPanel()
+            }
+            await("removed") { onMainValue { overlay() == null } }
+        } finally {
+            onMain { bar.viewTreeObserver.removeOnPreDrawListener(listener) }
+            java.io.File(activity.filesDir, "nyxuri-cards.csv").writeText(rows.joinToString("\n"))
+            java.util.zip.ZipOutputStream(java.io.File(activity.filesDir, "nyxuri-cards.zip").outputStream()).use { zip ->
+                samples.forEachIndexed { i, (elapsed, image) ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("$i-$elapsed.png"))
+                    check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, zip))
+                    zip.closeEntry()
+                    image.recycle()
+                }
+            }
+        }
+        assertFalse("bar moved or gap collapsed", moved)
+        assertTrue("missing spring overshoot $peak", peak > 1.001f)
+    }
+
+    @Test
     fun expandedIslandNavigation() = withIslandDesktop { activity, _, controller ->
         val island = readField<DesktopLiveIsland>(controller, "liveIsland")
         val bar = readField<View>(activity, "finderBar")

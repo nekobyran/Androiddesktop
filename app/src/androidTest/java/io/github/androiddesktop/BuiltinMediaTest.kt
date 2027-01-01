@@ -75,6 +75,45 @@ class BuiltinMediaTest {
         }
 
     @Test
+    fun previewChromeFollowsToolsAndWindowStyle() {
+        val image = File(folder, "preview.jpg").also(::createExifJpeg)
+        val video = File(folder, "preview.mp4").also(::createAvcMp4)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            for ((kind, source) in listOf(BuiltinMediaKind.Image to image, BuiltinMediaKind.Video to video)) {
+                val opened = open(scenario, kind, source)
+                onMainAction {
+                    val frame = managedWindows(opened.activity).getValue(opened.windowId) as BorderlessDesktopWindow
+                    frame.setMobileFullscreenMode(false)
+                    frame.setWindowChrome(DesktopWindowChromeStyle.TitleBar, 44)
+                    val bar = field<View>(frame, "titleBar")
+                    val handle = field<View>(frame, "handle")
+                    val preview = field<View>(opened.panel, if (kind == BuiltinMediaKind.Image) "canvasView" else "playerView")
+                    assertEquals(View.GONE, bar.visibility)
+                    assertEquals(View.GONE, handle.visibility)
+                    assertEquals(0, frame.contentTopInsetPx())
+                    preview.performClick()
+                    assertEquals(View.VISIBLE, bar.visibility)
+                    assertTrue(frame.contentTopInsetPx() > 0)
+                    assertTrue(field<android.widget.ImageView>(frame, "titleIcon").drawable != null)
+                    assertTrue(field<android.widget.TextView>(frame, "titleLabel").text.length > source.name.length)
+                    frame.setWindowChrome(DesktopWindowChromeStyle.Handle, 44)
+                    frame.setFullscreenState(true)
+                    assertEquals(View.VISIBLE, handle.visibility)
+                    assertEquals(View.GONE, bar.visibility)
+                    assertEquals(0, frame.contentTopInsetPx())
+                    frame.setFullscreenState(false)
+                    frame.setWindowChrome(DesktopWindowChromeStyle.TitleBar, 44)
+                    assertEquals(View.GONE, handle.visibility)
+                    assertEquals(View.VISIBLE, bar.visibility)
+                    preview.performClick()
+                    assertEquals(View.GONE, bar.visibility)
+                    assertEquals(0, frame.contentTopInsetPx())
+                }
+            }
+        }
+    }
+
+    @Test
     fun compactTextWindowKeepsAnEditableLineAndFindWorks() {
         val input = File(folder, "compact-text.txt").apply { writeText("第一行\n要查找的内容") }
         lateinit var panel: NativeTextEditorPanel

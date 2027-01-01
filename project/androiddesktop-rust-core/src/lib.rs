@@ -160,6 +160,7 @@ pub const DESKTOP_ITEM_ACTION_MOVE_TO_FOLDER: i32 = 4;
 pub const DESKTOP_ITEM_ACTION_REMOVE_ITEM: i32 = 5;
 pub const DESKTOP_ITEM_ACTION_DELETE_FOLDER: i32 = 6;
 pub const DESKTOP_ITEM_ACTION_ARRANGE_ROOT: i32 = 7;
+pub const DESKTOP_ITEM_ACTION_REORDER_CHILD: i32 = 10;
 pub const DESKTOP_ITEM_ACTION_MERGE_ITEMS: i32 = 8;
 pub const DESKTOP_ITEM_ACTION_ADD_FILE: i32 = 9;
 
@@ -462,6 +463,19 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
                 item.parent_folder_id = None;
             }
         }
+        DESKTOP_ITEM_ACTION_REORDER_CHILD => {
+            let from = items.iter().position(|item| item.id == id)
+                .ok_or_else(|| "Missing folder child".to_string())?;
+            let to = items.iter().position(|item| item.id == parent_folder_id)
+                .ok_or_else(|| "Missing target child".to_string())?;
+            if items[from].parent_folder_id.is_none()
+                || items[from].parent_folder_id != items[to].parent_folder_id
+            {
+                return Err("Reorder requires children of one folder".to_string());
+            }
+            let item = items.remove(from);
+            items.insert(to, item);
+        }
         DESKTOP_ITEM_ACTION_MERGE_ITEMS => {
             let source_index = items
                 .iter()
@@ -477,10 +491,9 @@ pub fn desktop_items_transition(request: DesktopItemsTransition<'_>) -> Result<S
             }
             if items[source_index].kind == DesktopItemKindCore::Folder
                 || items[target_index].kind == DesktopItemKindCore::Folder
-                || items[source_index].parent_folder_id.is_some()
                 || items[target_index].parent_folder_id.is_some()
             {
-                return Err("Folder merge requires two root desktop items".to_string());
+                return Err("Folder merge requires a leaf and a root target".to_string());
             }
             if desktop_items_same_source(&items[source_index], &items[target_index]) {
                 return Err("Folder cannot contain duplicate sources".to_string());

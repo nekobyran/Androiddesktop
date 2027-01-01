@@ -128,7 +128,10 @@ class NativeMediaPlayerPanel(
         visibility = View.GONE
     }
     private val audioStage = mediaColumn(activity)
-    private val workbench = MediaWorkbench(activity, if (audioOnly) audioStage else playerView, allowSidePane = false)
+    internal override val workbench = MediaWorkbench(
+        activity, if (audioOnly) audioStage else playerView,
+        allowSidePane = false, initiallyVisible = audioOnly,
+    )
     private val desktopControls = toolStrip(activity)
     private val desktopStrip = desktopControls.scrollingRow()
     private val headerOptions = mediaRow(activity)

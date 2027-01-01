@@ -196,32 +196,40 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                         }
                     }
                 },
-                // 需求 06：把文件拖到桌面应用图标上时，按包名用该应用打开。
                 launchFileWithApp = { path, title, packageName ->
                     fileManagerController.resolveDesktopReference(path) { result ->
                         result.onSuccess { file ->
-                            // 内部工具（文件管理器/媒体等）不是真实安装包，没有可解析的 Activity；
-                            // 交给文件路由器按格式分派内置面板。
-                            if (packageName.startsWith(internalToolPackagePrefix)) {
-                                openFileDocument(file, title)
-                            } else {
-                                desktopFileDropController.openWithPackage(file, title, packageName)
-                                    .onFailure { showDesktopFileError(it) }
+                            val tool = builtinDesktopApps().firstOrNull { it.packageName == packageName }
+                            val kind = tool?.let(::mediaKind)
+                            when {
+                                tool == null -> desktopFileDropController.openWithPackage(file, title, packageName)
+                                    .onFailure(::showDesktopFileError)
+                                isFileManagerApp(tool) -> {
+                                    val destination = fileManagerPanels.entries.lastOrNull { (id, panel) ->
+                                        id !in filePickerDialogs && id !in closingWindowIds && panel.activeDesktopFolderId == null
+                                    }
+                                    if (destination != null) {
+                                        focusColumn(destination.key)
+                                        destination.value.receiveDroppedFile(path, -1f, -1f) { moved ->
+                                            updateMovedDesktopFile(path, moved)
+                                        }
+                                    } else {
+                                        addWindow(tool, DisplayMode.PlaceholderSurface, title, allowDuplicate = true,
+                                            fileInitialTab = io.github.androiddesktop.files.FileTabTransfer(requireNotNull(file.parent)))
+                                    }
+                                }
+                                kind != null && BuiltinMediaKind.detect(title) == kind ->
+                                    openBuiltinMedia(kind, Uri.fromFile(file), title)
+                                isOfficeApp(tool) -> openOfficeDocument(Uri.fromFile(file), title)
+                                isAgentApp(tool) -> {
+                                    openAppFromChrome(tool)
+                                    if (agentPanels.values.lastOrNull()?.receiveDroppedFile(file, title) != true) {
+                                        DesktopFeedback.show(rootLayer, "hegimi 只接收图片附件")
+                                    }
+                                }
+                                else -> DesktopFeedback.show(rootLayer, "该应用不支持此文件")
                             }
-                        }.onFailure { showDesktopFileError(it) }
-                    }
-                },
-                // 需求 06：文件拖到桌面应用图标上，按目标包名打开（含内部工具分派）。
-                onFileDroppedOnApp = { path, packageName, title ->
-                    fileManagerController.resolveDesktopReference(path) { result ->
-                        result.onSuccess { file ->
-                            if (packageName.startsWith(internalToolPackagePrefix)) {
-                                openFileDocument(file, title)
-                            } else {
-                                desktopFileDropController.openWithPackage(file, title, packageName)
-                                    .onFailure { showDesktopFileError(it) }
-                            }
-                        }.onFailure { showDesktopFileError(it) }
+                        }.onFailure(::showDesktopFileError)
                     }
                 },
                 // 桌面文件菜单「打开方式」统一走应用内 4 列卡片选择器。
@@ -233,6 +241,16 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 },
                 dialogHost = this,
                 onProperties = ::showDesktopItemProperties,
+                openHomeSettings = { page, anchor -> openSettingsPage(page, anchor) },
+                setDockHidden = { hidden ->
+                    bottomBar?.let { bar ->
+                        bar.animate().cancel()
+                        if (!hidden) bar.visibility = View.VISIBLE
+                        bar.animate().alpha(if (hidden) 0f else 1f)
+                            .setDuration(AppMotion.duration(this, 200L))
+                            .withEndAction { if (hidden) bar.visibility = View.INVISIBLE }.start()
+                    }
+                },
                 gridColumns = { customization.desktopColumns },
                 gridRows = { customization.desktopRows },
                 visibleItem = { record ->
@@ -294,12 +312,34 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
     }
 }
 
+private fun MainActivity.DesktopHost.updateMovedDesktopFile(path: String, moved: String) {
+    desktopItemStore.retargetFile(path, moved, "", java.io.File(moved).name)
+    desktopItemHost.refresh()
+    fileManagerPanels.values.forEach { it.refreshDesktopFolder() }
+}
+
 private fun MainActivity.DesktopHost.installDesktopFileDrop() {
     with(hostActivity) {
         val desktopOrigin = IntArray(2)
         val dragOrigin = IntArray(2)
         val coveredBounds = Rect()
         var revealedSource: View? = null
+        fun revealDesktop(frame: View?) {
+            if (frame == null || frame.width < rootLayer.width * 0.8f || frame.height < rootLayer.height * 0.75f) return
+            revealedSource = frame
+            frame.animate().alpha(0.08f).setDuration(AppMotion.duration(this, 120))
+                .setInterpolator(MotionTokens.EaseOut).start()
+        }
+        fun restoreSource() {
+            revealedSource?.animate()?.alpha(1f)?.setDuration(AppMotion.duration(this, 160))
+                ?.setInterpolator(MotionTokens.EaseOut)?.start()
+            revealedSource = null
+        }
+        fun windowAt(x: Int, y: Int) = columnViews.entries.filter { (id, frame) ->
+            frame.isShown && frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(x, y) &&
+                (frame !== revealedSource || fileManagerPanels[id]?.hitsDirectory(x, y) == true)
+        }.maxWithOrNull(compareBy({ it.value.z }, { windowLayer.indexOfChild(it.value) }))
+        fun refreshFolders() = fileManagerPanels.values.forEach { it.refreshDesktopFolder() }
         // A top-level drag target keeps editable fields in a covering file window from taking the
         // native drag before it reaches the desktop. It has no touch or accessibility actions.
         val dragTarget = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
@@ -361,17 +401,48 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                     else -> true
                 }
             }
+            val shortcut = event.localState as? DesktopItemRecord
+            if (shortcut?.kind == DesktopItemKind.App) {
+                return@setOnDragListener when (event.action) {
+                    android.view.DragEvent.ACTION_DRAG_STARTED -> {
+                        val sourceId = fileManagerPanels.entries.firstOrNull {
+                            it.value.activeDesktopFolderId == shortcut.parentFolderId
+                        }?.key
+                        revealDesktop(sourceId?.let(columnViews::get))
+                        target.post { target.bringToFront() }
+                        true
+                    }
+                    android.view.DragEvent.ACTION_DROP -> {
+                        target.getLocationOnScreen(dragOrigin)
+                        desktopItemLayer.getLocationOnScreen(desktopOrigin)
+                        val sx = event.x + dragOrigin[0]
+                        val sy = event.y + dragOrigin[1]
+                        val window = windowAt(sx.roundToInt(), sy.roundToInt())
+                        val folder = window?.let { fileManagerPanels[it.key]?.activeDesktopFolderId }
+                        val x = sx - desktopOrigin[0]
+                        val y = sy - desktopOrigin[1]
+                        if (window != null && folder == null) {
+                            DesktopFeedback.show(rootLayer, "请把应用拖到桌面图标或桌面文件夹")
+                            return@setOnDragListener false
+                        }
+                        if (folder == null && (x < desktopItemLayer.paddingLeft || y < desktopItemLayer.paddingTop ||
+                            x >= desktopItemLayer.width - desktopItemLayer.paddingRight ||
+                            y >= desktopItemLayer.height - desktopItemLayer.paddingBottom)) return@setOnDragListener false
+                        desktopItemHost.dropShortcut(shortcut.id, x, y, folder).also { if (it) refreshFolders() }
+                    }
+                    android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                        restoreSource()
+                        true
+                    }
+                    else -> true
+                }
+            }
             val source = event.localState as? DesktopFileDrag ?: return@setOnDragListener false
             when (event.action) {
                 android.view.DragEvent.ACTION_DRAG_STARTED -> {
                     if (event.clipDescription?.hasMimeType(DesktopFileDrag.MIME_TYPE) != true) return@setOnDragListener false
                     if (source.desktopRecordId != null) desktopItemHost.setMobileRecycleBinVisible(true)
-                    val frame = source.sourceWindowId?.let(columnViews::get)
-                    if (frame != null && frame.width >= target.width * 0.8f && frame.height >= target.height * 0.75f) {
-                        revealedSource = frame
-                        frame.animate().alpha(0.08f).setDuration(AppMotion.duration(this, 120))
-                            .setInterpolator(MotionTokens.EaseOut).start()
-                    }
+                    revealDesktop(source.sourceWindowId?.let(columnViews::get))
                     target.post { target.bringToFront() }
                     Log.i("AndroiddesktopDesktopFiles", "dragStart sourceWindow=${source.sourceWindowId} revealed=${revealedSource != null}")
                     true
@@ -383,12 +454,7 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                     val y = event.y + dragOrigin[1] - desktopOrigin[1]
                     val screenX = (dragOrigin[0] + event.x).roundToInt()
                     val screenY = (dragOrigin[1] + event.y).roundToInt()
-                    val targetWindow = columnViews.entries.filter { (id, frame) ->
-                        // 文件管理器窗口可接收投回自身窗口的拖放，用于选定复制/移动目标；
-                        // 其它窗口仍排除源窗口，避免自投。
-                        (frame !== revealedSource || fileManagerPanels.containsKey(id)) && frame.isShown &&
-                            frame.getGlobalVisibleRect(coveredBounds) && coveredBounds.contains(screenX, screenY)
-                    }.maxWithOrNull(compareBy({ it.value.z }, { windowLayer.indexOfChild(it.value) }))
+                    val targetWindow = windowAt(screenX, screenY)
                     if (targetWindow != null) {
                         val id = targetWindow.key
                         val app = windowApps[id]
@@ -396,9 +462,27 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                         val filePanel = fileManagerPanels[id]
                         val agentPanel = agentPanels[id]
                         val mediaPanel = mediaPanels[id]
-                        if (filePanel != null) {
+                        val folder = filePanel?.activeDesktopFolderId
+                        if (filePanel != null && folder != null) {
+                            val child = filePanel.folderChildAt(screenX, screenY)
+                            val record = source.desktopRecordId
+                            if (record != null) {
+                                return@setOnDragListener desktopItemHost.dropShortcut(record, x, y, folder, child)
+                                    .also { if (it) refreshFolders() }
+                            }
+                            fileManagerController.resolveDesktopReference(source.path) { result ->
+                                result.onSuccess { file ->
+                                    if (desktopItemStore.load().any { it.id == folder }) {
+                                        desktopItemHost.acceptFileDrop(file.absolutePath, source.title, x, y, folder, child)
+                                        refreshFolders()
+                                    } else DesktopFeedback.show(rootLayer, "目标文件夹已关闭或移除")
+                                }.onFailure(::showDesktopFileError)
+                            }
+                        } else if (filePanel != null) {
                             Log.i("AndroiddesktopDesktopFiles", "drop target=fileManager window=$id")
-                            filePanel.receiveDroppedFile(source.path, screenX.toFloat(), screenY.toFloat())
+                            filePanel.receiveDroppedFile(source.path, screenX.toFloat(), screenY.toFloat()) { moved ->
+                                updateMovedDesktopFile(source.path, moved)
+                            }
                             focusColumn(id)
                         } else if (agentPanel != null) {
                             Log.i("AndroiddesktopDesktopFiles", "drop target=agent window=$id")
@@ -480,6 +564,10 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                     ) {
                         return@setOnDragListener true
                     }
+                    if (desktopRecordId != null) {
+                        return@setOnDragListener desktopItemHost.dropShortcut(desktopRecordId, x, y)
+                            .also { if (it) refreshFolders() }
+                    }
                     val profile = desktopItemStore.profile
                     fileManagerController.resolveDesktopReference(source.path) { result ->
                         result.onSuccess { file ->
@@ -487,6 +575,7 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                                 showDesktopFileError(IllegalStateException("桌面模式已切换，请重新拖放文件"))
                             } else {
                                 desktopItemHost.acceptFileDrop(file.absolutePath, source.title, x, y)
+                                refreshFolders()
                             }
                         }.onFailure { showDesktopFileError(it) }
                     }
@@ -495,11 +584,7 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                 android.view.DragEvent.ACTION_DRAG_ENDED -> {
                     desktopItemHost.setMobileRecycleBinVisible(false)
                     Log.i("AndroiddesktopDesktopFiles", "dragEnd accepted=${event.result}")
-                    revealedSource?.let { frame ->
-                        frame.animate().alpha(1f).setDuration(AppMotion.duration(this, 160))
-                            .setInterpolator(MotionTokens.EaseOut).start()
-                    }
-                    revealedSource = null
+                    restoreSource()
                     true
                 }
                 else -> true
@@ -961,7 +1046,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 (updated.colorSource == DesktopColorSource.Custom && previous.customColorSeedArgb != updated.customColorSeedArgb)
                             val displayModeChanged = previous.displayMode != updated.displayMode
             val windowModeChanged = previous.windowMode != updated.windowMode
-            val titleBarEffectsChanged = previous.windowTitleBarBlurEnabled != updated.windowTitleBarBlurEnabled ||
+            val titleBarEffectsChanged = previous.windowChromeStyle != updated.windowChromeStyle ||
+                previous.windowTitleBarHeightDp != updated.windowTitleBarHeightDp ||
+                previous.windowTitleBarBlurEnabled != updated.windowTitleBarBlurEnabled ||
                 previous.windowTitleBarBlurRadiusDp != updated.windowTitleBarBlurRadiusDp ||
                 previous.windowTitleBarReflectionEnabled != updated.windowTitleBarReflectionEnabled
             val wallpaperChanged = previous.wallpaperMode != updated.wallpaperMode ||
@@ -1084,7 +1171,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             }
             if (titleBarEffectsChanged) {
                 columnViews.values.forEach { view ->
-                    (view as? BorderlessDesktopWindow)?.setTitleBarEffects(
+                    if (view !is BorderlessDesktopWindow) return@forEach
+                    view.setWindowChrome(updated.windowChromeStyle, updated.windowTitleBarHeightDp)
+                    view.setTitleBarEffects(
                         updated.windowTitleBarBlurEnabled,
                         updated.windowTitleBarBlurRadiusDp,
                         updated.windowTitleBarReflectionEnabled,

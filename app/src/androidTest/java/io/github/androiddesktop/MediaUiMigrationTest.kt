@@ -98,6 +98,7 @@ class MediaUiMigrationTest {
         }) { panel ->
             val image = panel.findOne<ImageEditorSurface>()
             val bench = panel.findOne<MediaWorkbench>()
+            main { image.performClick() }
             await("image decoded in side layout") {
                 image.image != null && bench.orientation == LinearLayout.HORIZONTAL && image.width >= panel.mediaDp(360)
             }
@@ -183,6 +184,7 @@ class MediaUiMigrationTest {
                 onPickExportTarget = { name, _ -> target = name })
         }) { panel ->
             val playerView = panel.findOne<PlayerView>()
+            main { playerView.performClick() }
             val surface = playerView.videoSurfaceView as TextureView
             await("video prepared") {
                 playerView.player?.playbackState == Player.STATE_READY && surface.isAvailable &&
@@ -297,6 +299,7 @@ class MediaUiMigrationTest {
         }) { panel ->
             val image = panel.findOne<ImageEditorSurface>()
             val bench = panel.findOne<MediaWorkbench>()
+            main { image.performClick() }
             val nav = panel.findOne<BottomNavigationView>()
             await("desktop crop preview") {
                 image.image != null && bench.orientation == LinearLayout.HORIZONTAL && !nav.isShown
@@ -431,6 +434,7 @@ class MediaUiMigrationTest {
                 onPickExportTarget = { _, _ -> })
         }) { panel ->
             val playerView = panel.findOne<PlayerView>()
+            main { playerView.performClick() }
             val surface = playerView.videoSurfaceView as TextureView
             val transport = panel.findOne<MobileTransport>()
             await("desktop video ready") {

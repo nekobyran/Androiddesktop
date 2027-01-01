@@ -55,7 +55,7 @@ class NativeImageViewerPanel(
     }
     private enum class Tool { Viewport, Crop, Color, Output }
 
-    private val workbench = MediaWorkbench(activity, canvasView)
+    internal override val workbench = MediaWorkbench(activity, canvasView, initiallyVisible = false)
     private val toolRow = mediaRow(activity)
     private val desktopTabs = toolRow.scrollingRow()
     private val rail = ScrollView(activity).apply { setBackgroundColor(Material3Tokens.SurfaceContainerLow) }

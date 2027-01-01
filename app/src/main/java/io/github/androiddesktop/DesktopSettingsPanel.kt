@@ -1857,17 +1857,16 @@ class DesktopSettingsPanel(
         addView(choiceRow(ui("Dock / 运行栏恢复动画"), DesktopWindowRestoreStyle.entries, state.windowRestoreAnimation, ::windowRestoreLabel, default = DesktopCustomization.Default.windowRestoreAnimation) {
             update { copy(windowRestoreAnimation = it) }
         })
-        if (state.displayMode != DesktopDisplayMode.Desktop) {
-            addView(choiceRow(ui("应用窗口顶栏"), DesktopWindowChromeStyle.entries, state.windowChromeStyle, ::windowChromeStyleLabel, default = DesktopCustomization.Default.windowChromeStyle) {
-                update { copy(windowChromeStyle = it) }
+        addView(choiceRow(ui("应用窗口顶栏"), DesktopWindowChromeStyle.entries, state.windowChromeStyle, ::windowChromeStyleLabel, default = DesktopCustomization.Default.windowChromeStyle) {
+            update { copy(windowChromeStyle = it) }
+            renderCategory(selectedCategory, animate = false)
+        })
+        if (state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) {
+            addView(sliderRow(ui("标题栏高度"), state.windowTitleBarHeightDp, 32, 72, " dp", default = DesktopCustomization.Default.windowTitleBarHeightDp) { update { copy(windowTitleBarHeightDp = it) } })
+            addView(toggleRow(ui("应用窗口标题栏倒影"), ui("将标题栏下方的窗口内容上下翻转后显示在标题栏"), state.windowTitleBarReflectionEnabled, default = DesktopCustomization.Default.windowTitleBarReflectionEnabled) {
+                update { copy(windowTitleBarReflectionEnabled = it) }
             })
         }
-        addView(sliderRow(ui("标题栏高度"), state.windowTitleBarHeightDp, 32, 72, " dp", default = DesktopCustomization.Default.windowTitleBarHeightDp) { update { copy(windowTitleBarHeightDp = it) } }.apply {
-            visibility = if (state.displayMode == DesktopDisplayMode.Desktop || state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
-        })
-        addView(toggleRow(ui("应用窗口标题栏倒影"), ui("将标题栏下方的窗口内容上下翻转后显示在标题栏"), state.windowTitleBarReflectionEnabled, default = DesktopCustomization.Default.windowTitleBarReflectionEnabled) {
-            update { copy(windowTitleBarReflectionEnabled = it) }
-        })
         addResizeTriggerSettings(this, state.resizeTrigger)
         addView(sliderRow(ui("托管窗口失焦帧率（5–60）"), state.unfocusedWindowFps, 5, 60, " fps", default = DesktopCustomization.Default.unfocusedWindowFps) { update { copy(unfocusedWindowFps = it) } })
         addView(sliderRow(ui("失焦多久后限帧（0–180）"), state.unfocusedWindowDelaySeconds, 0, 180, ui(" 秒"), default = DesktopCustomization.Default.unfocusedWindowDelaySeconds) { update { copy(unfocusedWindowDelaySeconds = it) } })

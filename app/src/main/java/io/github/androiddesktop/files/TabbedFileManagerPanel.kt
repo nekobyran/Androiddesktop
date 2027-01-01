@@ -160,13 +160,26 @@ class TabbedFileManagerPanel(
         activeFilesPage?.panel?.openLocation(path)
     }
 
+    internal fun hitsDirectory(x: Int, y: Int): Boolean {
+        val page = activeFilesPage?.panel ?: return false
+        return page.dropDestinationAt(x.toFloat(), y.toFloat()) != page.locationPath
+    }
+
+    internal val activeDesktopFolderId get() = (activePage as? FolderTabPage)?.state?.source?.id
+
+    internal fun folderChildAt(x: Int, y: Int) = (activePage as? FolderTabPage)?.panel?.childAtScreen(x, y)
+
+    internal fun refreshDesktopFolder() {
+        (activePage as? FolderTabPage)?.panel?.refresh()
+    }
+
     fun receiveDroppedFile(path: String) {
         activeFilesPage?.panel?.receiveDroppedFile(path)
     }
 
     /** 桌面跨窗口拖放：委托当前标签页按屏幕坐标选择复制/移动目标。 */
-    fun receiveDroppedFile(path: String, screenX: Float, screenY: Float) {
-        activeFilesPage?.panel?.receiveDroppedFile(path, screenX, screenY)
+    fun receiveDroppedFile(path: String, screenX: Float, screenY: Float, onMoved: ((String) -> Unit)? = null) {
+        activeFilesPage?.panel?.receiveDroppedFile(path, screenX, screenY, onMoved)
     }
 
     /** 外部分发的压缩包在当前标签页内置浏览。 */

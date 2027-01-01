@@ -31,6 +31,7 @@ internal class MediaWorkbench(
     activity: Activity,
     private val preview: View,
     private val allowSidePane: Boolean = true,
+    initiallyVisible: Boolean = true,
 ) : LinearLayout(activity) {
     val tools = mediaColumn(activity)
     private val barHost = FrameLayout(activity).apply {
@@ -54,10 +55,12 @@ internal class MediaWorkbench(
         addView(tools, FrameLayout.LayoutParams(-1, -2))
     }
 
-    var toolsVisible = true
+    var onToolsVisibilityChanged: ((Boolean) -> Unit)? = null
+    var toolsVisible = initiallyVisible
         private set
 
     init {
+        if (!toolsVisible) inspector.visibility = GONE
         addView(preview, LayoutParams(-1, 0, 1f))
         addView(inspector, LayoutParams(-1, -2))
         addView(barHost, LayoutParams(-1, -2))
@@ -130,6 +133,7 @@ internal class MediaWorkbench(
     fun showTools(show: Boolean) {
         if (toolsVisible == show) return
         toolsVisible = show
+        onToolsVisibilityChanged?.invoke(show)
         if (desktopRail != null) requestLayout()
         inspector.animate().cancel()
         if (show) MaterialSurfaceControls.fadeIn(inspector) else MaterialSurfaceControls.fadeOut(inspector)
