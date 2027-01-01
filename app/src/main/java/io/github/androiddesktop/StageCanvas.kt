@@ -251,7 +251,8 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         val offset = margin + gap * if (second) 1.5f else .5f
         val anchor = (start - offset) / usable
         val cross = if (vertical) {
-            host.panes.maxOfOrNull { pane ->
+            host.panes.take(board.mode.limit).maxOfOrNull { pane ->
+                if (pane.visibility != View.VISIBLE) return@maxOfOrNull 0
                 val bounds = pane.bounds
                 if (abs(bounds.right - x) <= gap || abs(bounds.left - x) <= gap) bounds.height() else 0
             } ?: 0

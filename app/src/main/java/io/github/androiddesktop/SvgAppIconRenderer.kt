@@ -124,28 +124,6 @@ object SvgAppIconRenderer {
         "M6,9 H18 L16.8,20.2 C16.74,20.7 16.32,21 15.82,21 H8.18 C7.68,21 7.26,20.7 7.2,20.2 Z",
     ))
 
-    /** 24×24 圆角方块（仅用 M/H/V/C/Z，供 [LAUNCHPAD] 拼 3×3 网格）。 */
-    private fun roundedSquare(x: Float, y: Float, size: Float, radius: Float): String {
-        val right = x + size
-        val bottom = y + size
-        val k = radius * 0.5523f
-        return "M${x + radius},${y} H${right - radius} " +
-            "C${right - radius + k},${y} ${right},${y + radius - k} ${right},${y + radius} " +
-            "V${bottom - radius} " +
-            "C${right},${bottom - radius + k} ${right - radius + k},${bottom} ${right - radius},${bottom} " +
-            "H${x + radius} " +
-            "C${x + radius - k},${bottom} ${x},${bottom - radius + k} ${x},${bottom - radius} " +
-            "V${y + radius} " +
-            "C${x},${y + radius - k} ${x + radius - k},${y} ${x + radius},${y} Z"
-    }
-
-    /** 启动台：3×3 圆角方块网格（Material Icons `apps` 语义，重绘为 SVG 圆角网格）。 */
-    private val LAUNCHPAD = Glyph(
-        listOf(3.1f, 9.5f, 15.9f).flatMap { x ->
-            listOf(3.1f, 9.5f, 15.9f).map { y -> roundedSquare(x, y, 5.0f, 1.4f) }
-        },
-    )
-
     /** 内置应用包名 → 字形；非内部包名返回 null，交回系统/自定义图标。 */
     private fun glyphFor(packageName: String): Glyph? = when {
         !packageName.startsWith(INTERNAL_PACKAGE_PREFIX) -> null
@@ -171,9 +149,6 @@ object SvgAppIconRenderer {
         packageName.startsWith("io.github.androiddesktop.internal.dialog") -> DIALOG
         else -> null
     }
-
-    /** 启动台入口图标：与内置应用共用同一套动态底板/字形配色。 */
-    fun launcherDrawable(): Drawable = SvgIconDrawable(LAUNCHPAD)
 
     /** 桌面回收站图标：与内置应用完全相同的 SVG 底板内缩、配色与字形缩放。 */
     fun recycleBinDrawable(): Drawable = SvgIconDrawable(TRASH)
@@ -213,6 +188,7 @@ object SvgAppIconRenderer {
     }
 
     private class SvgIconDrawable(private val glyph: Glyph) : Drawable() {
+        private val glass by lazy { IconGlassPlate() }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -234,9 +210,11 @@ object SvgAppIconRenderer {
             val w = b.width().toFloat()
             val h = b.height().toFloat()
             val size = min(w, h).coerceAtLeast(1f)
-            val rect = drawBackplate(canvas, b, Material3Tokens.PrimaryContainer, fill)
+            val contentOnly = MonochromeIconTint.contentOnlyEnabled
+            val rect = if (contentOnly) glass.draw(canvas, this)
+                else drawBackplate(canvas, b, Material3Tokens.PrimaryContainer, fill)
 
-            glyphPaint.color = Material3Tokens.OnPrimaryContainer
+            glyphPaint.color = if (contentOnly) Material3Tokens.OnSurface else Material3Tokens.OnPrimaryContainer
             val inset = size * GlyphInsetFraction
             val glyphSide = size - inset * 2
             val scale = glyphSide / 24f

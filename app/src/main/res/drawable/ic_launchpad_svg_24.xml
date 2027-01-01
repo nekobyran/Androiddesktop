@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   启动台图标（SVG 重绘）：3×3 圆角方块网格，24×24 viewport。
-  Dock 侧由 SvgAppIconRenderer.launcherDrawable() 用同一套网格 + Material 3 动态色绘制；
+  Dock 使用透明的 ic_launchpad_apps_24，由宿主按背景取色。
   顶栏/设置等单色入口引用本矢量，颜色由 tint 决定。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"

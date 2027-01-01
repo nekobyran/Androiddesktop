@@ -931,5 +931,6 @@ internal fun MainActivity.DesktopHost.refreshMobileBuiltinVisibility() {
         launcherRenderedGeneration = -1
         launchableAppsCache?.let { renderLauncherApps(it, launcherQuery) }
         if (isDesktopItemHostInitialized) desktopItemHost.refresh(animate = false)
+        refreshDockApps()
     }
 }

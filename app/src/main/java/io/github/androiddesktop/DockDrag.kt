@@ -19,7 +19,7 @@ import kotlin.math.roundToInt
 /** Owns one captured pointer, including the part of its path outside the bar. */
 internal class DockDrag(private val host: MainActivity.DesktopHost) {
     private val state get() = host.dockState
-    private val vertical get() = host.customization.dockDirection.vertical
+    private val vertical get() = host.customization.activeDockDirection.vertical
     private val density get() = host.hostActivity.resources.displayMetrics.density
     private val reduced get() = AppMotion.reducedMotion(host.hostActivity)
     private fun axis(x: Float, y: Float) = if (vertical) y else x
@@ -141,7 +141,7 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
     private fun follow(down: Press, x: Float, y: Float) {
         val copy = ghost ?: return
         root.getLocationOnScreen(point)
-        val lift = when (host.customization.dockDirection) {
+        val lift = when (host.customization.activeDockDirection) {
             DesktopBarDirection.Bottom, DesktopBarDirection.Right -> -12f * density
             DesktopBarDirection.Top, DesktopBarDirection.Left -> 12f * density
         }

@@ -911,7 +911,7 @@ private fun MainActivity.DesktopHost.setMobileHostedFullscreen(id: Int, frame: B
                 if (!frame.fullscreen) mobileHostedRestoreBounds[id] = frame.currentBounds()
             }
             frame.setMobileFullscreenMode(true)
-            frame.applyMobileInsets(desktopSafeInsets)
+            frame.applyMobileInsets(mobileContentInsets())
             frame.setFullscreenState(true)
             if (windowLayer.width > 0 && windowLayer.height > 0) {
                 frame.applyWindowBounds(Rect(0, 0, windowLayer.width, windowLayer.height), notify = false)

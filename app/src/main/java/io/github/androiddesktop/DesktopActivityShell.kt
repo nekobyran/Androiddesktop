@@ -24,6 +24,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import eightbitlab.com.blurview.BlurTarget
+import eightbitlab.com.blurview.IconWallpaper
 import eightbitlab.com.blurview.CroppedBlurView as BlurView
 import io.github.androiddesktop.files.AndroidFileManagerController
 import io.github.androiddesktop.files.DesktopFileDrag
@@ -58,13 +59,16 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                     val safe = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
                     )
+                    val safeBottom = if (customization.mobileDockActive) {
+                        maxOf(safe.bottom, insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom)
+                    } else safe.bottom
                     if (
                         desktopSafeInsets.left != safe.left ||
                         desktopSafeInsets.top != safe.top ||
                         desktopSafeInsets.right != safe.right ||
-                        desktopSafeInsets.bottom != safe.bottom
+                        desktopSafeInsets.bottom != safeBottom
                     ) {
-                        desktopSafeInsets.set(safe.left, safe.top, safe.right, safe.bottom)
+                        desktopSafeInsets.set(safe.left, safe.top, safe.right, safeBottom)
                         applyDesktopSafeInsets()
                     }
                     // The physical desktop surface must remain edge-to-edge. Insets are
@@ -95,6 +99,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 clipChildren = false
                 clipToPadding = false
             }
+            rootLayer.setTag(R.id.icon_wallpaper, IconWallpaper(wallpaperBlurTarget))
             desktopBlurTarget.addView(
                 wallpaperBlurTarget,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -121,7 +126,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
             desktopBlurTarget.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             customization = customizationStore.load()
             // 纯色模式必须在解析任何图标之前生效，否则首帧还是彩色图标。
-            MonochromeIconTint.setEnabled(customization.monochromeIcons)
+            MonochromeIconTint.setEnabled(customization.monochromeIcons, customization.contentOnlyIcons)
             Material3Tokens.surfaces = customization.surfaces
             DesktopTypography.configure(customization.fonts)
 
@@ -243,7 +248,9 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 onProperties = ::showDesktopItemProperties,
                 openHomeSettings = { page, anchor -> openSettingsPage(page, anchor) },
                 setDockHidden = { hidden ->
-                    bottomBar?.let { bar ->
+                    if (customization.mobileDockActive) {
+                        setDesktopChromeSuppressed(hidden || launcherChromeSuppressed)
+                    } else bottomBar?.let { bar ->
                         bar.animate().cancel()
                         if (!hidden) bar.visibility = View.VISIBLE
                         bar.animate().alpha(if (hidden) 0f else 1f)
@@ -394,7 +401,13 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                             hideLauncher()
                         } else {
                             launcherPanel.alpha = 1f
-                            if (launcherPanel.isShown) applyLauncherBlur(true)
+                            if (launcherPanel.isShown) {
+                                if (customization.mobileDockActive) {
+                                    launcherChromeSuppressed = true
+                                    setDesktopChromeSuppressed(true)
+                                }
+                                applyLauncherBlur(true)
+                            }
                         }
                         true
                     }
@@ -610,7 +623,8 @@ internal fun MainActivity.DesktopHost.applyShellContentInsets() {
         if (isShellContentInitialized) {
             // A hosted mobile frame paints under the bars. Only its controls need safe insets.
             val immersive = fullscreenFront
-            columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyMobileInsets(desktopSafeInsets) }
+            val contentInsets = mobileContentInsets()
+            columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyMobileInsets(contentInsets) }
             val edgeToEdge = fullscreenFront || customization.displayMode == DesktopDisplayMode.Android
             val horizontal = if (edgeToEdge) 0 else dp(layoutMetrics.outerHorizontalDp)
             val vertical = if (edgeToEdge) 0 else dp(layoutMetrics.outerVerticalDp)
@@ -729,8 +743,8 @@ internal fun MainActivity.DesktopHost.measureDesktopChromeInsets(layer: View, in
     with(hostActivity) {
         val bars = buildList {
             finderBar?.let { add(it to DesktopBarDirection.Top) }
-            if (customization.dockEnabled && isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock)) {
-                add(dockGlass to customization.dockDirection)
+            if (customization.activeDockEnabled && isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock || customization.mobileDockActive)) {
+                add(dockGlass to customization.activeDockDirection)
             }
             (bottomBar as? ViewGroup)?.let { holder ->
                 for (index in 0 until holder.childCount) {
@@ -806,7 +820,7 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         }
 
         dockHolder = buildDock()
-        if (customization.displayMode == DesktopDisplayMode.Desktop && customization.dockEnabled) {
+        if (customization.activeDockEnabled) {
             rootLayer.addView(
                 dockHolder,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -819,6 +833,7 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         }
         refreshLauncherBlurChromeViews()
         refreshDockApps()
+        ViewCompat.requestApplyInsets(rootLayer)
         applyDesktopSafeInsets()
         // 重建会换上新顶栏，必须把当前全屏前台状态重新应用到新实例。
         refreshFullscreenFront(force = true)
@@ -989,8 +1004,14 @@ internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCus
                 return@apply
             }
             if (value.displayMode == DesktopDisplayMode.Android) {
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-                show(WindowInsetsCompat.Type.systemBars())
+                if (value.mobileDockActive && !barsState.chromeSuppressedByShell) {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    show(WindowInsetsCompat.Type.statusBars())
+                    hide(WindowInsetsCompat.Type.navigationBars())
+                } else {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                    show(WindowInsetsCompat.Type.systemBars())
+                }
                 return@apply
             }
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1091,8 +1112,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             val desktopGridChanged = previous.desktopColumns != updated.desktopColumns ||
                 previous.desktopRows != updated.desktopRows
             // 全图标纯色模式：所有图标解析器读同一个全局开关，切换后由下方 post 重刷一遍图标。
-            val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons) ||
-                previous.monochromeIcons != updated.monochromeIcons
+            val iconStyleChanged = MonochromeIconTint.setEnabled(updated.monochromeIcons, updated.contentOnlyIcons) ||
+                previous.monochromeIcons != updated.monochromeIcons ||
+                previous.contentOnlyIcons != updated.contentOnlyIcons
             val iconThemeChanged = previous.iconTheme != updated.iconTheme
             customization = updated
             if (previous.resizeTrigger != updated.resizeTrigger) {

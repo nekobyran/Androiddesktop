@@ -99,14 +99,20 @@ object MonochromeIconTint {
     private var enabled = false
 
     /** 开关变化时清空缓存：两种模式的字形不同，混用会串色。@return 状态是否真的发生变化。 */
-    fun setEnabled(value: Boolean): Boolean {
-        if (enabled == value) return false
+    fun setEnabled(value: Boolean, contentOnly: Boolean = false): Boolean {
+        val glass = value && contentOnly
+        if (enabled == value && glass == contentOnlyEnabled) return false
         enabled = value
+        contentOnlyEnabled = glass
         cache.evictAll()
         return true
     }
 
     fun isEnabled(): Boolean = enabled
+
+    @Volatile
+    internal var contentOnlyEnabled = false
+        private set
 
     /** 单个包名换图标时局部失效。 */
     fun invalidate(key: String) {
@@ -136,18 +142,21 @@ object MonochromeIconTint {
         if (source == null) return null
         // 自有 SVG 应用图标已按统一主题色绘制，跳过二次染色；仍复制独立实例供各 View 使用。
         if (!enabled || SvgAppIconRenderer.isThemedIcon(source)) return copyOf(source, resources)
-        val cacheKey = "$color|$backplateColor|${System.identityHashCode(source)}|$key"
+        val glass = contentOnlyEnabled && backplateColor != null
+        val ink = if (glass) Material3Tokens.OnSurface else color
+        val cacheKey = "$glass|$ink|$backplateColor|${System.identityHashCode(source)}|$key"
         val hit = cache.get(cacheKey)?.takeIf { it.source === source }
         val glyph = hit?.drawable
-            ?: render(source, color, backplateColor)?.also { cache.put(cacheKey, Glyph(source, it)) }
-        return copyOf(glyph ?: source, resources)
+            ?: render(source, ink, backplateColor, glass)?.also { cache.put(cacheKey, Glyph(source, it)) }
+        val result = copyOf(glyph ?: source, resources)
+        return if (glass) GlassAppIcon(result) else result
     }
 
     /** 只共享 ConstantState/Bitmap，View 的 bounds、callback 和 mutate 状态各自独立。 */
     private fun copyOf(prototype: Drawable, resources: android.content.res.Resources?): Drawable =
         prototype.constantState?.newDrawable(resources)?.mutate() ?: prototype
 
-    private fun render(source: Drawable, color: Int, backplateColor: Int?): Drawable? = runCatching {
+    private fun render(source: Drawable, color: Int, backplateColor: Int?, glass: Boolean): Drawable? = runCatching {
         val layer = glyphLayer(source)
         val mask = Bitmap.createBitmap(GlyphPixels, GlyphPixels, Bitmap.Config.ARGB_8888)
         val previousBounds = Rect(layer.drawable.bounds)
@@ -170,7 +179,7 @@ object MonochromeIconTint {
         val bitmap = Bitmap.createBitmap(GlyphPixels, GlyphPixels, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val tile = Rect(0, 0, GlyphPixels, GlyphPixels)
-        val plate = SvgAppIconRenderer.drawBackplate(canvas, tile, backplateColor, Paint(Paint.ANTI_ALIAS_FLAG))
+        val plate = if (glass) RectF(tile) else SvgAppIconRenderer.drawBackplate(canvas, tile, backplateColor, Paint(Paint.ANTI_ALIAS_FLAG))
         val ink = glyph?.let(::glyphBounds)?.takeUnless { it.isEmpty } ?: tile
         val glyphSide = GlyphPixels * (1f - 2f * SvgAppIconRenderer.GlyphInsetFraction)
         val scale = glyphSide / maxOf(ink.width(), ink.height())
@@ -179,7 +188,9 @@ object MonochromeIconTint {
         canvas.drawBitmap(out, ink, RectF(
             plate.centerX() - halfWidth, plate.centerY() - halfHeight,
             plate.centerX() + halfWidth, plate.centerY() + halfHeight,
-        ), Paint(Paint.FILTER_BITMAP_FLAG))
+        ), Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            if (glass) colorFilter = android.graphics.PorterDuffColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN)
+        })
         out.recycle()
         BitmapDrawable(null, bitmap)
     }.getOrNull()

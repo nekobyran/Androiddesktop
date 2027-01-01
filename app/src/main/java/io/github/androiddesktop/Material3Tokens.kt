@@ -21,6 +21,11 @@ import com.google.android.material.color.MaterialColors
 object Material3Tokens {
     var surfaces = PanelAppearance()
 
+    internal val ComposerGradient = intArrayOf(
+            0xff18b58b.toInt(), 0xff39c8ef.toInt(), 0xff8067ff.toInt(),
+            0xfff05baf.toInt(), 0xffffab45.toInt(), 0xff83d445.toInt(), 0xff18b58b.toInt(),
+        )
+
     fun stylePanel(drawable: GradientDrawable, style: PanelAppearance = surfaces) {
         val fill = if (style.contrast < 10) {
             ColorUtils.blendARGB(Surface, SurfaceContainer, style.contrast / 10f)

@@ -319,6 +319,7 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
         with(hostActivity) {
             chromeSuppressedByShell = suppressed
             applyDesktopChromeSuppression()
+            if (customization.mobileDockActive) applySystemBarVisibility(customization)
         }
     }
 }
@@ -326,7 +327,8 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
 internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
     with(barsState) {
         with(hostActivity) {
-            val suppressed = chromeSuppressedByShell || compactPickerExpanded || fullscreenFront
+            val suppressed = chromeSuppressedByShell || compactPickerExpanded ||
+                (fullscreenFront && !customization.mobileDockActive)
             chromeSuppressed = suppressed
             if (suppressed) {
                 bottomBarInfo?.dismiss()
@@ -411,7 +413,7 @@ private fun MainActivity.DesktopHost.currentBatteryText(): String {
      * 需求 13 托盘入口：把当前所有普通窗口收起，回到干净桌面。
      * 与 DesktopSystemUiController 的 showDesktop() 语义保持一致。
      */
-private fun MainActivity.DesktopHost.minimizeAllWindowsToDesktop() {
+internal fun MainActivity.DesktopHost.minimizeAllWindowsToDesktop() {
     with(hostActivity) {
             niriManager.snapshot().windows
                 .map { it.windowId }
@@ -551,27 +553,23 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
     }
 }
 
-/**
- * 启动台火箭图标自带浅灰圆形底色，单色 tint 会把底色和火箭压成一整块，
- * 因此这几个入口对它跳过 tint，其余图标保持原来的内容色。
- */
-internal fun MainActivity.DesktopHost.applyEntryIconTint(image: ImageView, iconRes: Int, tint: Int) {
-    with(hostActivity) {
-        image.imageTintList = ColorStateList.valueOf(tint)
-    }
+internal fun applyEntryIconTint(image: ImageView, tint: Int) {
+    image.imageTintList = ColorStateList.valueOf(tint)
 }
 
-private fun MainActivity.DesktopHost.taskbarButton(label: String, vertical: Boolean, scale: Float, iconRes: Int, onClick: (View) -> Unit): View = with(hostActivity) {
+internal fun MainActivity.DesktopHost.taskbarButton(label: String, vertical: Boolean, scale: Float, iconRes: Int, onClick: (View) -> Unit): View = with(hostActivity) {
     LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             contentDescription = "androiddesktop-taskbar-$label"
-            background = Material3Tokens.ripple(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 104), dp(10))
+            val fill = if (iconRes == R.drawable.ic_launchpad_apps_24) Color.TRANSPARENT
+                else ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 104)
+            background = Material3Tokens.ripple(fill, dp(10))
             AppMotion.installPressFeedback(this)
             val size = dp((22 * scale).toInt().coerceAtLeast(18))
             val icon = ImageView(hostActivity).apply {
                 setImageResource(iconRes)
-                applyEntryIconTint(this, iconRes, Material3Tokens.OnSurface)
+                applyEntryIconTint(this, Material3Tokens.OnSurface)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
