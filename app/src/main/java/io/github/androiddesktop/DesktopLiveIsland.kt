@@ -36,35 +36,45 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * 顶栏中央实时活动岛。
- *
- * 交互来源参考：
- * - https://github.com/bughunter11/Islandify（通知摘要、媒体 artwork 和控制）
- * - https://github.com/EvanKoe/expressive-cutout（Material 动效与实时活动分层）
- *
- * 本实现只使用项目已有的 NotificationListenerService + MediaSessionManager、allowlist 与
- * NotificationManagerCompat 监听授权，不新增权限或独立服务。调用方每秒调用 [update] 即可；
- * 内部通过 key/revision 保持视图稳定，只有内容真正切换时才重绘。
- */
-class DesktopLiveIsland(
+/** Clock, popup, system feedback and media share one centered, clipped shell. */
+internal class DesktopLiveIsland(
     private val activity: Activity,
-    private val requestExpandedWidth: (Boolean) -> Unit,
+    private val clock: NyxuriBarClock,
+    private val lanePill: Boolean,
     private val openNotificationCenter: (View) -> Unit,
 ) {
     private sealed interface PageRef {
         data class Notice(val key: String) : PageRef
         data object Media : PageRef
+        data object Recording : PageRef
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val root = FrameLayout(activity)
-
     val view: View = root
-
+    private val shell = FrameLayout(activity)
     private val touchHost = FrameLayout(activity)
     private val pill = LinearLayout(activity)
     private val pageHost = FrameLayout(activity)
+    private val signals = NyxuriIslandSignals(activity, handler) { render() }
+    private var activeWidth = 0
+    private var lastWheel = -200L
+    private var noticeClock: TextView? = null
+    private var levelValue: TextView? = null
+    private var mediaWidth = 0
+    private var recording: DesktopCapturePanel.RecordingStatus? = null
+    private var recordingTime: TextView? = null
+    private val notificationExpired = Runnable { render() }
+    private val mediaBadge = compactIconButton(
+        R.drawable.ic_music_note_24, activity.desktopText("媒体"),
+    ) { focusMedia() }
+    private val recordingBadge = compactIconButton(
+        R.drawable.ic_desktop_file_video_24, activity.desktopText("录制"),
+    ) {
+        forceIdle = false
+        manualPage = PageRef.Recording
+        render()
+    }
     private val nextPageButton = compactIconButton(
         R.drawable.ic_chevron_right_24,
         activity.getString(R.string.live_island_next_item),
@@ -85,7 +95,6 @@ class DesktopLiveIsland(
     }
     private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
 
-    private var allowPredicate: (DesktopNotificationRepository.Entry) -> Boolean = { true }
     private var pages: List<DesktopNotificationRepository.Entry> = emptyList()
     private var currentNotificationKey: String? = null
     private var lastSeenRevision = Long.MIN_VALUE
@@ -93,7 +102,7 @@ class DesktopLiveIsland(
     private var mediaController: MediaController? = null
     private var suppressedMediaToken: String? = null
 
-    private var isVisible = false
+    private var forceIdle = false
     private var displayedPage: PageRef? = null
     private var manualPage: PageRef? = null
     private var inlineSignature = ""
@@ -148,6 +157,7 @@ class DesktopLiveIsland(
 
     init {
         buildCollapsedView()
+        signals.start()
     }
 
     /**
@@ -164,8 +174,7 @@ class DesktopLiveIsland(
             return
         }
 
-        allowPredicate = allowed
-        pages = buildPages(notifications)
+        pages = buildPages(notifications, allowed)
 
         val now = System.currentTimeMillis()
         val newest = pages.maxWithOrNull(
@@ -175,8 +184,9 @@ class DesktopLiveIsland(
             lastSeenRevision = newest.revision
             if (now - newest.updatedAtMs in 0L..NOTIFICATION_FRESH_MS) {
                 currentNotificationKey = newest.key
-                manualPage = null
-                holdUntilMs = now + NOTIFICATION_HOLD_MS
+                holdUntilMs = SystemClock.uptimeMillis() + NOTIFICATION_HOLD_MS
+                handler.removeCallbacks(notificationExpired)
+                handler.postDelayed(notificationExpired, NOTIFICATION_HOLD_MS)
             }
         }
 
@@ -198,19 +208,30 @@ class DesktopLiveIsland(
         notificationIconCache.clear()
         appIconCache.clear()
         appLabelCache.clear()
-        AppMotion.cancel(pageHost)
-        AppMotion.cancel(root)
+        signals.dispose()
         root.visibility = View.GONE
-        isVisible = false
-        requestExpandedWidth(false)
     }
 
-    private fun buildPages(values: List<DesktopNotificationRepository.Entry>): List<DesktopNotificationRepository.Entry> {
+    fun refreshLevels() = signals.refreshVolume()
+
+    fun showBrightness(raw: Int) = signals.brightnessChanged(raw)
+
+    fun preferredWidth(idle: Int): Int {
+        val badges = (if (mediaBadge.visibility == View.VISIBLE) 1 else 0) +
+            (if (recordingBadge.visibility == View.VISIBLE) 1 else 0)
+        val content = if (activeWidth > 0) activeWidth else idle + dp(24) * badges
+        return content + if (lanePill) dp(8) else 0
+    }
+
+    private fun buildPages(
+        values: List<DesktopNotificationRepository.Entry>,
+        permitted: (DesktopNotificationRepository.Entry) -> Boolean,
+    ): List<DesktopNotificationRepository.Entry> {
         val now = System.currentTimeMillis()
         val allowed = values.filter { entry ->
             !entry.isMediaNotification &&
                 now - entry.updatedAtMs in 0L..NOTIFICATION_PAGE_WINDOW_MS &&
-                runCatching { allowPredicate(entry) }.getOrDefault(false)
+                permitted(entry)
         }.sortedByDescending { it.revision }
 
         val grouped = mutableListOf<DesktopNotificationRepository.Entry>()
@@ -230,32 +251,56 @@ class DesktopLiveIsland(
     }
 
     private fun buildCollapsedView() {
-        root.visibility = View.GONE
-        root.clipChildren = true
-        root.clipToPadding = false
-        root.isFocusable = false
-
+        root.tag = "topbar-center-pill"
+        val height = dp(if (lanePill) 28 else 32)
+        val fill = if (lanePill) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh
+        shell.background = DesktopCapsuleControls.capsuleDrawable(fill, height)
+        shell.clipToOutline = true
+        root.addView(shell, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER).apply {
+            if (lanePill) setMargins(dp(4), 0, dp(4), 0)
+        })
+        shell.addView(clock, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER))
+        val badges = LinearLayout(activity).apply {
+            addView(mediaBadge)
+            addView(recordingBadge)
+        }
+        shell.addView(badges, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            marginEnd = dp(10)
+        })
+        mediaBadge.visibility = View.GONE
+        recordingBadge.visibility = View.GONE
+        root.setOnGenericMotionListener { _, event ->
+            when {
+                event.actionMasked == MotionEvent.ACTION_SCROLL -> {
+                    val dy = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                    if (dy != 0f && event.eventTime - lastWheel >= 200L) {
+                        lastWheel = event.eventTime
+                        cycleFace(if (dy > 0f) 1 else -1)
+                    }
+                    dy != 0f
+                }
+                event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                    event.actionButton == MotionEvent.BUTTON_TERTIARY -> {
+                    if (!forcedFace()) returnToClock()
+                    true
+                }
+                else -> false
+            }
+        }
         pill.orientation = LinearLayout.HORIZONTAL
         pill.gravity = Gravity.CENTER_VERTICAL
-        pill.minimumWidth = dp(72)
-        pill.minimumHeight = dp(28)
-        pill.setPadding(dp(6), dp(2), dp(3), dp(2))
-        pill.background = DesktopCapsuleControls.capsuleRipple(
-            activity,
-            Material3Tokens.SurfaceContainerHigh,
-            dp(28),
-        )
-        pill.elevation = dp(Material3Tokens.ElevationLevel2Dp).toFloat()
+        pill.background = DesktopCapsuleControls.capsuleRipple(activity, Color.TRANSPARENT, height)
         pill.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-
-        touchHost.minimumWidth = dp(72)
-        touchHost.minimumHeight = dp(40)
-        touchHost.clipChildren = true
+        touchHost.visibility = View.GONE
         touchHost.isClickable = true
         touchHost.isFocusable = true
         touchHost.isLongClickable = true
-        touchHost.setOnClickListener {
-            if (pageRefs().size > 1) navigatePage(1) else openCurrentPage()
+        touchHost.setOnClickListener { if (displayedPage != null) openCurrentPage() }
+        touchHost.setOnContextClickListener {
+            if (displayedPage !is PageRef.Notice) false else {
+                dismissCurrentActivity()
+                true
+            }
         }
         touchHost.setOnLongClickListener {
             openLongPressAction()
@@ -277,20 +322,95 @@ class DesktopLiveIsland(
 
         pageHost.clipChildren = true
         pageHost.clipToPadding = true
-        pill.addView(pageHost, LinearLayout.LayoutParams(0, dp(24), 1f))
+        pill.addView(pageHost, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         nextPageButton.visibility = View.GONE
         pill.addView(nextPageButton, LinearLayout.LayoutParams(dp(24), dp(24)))
-        touchHost.addView(
-            pill,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28), Gravity.CENTER),
-        )
-        root.addView(
-            touchHost,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), Gravity.CENTER),
-        )
+        touchHost.addView(pill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER))
+        shell.addView(touchHost, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.CENTER))
+    }
+
+    private fun showSignal(face: NyxuriIslandSignals.Face, battery: Boolean) {
+        val key = "signal:$battery:${face.icon}:${face.label}"
+        val value = "${face.percent}%"
+        if (inlineSignature != key) {
+            clearInlineReferences()
+            val tint = if (face.warning) Material3Tokens.Error else Material3Tokens.Primary
+            val row = LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), 0, dp(10), 0)
+                contentDescription = face.label
+            }
+            row.addView(ImageView(activity).apply {
+                setImageResource(face.icon)
+                imageTintList = ColorStateList.valueOf(Material3Tokens.OnPrimary)
+                background = DesktopCapsuleControls.capsuleDrawable(tint, dp(28))
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }, LinearLayout.LayoutParams(dp(28), dp(28)))
+            row.addView(TextView(activity).apply {
+                if (battery) text = face.label
+                textSize = 12f
+                setTextColor(tint)
+                setSingleLine()
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(6), 0, dp(6), 0)
+            })
+            levelValue = TextView(activity).apply {
+                DesktopTypography.bind(this, DesktopFontRole.Numeric, 600)
+                textSize = if (battery) 13f else 16f
+                setTextColor(if (battery) tint else Material3Tokens.OnSurface)
+                row.addView(this)
+            }
+            displayedPage = null
+            inlineSignature = key
+            nextPageButton.visibility = View.GONE
+            installFace(row, dp(if (battery) 170 else 132))
+        }
+        levelValue?.text = value
+        touchHost.contentDescription = "${face.label} $value"
+    }
+
+    fun updateRecording(status: DesktopCapturePanel.RecordingStatus?) {
+        if (recording === status) return
+        recording = status
+        render()
+    }
+
+    private fun updateRecordingTime() {
+        val session = recording ?: return
+        val elapsed = (SystemClock.elapsedRealtime() - session.startedAt) / 1000
+        val time = android.text.format.DateUtils.formatElapsedTime(elapsed)
+        recordingTime?.text = time
+        touchHost.contentDescription = activity.desktopText("录制") + " " + time
+    }
+
+    private fun buildRecording(): View {
+        val row = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(10), 0)
+        }
+        row.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.ic_desktop_file_video_24)
+            imageTintList = ColorStateList.valueOf(Material3Tokens.Error)
+        }, LinearLayout.LayoutParams(dp(24), dp(24)))
+        recordingTime = TextView(activity).apply {
+            DesktopTypography.bind(this, DesktopFontRole.Numeric, 600)
+            setTextColor(Material3Tokens.OnSurface)
+            textSize = 14f
+            setSingleLine()
+            row.addView(this, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            })
+        }
+        updateRecordingTime()
+        row.addView(compactIconButton(R.drawable.ic_stop_24, activity.getString(R.string.desktop_capture_stop)) {
+            recording?.stop?.invoke()
+        }.apply { iconSize = dp(24) })
+        return row
     }
 
     private fun buildInlinePage(ref: PageRef): View {
+        if (ref == PageRef.Recording) return buildRecording()
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -301,7 +421,7 @@ class DesktopLiveIsland(
         }
         inlineIcon = icon
         val title = TextView(activity).apply {
-            textSize = 10.5f
+            textSize = 12f
             setTextColor(Material3Tokens.OnSurface)
             includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
@@ -310,7 +430,7 @@ class DesktopLiveIsland(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val subtitle = TextView(activity).apply {
-            textSize = 9f
+            textSize = 11f
             setTextColor(Material3Tokens.OnSurfaceVariant)
             includeFontPadding = false
             maxLines = 1
@@ -321,82 +441,92 @@ class DesktopLiveIsland(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             addView(title)
-            addView(subtitle)
+            addView(subtitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = -dp(2) })
         }
+        val notice = ref is PageRef.Notice
+        row.setPadding(dp(4), 0, dp(if (notice) 10 else 4), 0)
         row.addView(icon, LinearLayout.LayoutParams(dp(20), dp(20)))
         row.addView(
             labels,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-                marginEnd = dp(3)
+                marginStart = dp(if (notice) 14 else 6)
+                marginEnd = dp(if (notice) 8 else 3)
             },
         )
-        inlinePlayButton = null
-        inlinePreviousButton = null
-        inlineNextButton = null
-        when (ref) {
-            is PageRef.Notice -> {
-                val entry = pages.first { it.key == ref.key }
-                icon.setImageDrawable(notificationIcon(entry))
-                val headline = entry.title.trim()
-                title.text = if (headline.isBlank() || headline == entry.appLabel) {
-                    entry.appLabel
-                } else {
-                    entry.appLabel + " · " + headline
-                }
-                val detail = entry.bigText.ifBlank { entry.text }.trim()
-                subtitle.text = detail
-                subtitle.visibility = if (detail.isBlank() || detail == headline) View.GONE else View.VISIBLE
-                touchHost.contentDescription = activity.getString(
-                    R.string.live_island_a11y_notification,
-                    entry.appLabel,
-                    entry.title,
-                )
+        if (ref is PageRef.Notice) {
+            val entry = pages.first { it.key == ref.key }
+            icon.setImageDrawable(notificationIcon(entry))
+            val headline = entry.title.trim().ifEmpty { entry.appLabel }.replace('\n', ' ')
+            title.text = headline
+            val detail = entry.bigText.ifBlank { entry.text }.trim().replace('\n', ' ')
+            subtitle.text = detail
+            subtitle.alpha = 0.7f
+            subtitle.setTextColor(Material3Tokens.OnSurface)
+            subtitle.visibility = if (detail.isBlank() || detail == headline) View.GONE else View.VISIBLE
+            noticeClock = TextView(activity).apply {
+                textSize = 12f
+                includeFontPadding = false
+                setSingleLine()
+                setTextColor(Material3Tokens.OnSurface)
+                alpha = 0.8f
+                text = DesktopClockFormat.time(activity, System.currentTimeMillis())
+                row.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.TOP
+                    topMargin = dp(8)
+                })
             }
-            PageRef.Media -> {
-                val controller = requireNotNull(mediaController)
-                val metadata = controller.metadata
-                icon.setImageDrawable(mediaArtwork(controller, compact = true))
-                title.text = mediaTitle(controller)
-                val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf(String::isNotBlank)
-                val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf(String::isNotBlank)
-                subtitle.text = buildString {
-                    append(artist ?: appLabel(controller.packageName))
-                    if (artist != null && album != null) append(" · ").append(album)
-                }
-                touchHost.contentDescription = activity.getString(R.string.live_island_a11y_media, title.text)
-                val buttons = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val previous = compactIconButton(
-                    R.drawable.ic_skip_previous_24,
-                    activity.getString(R.string.live_island_previous),
-                ) { previousDashMedia() }
-                inlinePreviousButton = previous
-                buttons.addView(previous)
-                val play = compactIconButton(
-                    R.drawable.ic_play_arrow_24,
-                    activity.getString(R.string.live_island_play),
-                ) { toggleDashMedia() }
-                inlinePlayButton = play
-                buttons.addView(play)
-                val next = compactIconButton(
-                    R.drawable.ic_skip_next_24,
-                    activity.getString(R.string.live_island_next),
-                ) { nextDashMedia() }
-                inlineNextButton = next
-                buttons.addView(next)
-                row.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)))
-                updateInlinePlayButton()
+            touchHost.contentDescription = activity.getString(
+                R.string.live_island_a11y_notification,
+                entry.appLabel,
+                entry.title,
+            )
+        } else {
+            val controller = requireNotNull(mediaController)
+            val metadata = controller.metadata
+            icon.setImageDrawable(mediaArtwork(controller, compact = true))
+            title.text = mediaTitle(controller)
+            val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf(String::isNotBlank)
+            val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf(String::isNotBlank)
+            subtitle.text = buildString {
+                append(artist ?: appLabel(controller.packageName))
+                if (artist != null && album != null) append(" · ").append(album)
             }
+            touchHost.contentDescription = activity.getString(R.string.live_island_a11y_media, title.text)
+            val buttons = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val previous = compactIconButton(
+                R.drawable.ic_skip_previous_24,
+                activity.getString(R.string.live_island_previous),
+            ) { previousDashMedia() }
+            inlinePreviousButton = previous
+            buttons.addView(previous)
+            val play = compactIconButton(
+                R.drawable.ic_play_arrow_24,
+                activity.getString(R.string.live_island_play),
+            ) { toggleDashMedia() }
+            inlinePlayButton = play
+            buttons.addView(play)
+            val next = compactIconButton(
+                R.drawable.ic_skip_next_24,
+                activity.getString(R.string.live_island_next),
+            ) { nextDashMedia() }
+            inlineNextButton = next
+            buttons.addView(next)
+            row.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)))
+            val textSpan = max(title.paint.measureText(title.text.toString()), subtitle.paint.measureText(subtitle.text.toString()))
+            mediaWidth = (textSpan.toInt() + dp(109)).coerceIn(dp(180), dp(380))
+            updateInlinePlayButton()
         }
         return row
     }
 
     private fun updateInlineControls() {
         val width = touchHost.width
-        if (width == 0) return
+        if (width == 0 || displayedPage == null || displayedPage == PageRef.Recording) return
         nextPageButton.visibility = if (pageRefs().size > 1 && width >= dp(130)) View.VISIBLE else View.GONE
         val canShowSkip = width >= dp(196)
         inlinePreviousButton?.visibility = if (canShowSkip) View.VISIBLE else View.GONE
@@ -425,6 +555,8 @@ class DesktopLiveIsland(
             iconTint = ColorStateList.valueOf(Material3Tokens.OnSurface)
             iconSize = dp(15)
             iconPadding = 0
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            setPadding(0, 0, 0, 0)
             insetTop = 0
             insetBottom = 0
             minWidth = 0
@@ -442,6 +574,8 @@ class DesktopLiveIsland(
     private fun handlePillTouch(target: View, event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) ||
+                    event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) return false
                 touchDownX = event.x
                 touchDownY = event.y
                 touchMoved = false
@@ -523,98 +657,121 @@ class DesktopLiveIsland(
         when (displayedPage) {
             is PageRef.Notice -> holdUntilMs = 0L
             PageRef.Media -> mediaController?.let { suppressedMediaToken = mediaToken(it) }
+            PageRef.Recording -> forceIdle = true
             null -> return
         }
         manualPage = null
         render()
     }
 
-    private fun render(direction: Int = 1) {
-        if (disposed) return
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            handler.post { render(direction) }
+    private fun forcedFace(): Boolean = isNoticeActive() || signals.battery != null || signals.level != null
+
+    private fun isNoticeActive() = SystemClock.uptimeMillis() < holdUntilMs &&
+        pages.any { it.key == currentNotificationKey }
+
+    private fun focusMedia() {
+        forceIdle = false
+        manualPage = PageRef.Media
+        render()
+    }
+
+    private fun returnToClock() {
+        manualPage = null
+        forceIdle = true
+        render()
+    }
+
+    private fun cycleFace(step: Int) {
+        if (forcedFace()) {
+            forceIdle = !forceIdle
             return
         }
+        val faces = mutableListOf<PageRef?>(null)
+        if (pageExists(PageRef.Media)) faces.add(PageRef.Media)
+        if (recording != null) faces.add(PageRef.Recording)
+        val index = faces.indexOf(displayedPage).coerceAtLeast(0)
+        manualPage = faces[(index + step + faces.size) % faces.size]
+        forceIdle = manualPage == null
+        render()
+    }
 
-        val media = mediaController?.takeIf {
-            isDisplayableMedia(it) && suppressedMediaToken != mediaToken(it)
-        }
-        val notification = pages.firstOrNull { it.key == currentNotificationKey }
+    private fun render() {
+        if (disposed) return
         val pinned = manualPage?.takeIf { pageExists(it) }
         if (pinned == null) manualPage = null
-        val ref = pinned ?: when {
-            notification != null && System.currentTimeMillis() < holdUntilMs -> PageRef.Notice(notification.key)
-            media != null -> PageRef.Media
-            else -> null
+        val notice = isNoticeActive()
+        val signal = signals.battery ?: signals.level
+        if (!notice && signal != null) {
+            showSignal(signal, signals.battery != null)
+            return
+        }
+        val ref = when {
+            notice -> PageRef.Notice(requireNotNull(currentNotificationKey))
+            forceIdle -> null
+            else -> pinned ?: if (recording != null) PageRef.Recording else null
         }
         if (ref == null) {
-            hideIsland()
+            mediaBadge.visibility = if (pageExists(PageRef.Media)) View.VISIBLE else View.GONE
+            recordingBadge.visibility = if (recording != null) View.VISIBLE else View.GONE
+            if (activeWidth == 0) return
+            displayedPage = null
+            inlineSignature = ""
+            pageHost.removeAllViews()
+            clearInlineReferences()
+            touchHost.visibility = View.GONE
+            clock.visibility = View.VISIBLE
+            activeWidth = 0
+            root.requestLayout()
             return
         }
-
-        showIsland()
-        renderInlinePage(ref, direction)
-    }
-
-    private fun renderInlinePage(ref: PageRef, direction: Int) {
-        updateInlineControls()
         val signature = when (ref) {
-            is PageRef.Notice -> {
-                val entry = pages.first { it.key == ref.key }
-                "n:" + entry.key + ":" + entry.revision
-            }
+            is PageRef.Notice -> "n:${ref.key}:${pages.first { it.key == ref.key }.revision}"
             PageRef.Media -> "m:" + mediaToken(requireNotNull(mediaController))
+            PageRef.Recording -> "record:${recording?.startedAt}"
         }
         if (displayedPage == ref && inlineSignature == signature) {
-            if (ref == PageRef.Media) updateInlinePlayButton()
+            if (ref == PageRef.Recording) updateRecordingTime()
+            else if (ref == PageRef.Media) updateInlinePlayButton()
+            else noticeClock?.let { label ->
+                val text = DesktopClockFormat.time(activity, System.currentTimeMillis())
+                if (label.text != text) label.text = text
+            }
+            updateInlineControls()
             return
         }
-
-        val newPage = buildInlinePage(ref)
-        updateInlineControls()
+        clearInlineReferences()
+        val page = buildInlinePage(ref)
         displayedPage = ref
         inlineSignature = signature
-        swapInlinePage(newPage, direction)
-    }
-
-    private fun swapInlinePage(newPage: View, direction: Int) {
-        AppMotion.cancel(pageHost)
-        val oldPage = pageHost.getChildAt(0)
-        if (oldPage != null) {
-            if (oldPage.hasFocus()) touchHost.requestFocus()
-            deactivatePage(oldPage)
+        val width = when (ref) {
+            is PageRef.Notice -> dp(220)
+            PageRef.Media -> mediaWidth
+            PageRef.Recording -> dp(176)
         }
-        // The stable pageHost shell owns clipping and dimensions. Every notification, media,
-        // tap and swipe transition funnels here, using the same cross-fade and underdamped travel.
-        AppMotion.swapContent(pageHost, newPage, direction)
+        installFace(page, width)
+        updateInlineControls()
     }
 
-    private fun deactivatePage(view: View) {
-        view.isClickable = false
-        view.isLongClickable = false
-        view.isFocusable = false
-        view.isEnabled = false
-        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        if (view is ViewGroup) {
-            view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-            for (index in 0 until view.childCount) deactivatePage(view.getChildAt(index))
-        }
+    private fun installFace(page: View, width: Int) {
+        if (pageHost.hasFocus()) touchHost.requestFocus()
+        clock.visibility = View.GONE
+        mediaBadge.visibility = View.GONE
+        recordingBadge.visibility = View.GONE
+        nextPageButton.visibility = View.GONE
+        touchHost.visibility = View.VISIBLE
+        activeWidth = width
+        pageHost.removeAllViews()
+        pageHost.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    private fun showIsland() {
-        if (isVisible || disposed) return
-        isVisible = true
-        requestExpandedWidth(true)
-        AppMotion.showTopBarIsland(null, root)
-    }
-
-    private fun hideIsland() {
-        if (!isVisible) return
-        isVisible = false
-        inlineSignature = ""
-        AppMotion.hideTopBarIsland(null, root) {
-            if (!disposed && !isVisible) requestExpandedWidth(false)
-        }
+    private fun clearInlineReferences() {
+        noticeClock = null
+        recordingTime = null
+        levelValue = null
+        inlineIcon = null
+        inlinePreviousButton = null
+        inlineNextButton = null
+        inlinePlayButton = null
     }
 
     private fun pageRefs(): List<PageRef> {
@@ -623,10 +780,12 @@ class DesktopLiveIsland(
                 isDisplayableMedia(it) && suppressedMediaToken != mediaToken(it)
             } == true
         ) refs.add(PageRef.Media)
+        if (recording != null) refs.add(PageRef.Recording)
         return refs
     }
 
     private fun pageExists(ref: PageRef): Boolean = when (ref) {
+        PageRef.Recording -> recording != null
         is PageRef.Notice -> pages.any { it.key == ref.key }
         PageRef.Media -> mediaController?.let {
             isDisplayableMedia(it) && suppressedMediaToken != mediaToken(it)
@@ -638,8 +797,10 @@ class DesktopLiveIsland(
         if (refs.size <= 1) return
         val index = refs.indexOf(displayedPage)
         if (index < 0) return
+        holdUntilMs = 0L
+        forceIdle = false
         manualPage = refs[(index + direction + refs.size) % refs.size]
-        render(direction)
+        render()
     }
 
     private fun openLongPressAction() {
@@ -654,6 +815,10 @@ class DesktopLiveIsland(
         val intent = when (val ref = displayedPage) {
             is PageRef.Notice -> pages.firstOrNull { it.key == ref.key }?.contentIntent
             PageRef.Media -> mediaController?.sessionActivity
+            PageRef.Recording -> {
+                returnToClock()
+                return
+            }
             null -> null
         }
         if (intent == null) openNotificationCenter(pill) else sendOrReport(intent)
@@ -904,7 +1069,7 @@ class DesktopLiveIsland(
         (value * activity.resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
     private companion object {
-        const val NOTIFICATION_HOLD_MS = 5_500L
+        const val NOTIFICATION_HOLD_MS = 5_000L
         const val NOTIFICATION_FRESH_MS = 15_000L
         const val NOTIFICATION_PAGE_WINDOW_MS = 2 * 60_000L
     }

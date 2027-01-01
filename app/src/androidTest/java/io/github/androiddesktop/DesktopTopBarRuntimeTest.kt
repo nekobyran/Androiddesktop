@@ -33,6 +33,282 @@ class DesktopTopBarRuntimeTest {
     )
 
     @Test
+    fun nyxuriBarAndIslandMotion() {
+        val context = instrumentation.targetContext
+        assumeTrue(context.packageName.endsWith(".nyxuribar"))
+        val onboarding = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val wasComplete = onboarding.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        onboarding.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, finderEnabled = true,
+            finderShowDate = false, finderShowSeconds = false, lockLandscape = false,
+            finderSurfaceStyle = DesktopSurfaceStyle.Solid, finderLayoutStyle = DesktopTopBarLayoutStyle.TripleSection))
+        try {
+            withMigrationWindow { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                await("real desktop bar mounted") { onMainValue {
+                    val bar = readField<View?>(activity, "finderBar")
+                    bar != null && bar.isShown && bar.width > 0 && bar.translationY == 0f && !bar.isLayoutRequested
+                } }
+                val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+                val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
+                val island = readField<DesktopLiveIsland>(controller, "liveIsland")
+                val clock = readField<NyxuriBarClock>(controller, "clockView")
+                val center = bar.center
+                val density = bar.resources.displayMetrics.density
+                val lanePadding = (8 * density).toInt()
+                val idle = (144 * density).toInt() + lanePadding
+                val full = (220 * density).toInt() + lanePadding
+                val current = System.currentTimeMillis()
+                val notification = DesktopNotificationRepository.Entry("bar-motion", activity.packageName,
+                    "Androiddesktop", "文件已保存", "会议记录.md", current, current, 1L, null)
+                val phase = mutableListOf<String>()
+                val samples = mutableListOf<Pair<Long, android.graphics.Bitmap>>()
+                var previousWidth = -1
+                var previousFace = ""
+                var label = "idle"
+                val start = SystemClock.uptimeMillis()
+                val frames = android.view.ViewTreeObserver.OnPreDrawListener {
+                    val elapsed = SystemClock.uptimeMillis() - start
+                    phase.add("$label,$elapsed,${center.left},${center.width},${bar.translationY},${bar.alpha}")
+                    if (label != "narrow" && (center.width != previousWidth || label != previousFace)) {
+                        val cropWidth = (268 * density).roundToInt()
+                        val image = android.graphics.Bitmap.createBitmap(cropWidth, bar.height, android.graphics.Bitmap.Config.ARGB_8888)
+                        val canvas = android.graphics.Canvas(image)
+                        canvas.drawColor(Material3Tokens.SurfaceContainerLowest)
+                        canvas.translate((cropWidth - center.left - center.right) / 2f, 0f)
+                        bar.draw(canvas)
+                        samples.add(elapsed to image)
+                        previousWidth = center.width
+                        previousFace = label
+                    }
+                    true
+                }
+                fun record(name: String) {
+                    val image = android.graphics.Bitmap.createBitmap(bar.width, bar.height, android.graphics.Bitmap.Config.ARGB_8888)
+                    onMain { bar.draw(android.graphics.Canvas(image)) }
+                    java.io.File(context.filesDir, "nyxuri-$name.png").outputStream().use {
+                        check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    image.recycle()
+                }
+                fun settled(width: Int) = abs(center.width - width) <= 1 &&
+                    readField<android.animation.ValueAnimator?>(bar, "widthMotion")?.isRunning != true && !bar.isLayoutRequested
+                onMain {
+                    controller.setWorkspaceVisible(false)
+                    check(!AppMotion.reducedMotion(activity))
+                    bar.viewTreeObserver.addOnPreDrawListener(frames)
+                    bar.invalidate()
+                }
+                try {
+                    await("idle width $idle, got ${center.width}") { onMainValue { settled(idle) } }
+                    record("clock")
+                    val strip = clock.findViewWithTag<FrameLayout>("topbar-digit-m1").getChildAt(0)
+                    val initial = strip.translationY
+                    onMain { clock.tick(current + 60000L) }
+                    await("minute digit leaves starting position") { onMainValue { strip.translationY != initial } }
+                    val intermediate = strip.translationY
+                    await("minute digit continues scrolling") { onMainValue { strip.translationY != intermediate } }
+                    onMain {
+                        label = "notice"
+                        island.update(listOf(notification)) { true }
+                    }
+                    await("width between clock and notification") { onMainValue { center.width in (idle + 1) until full } }
+                    await("notification width $full, got ${center.width}") { onMainValue { settled(full) && !clock.isShown } }
+                    record("notice")
+                    onMain {
+                        label = "closing"
+                        island.update(emptyList()) { true }
+                    }
+                    await("reverse from a visible intermediate width") { onMainValue {
+                        val width = center.width
+                        if (width !in (idle + 1) until full) return@onMainValue false
+                        label = "reverse"
+                        island.update(listOf(notification.copy(revision = 2L))) { true }
+                        assertEquals(width, center.width)
+                        true
+                    } }
+                    await("reopened without an old hide callback") { onMainValue { settled(full) && !clock.isShown } }
+                    onMain {
+                        label = "level"
+                        island.showBrightness(139)
+                        assertFalse(clock.isShown)
+                        island.update(emptyList()) { true }
+                    }
+                    await("brightness after notification") { onMainValue { settled((132 * density).toInt() + lanePadding) && !clock.isShown } }
+                    record("level")
+                    await("temporary face expired") { onMainValue { settled(idle) && clock.isShown } }
+                    var stopped = false
+                    onMain {
+                        label = "recording"
+                        controller.updateRecording(DesktopCapturePanel.RecordingStatus(1, SystemClock.elapsedRealtime() - 12000L) {
+                            stopped = true
+                            controller.updateRecording(null)
+                        })
+                    }
+                    await("recording controls") { onMainValue { settled((176 * density).toInt() + lanePadding) && !clock.isShown } }
+                    record("recording")
+                    onMain {
+                        val stop = requireNotNull(findByDescription(center, activity.getString(R.string.desktop_capture_stop)))
+                        assertTrue(stop.performClick())
+                        assertTrue(stopped)
+                    }
+                    await("clock after recording") { onMainValue { settled(idle) && clock.isShown } }
+                    val volume = readField<View>(controller, "soundView")
+                    val compactWidth = volume.width
+                    fun hover(action: Int) {
+                        val time = SystemClock.uptimeMillis()
+                        val event = android.view.MotionEvent.obtain(time, time, action, 1f, 1f, 0)
+                        event.source = android.view.InputDevice.SOURCE_MOUSE
+                        try {
+                            volume.dispatchGenericMotionEvent(event)
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+                    onMain {
+                        label = "hover"
+                        assertTrue(volume.isShown && compactWidth > 0)
+                        hover(android.view.MotionEvent.ACTION_HOVER_ENTER)
+                    }
+                    await("volume status fully revealed") { onMainValue {
+                        val clip = (volume as FrameLayout).getChildAt(1) as FrameLayout
+                        clip.width > 0 && clip.width == clip.getChildAt(0).width && clip.alpha == 1f
+                    } }
+                    record("hover")
+                    onMain { hover(android.view.MotionEvent.ACTION_HOVER_EXIT) }
+                    await("volume status collapses") { onMainValue { volume.width == compactWidth } }
+                    val originalTop = bar.top
+                    onMain {
+                        label = "hide"
+                        bar.setChromeShown(false)
+                    }
+                    await("slide up before reversal") { onMainValue {
+                        val y = bar.translationY
+                        if (y >= 0f || y <= -bar.height) return@onMainValue false
+                        label = "show"
+                        bar.setChromeShown(true)
+                        assertEquals(y, bar.translationY, 0.01f)
+                        true
+                    } }
+                    await("chrome restored") { onMainValue { bar.isShown && bar.translationY == 0f } }
+                    onMain {
+                        assertEquals(originalTop, bar.top)
+                        assertEquals(1f, bar.alpha, 0f)
+                        val centers = phase.map { it.split(',') }.map { it[2].toInt() * 2 + it[3].toInt() }
+                        assertTrue("stationary center", centers.max() - centers.min() <= 1)
+                        label = "narrow"
+                        bar.layoutParams = bar.layoutParams.apply { width = (360 * density).toInt() }
+                    }
+                    await("narrow layout") { onMainValue { bar.width == (360 * density).toInt() && !bar.isLayoutRequested } }
+                    onMain {
+                        island.update(listOf(notification.copy(revision = 3L))) { true }
+                    }
+                    await("narrow popup") { onMainValue {
+                        !clock.isShown && !bar.isLayoutRequested && readField<android.animation.ValueAnimator?>(bar, "widthMotion")?.isRunning != true
+                    } }
+                    onMain {
+                        val bounds = bar.restingSectionEdges()
+                        assertTrue("no side overlap", bounds[1] <= bounds[2] && bounds[3] <= bounds[4] && center.width > 0)
+                    }
+                    record("narrow")
+                } finally {
+                    onMain {
+                        bar.viewTreeObserver.removeOnPreDrawListener(frames)
+                        controller.setWorkspaceVisible(true)
+                    }
+                    java.io.File(context.filesDir, "nyxuri-frames.csv").writeText(
+                        "phase,ms,left,width,translationY,alpha\n" + phase.joinToString("\n"))
+                    val capture = java.io.File(context.filesDir, "nyxuri-motion.zip")
+                    java.util.zip.ZipOutputStream(capture.outputStream().buffered()).use { zip ->
+                        zip.setLevel(0)
+                        samples.forEachIndexed { index, (elapsed, image) ->
+                            zip.putNextEntry(java.util.zip.ZipEntry("$index-$elapsed.png"))
+                            check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, zip))
+                            zip.closeEntry()
+                            image.recycle()
+                        }
+                    }
+                }
+            }
+        } finally {
+            onboarding.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, wasComplete).apply()
+            store.save(original)
+        }
+    }
+
+    @Test
+    fun openingFromDesktopExtendsOneHorizontalStrip() {
+        val context = instrumentation.targetContext
+        assumeTrue(context.packageName.endsWith(".nyxuribar"))
+        val store = DesktopCustomizationStore(context)
+        val previous = store.load()
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        store.save(DesktopCustomization.Default.copy(displayMode = DesktopDisplayMode.Desktop, lockLandscape = false))
+        try {
+            withMigrationWindow { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity { host = readField(it, "desktopHost") }
+                await("desktop workspace") { onMainValue { host.windowLayer.width > 0 && host.workspaceStarted } }
+                val log = StringBuilder("stage,focus,scroll,viewport,columns,rows,worldLeft,width\n")
+                fun checkStrip(stage: String, count: Int): NiriWorkspaceState {
+                    val state = host.niriManager.snapshot()
+                    val columns = state.columns
+                    assertEquals(count, columns.size)
+                    assertTrue(columns.all { it.windows.size == 1 && it.windows.single().rowIndex == 0 })
+                    assertTrue(columns.zipWithNext().all { (first, second) ->
+                        first.bounds.right + state.gap == second.bounds.left &&
+                            first.bounds.top == second.bounds.top && first.bounds.bottom == second.bounds.bottom
+                    })
+                    val focus = requireNotNull(state.focusedWindow)
+                    assertTrue(focus.bounds.left >= 0 && focus.bounds.right <= state.viewportWidth)
+                    val worldLeft = columns.map { it.bounds.left + state.scrollX }
+                    log.appendLine("$stage,${focus.windowId},${state.scrollX},${state.viewportWidth},$count,1," +
+                        "${worldLeft.joinToString(" ")},${columns.joinToString(" ") { it.bounds.width().toString() }}")
+                    return state
+                }
+                val ids = mutableListOf<Int>()
+                onMain {
+                    val app = DesktopApp("截图与录屏", host.capturePackage, "", "")
+                    var initialWidth = 0
+                    repeat(5) { i ->
+                        host.addWindow(app, DisplayMode.PlaceholderSurface, "", allowDuplicate = true)
+                        val state = checkStrip("open", i + 1)
+                        ids.add(state.focusedWindowId)
+                        if (i == 0) initialWidth = state.columns.first().bounds.width()
+                        assertTrue(state.columns.all { it.bounds.width() == initialWidth })
+                        if (i >= 2) assertTrue("overflow must scroll", state.scrollX > 0)
+                    }
+                    host.focusColumn(ids.first())
+                    val first = checkStrip("back", 5)
+                    assertEquals(ids.first(), first.focusedWindowId)
+                    assertTrue(first.scrollX <= first.gap)
+                    host.focusColumn(ids.last())
+                    assertEquals(ids.last(), checkStrip("forward", 5).focusedWindowId)
+                    host.focusColumn(ids[3])
+                    val stacked = host.niriManager.consumeWindow()
+                    assertTrue("manual stacking", stacked.columns.any { it.windows.size == 2 })
+                    host.applyWorkspaceState(stacked)
+                    host.addWindow(app, DisplayMode.PlaceholderSurface, "", allowDuplicate = true)
+                    val final = host.niriManager.snapshot()
+                    assertEquals(5, final.columns.size)
+                    assertEquals(1, final.columns.count { it.windows.size == 2 })
+                    assertEquals(0, final.focusedWindow?.rowIndex)
+                    log.appendLine("manual,${final.focusedWindowId},${final.scrollX},${final.viewportWidth},5,2,,")
+                }
+                java.io.File(context.filesDir, "nyxuri-columns.csv").writeText(log.toString())
+            }
+        } finally {
+            prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
+            store.save(previous)
+        }
+    }
+
+    @Test
     fun chromeSuppressionReversesFromCurrentFrameWithoutMovingWorkspace() = withDesktop { scenario ->
         lateinit var activity: MainActivity
         scenario.onActivity { activity = it }
@@ -58,16 +334,12 @@ class DesktopTopBarRuntimeTest {
             .apply { isAccessible = true }
         onMain { suppress.invoke(activity, true) }
         await("top bar intermediate hide frame") { onMainValue {
-            bar.alpha > 0f && bar.alpha < 1f && bar.translationY > 0f
+            bar.alpha == 1f && bar.translationY < 0f && bar.translationY > -bar.height
         } }
         onMain {
             val alpha = bar.alpha
             val translation = bar.translationY
-            val barPosition = IntArray(2).also(bar::getLocationOnScreen)
-            val root = rootLayer(activity)
-            val rootPosition = IntArray(2).also(root::getLocationOnScreen)
-            val barBounds = Rect(barPosition[0], barPosition[1], barPosition[0] + bar.width, barPosition[1] + bar.height)
-            assertTrue(Rect(rootPosition[0], rootPosition[1], rootPosition[0] + root.width, rootPosition[1] + root.height).contains(barBounds))
+            assertTrue("top bar must move through the upper edge", translation < 0f)
             suppress.invoke(activity, false)
             assertEquals(alpha, bar.alpha, 0.001f)
             assertEquals(translation, bar.translationY, 0.001f)
@@ -254,9 +526,8 @@ class DesktopTopBarRuntimeTest {
                 assertSame(first, rootLayer(activity).findViewWithTag(firstTag))
                 assertSame(second, rootLayer(activity).findViewWithTag(secondTag))
                 val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
-                val clock = readField<android.widget.TextView>(controller, "clockView")
-                assertTrue("clock text must fit its width", clock.paint.measureText(clock.text.toString()) <=
-                    clock.width - clock.paddingLeft - clock.paddingRight)
+                val clock = readField<NyxuriBarClock>(controller, "clockView")
+                assertTrue(clock.isShown && clock.width <= (clock.parent as View).width)
             }
 
             saveTopBarScreenshot("focus-wide", activity)
@@ -566,20 +837,18 @@ class DesktopTopBarRuntimeTest {
                             val now = System.currentTimeMillis()
                             val entry = DesktopNotificationRepository.Entry("test-island", activity.packageName,
                                 "测试", "通知", "内容", now, now, now, null)
-                            DesktopSystemUiController::class.java.getDeclaredMethod("showMessageIsland", DesktopNotificationRepository.Entry::class.java)
-                                .apply { isAccessible = true }.invoke(controller, entry)
+                            readField<DesktopLiveIsland>(controller, "liveIsland").update(listOf(entry)) { true }
                         }
                         assertTopBarAnimationFramesDoNotOverlap(activity, targetWidth)
                         saveTopBarScreenshot("safe-${widthDp}-island", activity)
                         onMain {
                             val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
-                            DesktopSystemUiController::class.java.getDeclaredMethod("hideMessageIsland")
-                                .apply { isAccessible = true }.invoke(controller)
+                            readField<DesktopLiveIsland>(controller, "liveIsland").update(emptyList()) { true }
                         }
                         assertTopBarAnimationFramesDoNotOverlap(activity, targetWidth)
                         await("clock restored after island") { onMainValue {
                             val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
-                            readField<View>(controller, "clockView").alpha == 1f
+                            readField<View>(controller, "clockView").isShown
                         } }
                         saveTopBarScreenshot("safe-${widthDp}-clock", activity)
                         var masterMenu = false
@@ -590,18 +859,15 @@ class DesktopTopBarRuntimeTest {
                             val bar = readField<View>(activity, "finderBar")
                             val root = rootLayer(activity)
                             val controller = readField<DesktopSystemUiController>(activity, "desktopSystemUi")
-                            val clock = readField<android.widget.TextView>(controller, "clockView")
+                            val clock = readField<NyxuriBarClock>(controller, "clockView")
                             assertEquals(200, GlobalUiScale.font(context, DesktopDisplayMode.Desktop))
                             assertEquals(GlobalUiScale.profile(context, DesktopDisplayMode.Desktop).fontScale,
                                 activity.resources.configuration.fontScale, 0.001f)
-                            assertTrue("clock text must fit its height", clock.lineHeight + clock.paddingTop + clock.paddingBottom <= clock.height)
-                            assertTrue("clock text must fit its width", clock.paint.measureText(clock.text.toString()) <=
-                                clock.width - clock.paddingLeft - clock.paddingRight)
-                            val clockLayout = clock.layout ?: error("clock layout missing")
-                            for (line in 0 until clockLayout.lineCount) {
-                                assertTrue("clock glyphs must not clip", clockLayout.getLineWidth(line) <=
-                                    clock.width - clock.paddingLeft - clock.paddingRight)
-                                assertEquals("clock must not ellipsize", 0, clockLayout.getEllipsisCount(line))
+                            val digits = listOf("h0", "h1", "m0", "m1")
+                            digits.forEach { id ->
+                                val lane = clock.findViewWithTag<View>("topbar-digit-$id")
+                                assertTrue("$id must fit its height", lane.height in 1..clock.height)
+                                assertTrue("$id must fit its width", lane.left >= 0 && lane.right <= clock.width)
                             }
                             val center = root.findViewWithTag<View>("topbar-center-pill") ?: error("clock missing")
                             val launcher = findByDescription(root, "应用启动器与系统菜单")

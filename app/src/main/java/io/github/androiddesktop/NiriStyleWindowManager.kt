@@ -102,16 +102,10 @@ class NiriStyleWindowManager(private var gapPx: Int) {
     // other workspaces, minimized windows and closing windows must never be added.
     internal fun setCollapsedTabs(ids: IntArray) {
         collapsedTabs = ids
-        if (ids.isNotEmpty()) adaptiveGrid = false
     }
 
-    internal fun keepManualColumns() {
-        adaptiveGrid = false
-    }
     private var viewportWidth = 1
     private var viewportHeight = 1
-    /** True until the user edits the tiled layout; automatic opening uses it to keep a grid. */
-    private var adaptiveGrid = true
     private val previousFloatingBounds = mutableMapOf<Int, Rect>()
 
     fun setVisibleWindowIds(visibleIds: IntArray): NiriWorkspaceState =
@@ -141,6 +135,7 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         return snapshot()
     }
 
+    /** A new tile gets a column beside the focused one. Only an explicit columnId stacks rows. */
     fun addWindow(
         id: Int,
         app: DesktopApp,
@@ -149,7 +144,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         columnId: Int = -1,
         width: NiriColumnWidth? = null,
         height: NiriWindowHeight = NiriWindowHeight.Half,
-        packGrid: Boolean = false,
     ): NiriWorkspaceState {
         appsByWindowId[id] = app
         visibleWindowIds = (visibleWindowIds.toSet() + id).toIntArray()
@@ -172,9 +166,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
                 initialFloatingBounds.bottom,
             )
         }
-        if (packGrid && adaptiveGrid && !openFloating) {
-            packedState = nativeTransition(ACTION_PACK_GRID)
-        }
         return snapshot()
     }
 
@@ -189,13 +180,11 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         previousFloatingBounds.remove(id)
         visibleWindowIds = visibleWindowIds.filterNot { it == id }.toIntArray()
         packedState = next
-        if (appsByWindowId.isEmpty()) adaptiveGrid = true
         return snapshot()
     }
 
     fun updateBounds(id: Int, bounds: Rect): NiriWorkspaceState {
-        val target = snapshot().windows.firstOrNull { it.windowId == id } ?: return snapshot()
-        if (!target.floating) adaptiveGrid = false
+        if (id !in appsByWindowId) return snapshot()
         return commit(nativeTransition(ACTION_UPDATE_BOUNDS, id, bounds.left, bounds.top, bounds.right, bounds.bottom))
     }
 
@@ -220,12 +209,10 @@ class NiriStyleWindowManager(private var gapPx: Int) {
     fun focusRowIndex(index: Int) = commit(nativeTransition(ACTION_FOCUS_ROW_INDEX, arg0 = index))
 
     internal fun transferWorkspace(id: Int, anchor: Int?, whole: Boolean): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_TRANSFER_WORKSPACE, id, anchor ?: -1, if (whole) 1 else 0))
     }
 
     fun moveColumnIndex(index: Int): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_MOVE_COLUMN_INDEX, arg0 = index))
     }
 
@@ -241,7 +228,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
     )
 
     fun move(direction: NiriDirection, stepPx: Int = 50): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(
             nativeTransition(
                 when (direction) {
@@ -256,7 +242,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
     }
 
     internal fun swapWindow(right: Boolean, follow: Boolean, other: Int): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(
             if (right) ACTION_SWAP_WINDOW_RIGHT else ACTION_SWAP_WINDOW_LEFT,
             arg0 = if (follow) 0 else 1,
@@ -268,7 +253,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         require(direction == NiriDirection.Left || direction == NiriDirection.Right) {
             "Niri consumes only an adjacent column"
         }
-        adaptiveGrid = false
         return commit(
             nativeTransition(
                 if (direction == NiriDirection.Left) ACTION_CONSUME_LEFT else ACTION_CONSUME_RIGHT,
@@ -283,7 +267,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         move(if (forward) NiriDirection.Right else NiriDirection.Left)
 
     fun toggleFloating(id: Int): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_TOGGLE_FLOATING, id))
     }
 
@@ -294,17 +277,14 @@ class NiriStyleWindowManager(private var gapPx: Int) {
     }
 
     fun setAllFloating(floating: Boolean): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_SET_ALL_FLOATING, arg0 = if (floating) 1 else 0))
     }
 
     fun setColumnWidth(width: NiriColumnWidth): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_SET_COLUMN_WIDTH, 0, width.numerator, width.denominator))
     }
 
     fun setWindowHeight(height: NiriWindowHeight): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_SET_HEIGHT, 0, height.weight))
     }
 
@@ -320,27 +300,22 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         commit(nativeTransition(ACTION_FOCUS_EDGE, arg0 = if (last) 1 else 0))
 
     fun moveToEdge(last: Boolean): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_MOVE_TO_EDGE, arg0 = if (last) 1 else 0))
     }
 
     fun cycleWidth(backward: Boolean): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_CYCLE_WIDTH, arg0 = if (backward) 1 else 0))
     }
 
     fun cycleHeight(): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_CYCLE_HEIGHT))
     }
 
     fun toggleMaximizeColumn(): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_TOGGLE_MAXIMIZE_COLUMN, arg0 = 1))
     }
 
     fun expandColumn(): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_EXPAND_COLUMN))
     }
 
@@ -348,7 +323,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         val state = snapshot()
         val focused = state.windows.firstOrNull { it.focused } ?: return state
         val id = focused.windowId
-        adaptiveGrid = false
         if (focused.floating) {
             toggleFloating(id)
             previousFloatingBounds[id] = Rect(focused.bounds)
@@ -361,27 +335,22 @@ class NiriStyleWindowManager(private var gapPx: Int) {
     }
 
     fun adjustWidth(percent: Int): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_ADJUST_WIDTH, arg0 = percent))
     }
 
     fun adjustHeight(percent: Int): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_ADJUST_HEIGHT, arg0 = percent))
     }
 
     fun resetHeight(): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_RESET_HEIGHT))
     }
 
     fun expelWindow(): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_EXPEL_WINDOW))
     }
 
     fun consumeWindow(): NiriWorkspaceState {
-        adaptiveGrid = false
         return commit(nativeTransition(ACTION_CONSUME_WINDOW))
     }
 
@@ -392,7 +361,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
 
     internal fun placeWindow(id: Int, anchor: Int, position: Int, placementIds: IntArray? = null): NiriWorkspaceState {
         val next = nativeTransition(ACTION_PLACE_WINDOW, id, anchor, position, scope = placementIds)
-        adaptiveGrid = false
         return commit(next)
     }
 
@@ -558,7 +526,6 @@ class NiriStyleWindowManager(private var gapPx: Int) {
         const val ACTION_RESET_HEIGHT = 30
         const val ACTION_EXPEL_WINDOW = 31
         const val ACTION_CONSUME_WINDOW = 32
-        const val ACTION_PACK_GRID = 33
         const val ACTION_EXPAND_COLUMN = 34
         const val ACTION_MAXIMIZE_EDGES = 35
         const val ACTION_FOCUS_COLUMN_INDEX = 36

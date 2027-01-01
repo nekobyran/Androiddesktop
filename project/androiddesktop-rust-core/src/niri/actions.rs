@@ -1664,55 +1664,6 @@ pub fn niri_transition(
                 }
             }
         }
-        NIRI_ACTION_PACK_GRID => {
-            // Opening several apps on a narrow desktop should keep them on screen.
-            // Only the untouched automatic workspace is packed; manual column/row
-            // edits never reach this action. Hidden tiled windows keep their state.
-            let mut tiled: Vec<usize> = state
-                .windows
-                .iter()
-                .enumerate()
-                .filter(|(_, window)| !window.floating)
-                .map(|(index, _)| index)
-                .collect();
-            let all_visible = tiled.iter().all(|&index| visible.contains(&state.windows[index].id));
-            if all_visible && tiled.len() >= 2 {
-                // Window ids increase in opening order, so adding a fourth tile cannot
-                // reorder the three already placed above/left of it.
-                tiled.sort_by_key(|&index| state.windows[index].id);
-                // Discard horizontal scroll accumulated by ADD before columns were packed.
-                state.scroll_x = 0;
-                // On a wide phone desktop three rows leave less than one toolbar of
-                // content in a portrait-only app. Keep two rows through sixteen windows,
-                // then use three rows so an extreme window count stays on screen.
-                let columns = if state.viewport_width / 2 >= state.viewport_height {
-                    let count = tiled.len();
-                    match count {
-                        2..=4 => count,
-                        5..=8 => 4,
-                        9..=16 => (count + 1) / 2,
-                        _ => (count + 2) / 3,
-                    }
-                } else if tiled.len() <= 4 {
-                    2
-                } else {
-                    3
-                };
-                let (width_numerator, width_denominator) = (1, columns as i32);
-                for (position, index) in tiled.into_iter().enumerate() {
-                    let column = (position % columns) as i32;
-                    let window = &mut state.windows[index];
-                    window.column_id = column;
-                    window.column_sequence = column;
-                    window.row_index = (position / columns) as i32;
-                    window.width_numerator = width_numerator;
-                    window.width_denominator = width_denominator;
-                    window.height_weight = DEFAULT_HEIGHT_WEIGHT;
-                    window.full_height = false;
-                    window.maximized = false;
-                }
-            }
-        }
         NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH => {
             expand_column_to_available_width(&mut state, visible_ids, &visible)?;
         }

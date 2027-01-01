@@ -319,14 +319,14 @@ data class DesktopCustomization(
     val finderCornerRadiusDp: Int = 12,
     val finderConnectedRadiusDp: Int = 23,
     val finderSectionGapDp: Int = 4,
-    val finderSideInsetDp: Int = 4,
+    val finderSideInsetDp: Int = 12,
     val finderBlurRadiusDp: Int = 18,
     val finderOpacityPercent: Int = 100,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Solid,
-    /** 顶栏布局：默认连续全宽，可切换为左/中/右三段分离材质。 */
-    val finderLayoutStyle: DesktopTopBarLayoutStyle = DesktopTopBarLayoutStyle.FullWidth,
+    /** 新配置使用 Nyxuri 三段悬浮栏，已保存的全宽布局照常读取。 */
+    val finderLayoutStyle: DesktopTopBarLayoutStyle = DesktopTopBarLayoutStyle.TripleSection,
     val notificationIslandBlockedPackages: List<String> = emptyList(),
-        val finderShowDate: Boolean = true,
+    val finderShowDate: Boolean = false,
     val finderShowLunar: Boolean = true,
     val finderShowSeconds: Boolean = false,
     val finderShowBattery: Boolean = true,
@@ -865,7 +865,7 @@ class DesktopCustomizationStore(context: Context) {
         return normalized
     }
 
-    /** 顶栏布局模式解析，同样只属 Kotlin 展示层，按名字匹配并回退默认（全宽）。 */
+    /** 按已保存的布局名恢复顶栏。 */
     private fun topBarLayoutStyleValue(): DesktopTopBarLayoutStyle {
         val stored = prefs.getString(
             PREF_FINDER_LAYOUT_STYLE,

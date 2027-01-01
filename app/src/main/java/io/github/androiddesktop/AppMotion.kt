@@ -113,139 +113,39 @@ object AppMotion {
         }
     }
 
-    fun showTopBarIsland(clock: View?, island: View) {
-        cancel(island)
-        clock?.animate()?.cancel()
-        if (reducedMotion(island.context)) {
-            clock?.alpha = 0f
-            island.visibility = View.VISIBLE
-            island.alpha = 1f
-            island.scaleX = 1f
-            island.scaleY = 1f
-            island.translationY = 0f
-            return
-        }
-        clock?.animate()
-            ?.alpha(0f)
-            ?.setDuration(MotionTokens.DmsShorterMs)
-            ?.setInterpolator(MotionTokens.DmsEmphasizedAccel)
-            ?.start()
-        island.visibility = View.VISIBLE
-        island.alpha = 0f
-        island.scaleX = 0.86f
-        island.scaleY = 0.88f
-        island.translationY = -dp(island, 4).toFloat()
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(island, View.ALPHA, 0f, 1f),
-                ObjectAnimator.ofFloat(island, View.SCALE_X, 0.86f, 1f),
-                ObjectAnimator.ofFloat(island, View.SCALE_Y, 0.88f, 1f),
-                ObjectAnimator.ofFloat(island, View.TRANSLATION_Y, island.translationY, 0f),
-            )
-            duration = MotionTokens.DmsMediumMs
-            interpolator = MotionTokens.DmsEmphasizedDecel
-        }
-        start(island, set)
-    }
-
-    fun hideTopBarIsland(clock: View?, island: View, onHidden: () -> Unit = {}) {
-        cancel(island)
-        if (reducedMotion(island.context)) {
-            island.visibility = View.GONE
-            island.alpha = 0f
-            island.scaleX = 1f
-            island.scaleY = 1f
-            island.translationY = 0f
-            clock?.alpha = 1f
-            onHidden()
-            return
-        }
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(island, View.ALPHA, island.alpha, 0f),
-                ObjectAnimator.ofFloat(island, View.SCALE_X, island.scaleX, 0.90f),
-                ObjectAnimator.ofFloat(island, View.SCALE_Y, island.scaleY, 0.92f),
-                ObjectAnimator.ofFloat(island, View.TRANSLATION_Y, island.translationY, -dp(island, 3).toFloat()),
-            )
-            duration = MotionTokens.DmsShortMs
-            interpolator = MotionTokens.DmsEmphasizedAccel
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) { cancelled = true }
-                override fun onAnimationEnd(animation: Animator) {
-                    if (cancelled) return
-                    island.visibility = View.GONE
-                    island.scaleX = 1f
-                    island.scaleY = 1f
-                    island.translationY = 0f
-                    restoreTopBarClock(clock)
-                    onHidden()
-                }
-            })
-        }
-        start(island, set)
-    }
-
-    fun restoreTopBarClock(clock: View?) {
-        clock ?: return
-        clock.animate().cancel()
-        if (reducedMotion(clock.context)) {
-            clock.alpha = 1f
-            return
-        }
-        clock.animate()
-            .alpha(1f)
-            .setDuration(MotionTokens.DmsShortMs)
-            .setInterpolator(MotionTokens.DmsEmphasizedDecel)
-            .start()
-    }
-
-    fun showTopBarChrome(bar: View) {
-        cancel(bar)
-        if (reducedMotion(bar.context)) {
-            bar.alpha = 1f
-            bar.translationY = 0f
-            return
-        }
-        if (bar.visibility == View.VISIBLE && bar.alpha == 1f && bar.translationY == 0f) return
-        if (bar.alpha == 0f && bar.translationY == 0f) {
-            bar.translationY = 8f * bar.resources.displayMetrics.density
-        }
-        bar.animate()
-            .alpha(1f)
-            .translationY(0f)
-            .setDuration(MotionTokens.DmsShortMs)
-            .setInterpolator(MotionTokens.DmsEmphasizedDecel)
-            .start()
-    }
-
     fun installTopBarStructureMotion(host: ViewGroup) {
         if (reducedMotion(host.context) || host.layoutTransition != null) return
         host.layoutTransition = android.animation.LayoutTransition().apply {
-            setDuration(android.animation.LayoutTransition.APPEARING, MotionTokens.DmsShortMs)
-            setDuration(android.animation.LayoutTransition.DISAPPEARING, MotionTokens.DmsShorterMs)
-            setDuration(android.animation.LayoutTransition.CHANGING, MotionTokens.DmsShortMs)
-            setInterpolator(android.animation.LayoutTransition.APPEARING, MotionTokens.DmsEmphasizedDecel)
-            setInterpolator(android.animation.LayoutTransition.DISAPPEARING, MotionTokens.DmsEmphasizedAccel)
-            setInterpolator(android.animation.LayoutTransition.CHANGING, MotionTokens.EaseInOut)
+            setAnimateParentHierarchy(false)
+            for (type in intArrayOf(android.animation.LayoutTransition.APPEARING, android.animation.LayoutTransition.DISAPPEARING)) {
+                setStartDelay(type, 0)
+                setDuration(type, DesktopCapsuleControls.STATE_LAYER_MS)
+                setInterpolator(type, DesktopCapsuleControls.FastEffectsEase)
+            }
+            for (type in intArrayOf(android.animation.LayoutTransition.CHANGE_APPEARING, android.animation.LayoutTransition.CHANGE_DISAPPEARING)) {
+                setStartDelay(type, 0)
+                setDuration(type, NyxuriBarMotion.FAST_MS)
+                setInterpolator(type, NyxuriBarMotion.fast)
+            }
         }
     }
 
     fun moveTopBarFocusIndicator(indicator: View, targetX: Float, animated: Boolean = true) {
         indicator.animate().cancel()
+        val entering = indicator.visibility != View.VISIBLE || indicator.alpha == 0f
         indicator.visibility = View.VISIBLE
         if (!animated || reducedMotion(indicator.context)) {
             indicator.translationX = targetX
             indicator.alpha = 1f
-            return
+        } else if (entering) {
+            indicator.translationX = targetX
+            indicator.animate().alpha(1f).setDuration(DesktopCapsuleControls.STATE_LAYER_MS)
+                .setInterpolator(DesktopCapsuleControls.FastEffectsEase).start()
+        } else {
+            indicator.alpha = 1f
+            indicator.animate().translationX(targetX).setDuration(NyxuriBarMotion.FAST_MS)
+                .setInterpolator(NyxuriBarMotion.standardFast).start()
         }
-        if (indicator.alpha == 0f) indicator.translationX = targetX
-        indicator.animate()
-            .translationX(targetX)
-            .alpha(1f)
-            .setDuration(MotionTokens.StateMs)
-            .setInterpolator(MotionTokens.EaseInOut)
-            .start()
     }
 
     fun hideTopBarFocusIndicator(indicator: View, animated: Boolean = true) {
@@ -255,13 +155,9 @@ object AppMotion {
             indicator.visibility = View.GONE
             return
         }
-        indicator.animate()
-            .alpha(0f)
-            .setDuration(MotionTokens.DmsShorterMs)
-            .setInterpolator(MotionTokens.DmsEmphasizedAccel)
-            .withEndAction {
-                if (indicator.alpha == 0f) indicator.visibility = View.GONE
-            }
+        indicator.animate().alpha(0f).setDuration(DesktopCapsuleControls.STATE_LAYER_MS)
+            .setInterpolator(DesktopCapsuleControls.FastEffectsEase)
+            .withEndAction { indicator.visibility = View.GONE }
             .start()
     }
 

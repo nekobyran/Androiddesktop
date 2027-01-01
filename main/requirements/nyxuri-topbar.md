@@ -1,0 +1,56 @@
+# Nyxuri 顶栏、灵动岛与横向平铺
+
+## 默认开窗规则
+
+桌面模式下，默认的 niri 滚动平铺会把新窗口放在当前焦点列的右边。连续开窗时，工作区沿水平方向延伸。可见区域放不下新窗口时，视口横向滚动，让新窗口进入视野。切回旧窗口时，视口跟着焦点滚回。已有列的宽度和手动堆叠关系保持不变。
+
+普通窗口和无线调试窗口共用 Rust 的新增列逻辑。取消每次打开后再次压缩成多行网格的步骤，避免覆盖已有的列宽、行号和滚动位置。设置、智能助手等窗口仍可按各自的尺寸规则占用较宽的一列。手动合列、拆列、自由浮窗及已有会话恢复继续沿用原有入口。
+
+## 使用
+
+新安装默认显示左、中、右三段悬浮栏。左侧用于启动和切换应用，中间显示时钟与实时活动，右侧显示通知和系统状态。设置里已经保存的全宽布局、日期、秒钟、时钟制式和通知筛选规则继续生效。
+
+- 点击时钟打开日历。小时、分钟和可选的秒钟逐位滚动。横向空间不足时省去日期和秒钟。
+- 鼠标悬停在无线网络、蓝牙和音量图标上可查看当前状态。键盘聚焦也会展开。焦点切换时，运行应用下的指示器从当前位置移到目标。
+- 新通知在中间显示 5 秒。左键或轻触打开通知，右键或上划收起这次提示，不删除系统通知。长按可进通知中心，多个活动之间仍可横划。
+- 在岛上滚动鼠标滚轮切换时钟、媒体和录制状态。中键返回时钟。通知、电池和音量或亮度提示优先显示。提示结束后回到原来的活动。
+- 点击时钟旁的音符进入播放控制，需要用户已允许读取媒体会话。录制应用窗口时，岛上显示经过时间。停止按钮调用该次录制的保存操作。
+- 充电、低电量及严重低电量提示停留 4 秒，音量与亮度提示停留 1.4 秒。启动时读取当前值，不弹出变更提示。
+
+## 动画与布局
+
+| 变化 | 默认时长 | 三次贝塞尔曲线的两个控制点 |
+| --- | ---: | --- |
+| 顶栏沿上边缘进出，时钟数字滚动 | 350 ms | (0.42, 1.67) 和 (0.21, 0.90) |
+| 灵动岛和中段同步变宽或收窄 | 500 ms | (0.38, 1.21) 和 (0.22, 1.00) |
+| 状态文字伸缩，应用焦点移动 | 350 ms | (0.27, 1.06) 和 (0.18, 1.00) |
+| 悬停和焦点状态层 | 150 ms | (0.31, 0.94) 和 (0.34, 1.00) |
+
+三段布局使用 36 dp 高的外层和 28 dp 高的岛，左右各留 4 dp。时钟内容区域最小宽度为 144 dp，通知、电池、音量或亮度、录制分别为 220、170、132、176 dp，媒体按内容取 180 至 380 dp。空间不足时按两侧实际占用限制宽度。中段固定在安全区域中轴。换面时立即更新内容，用同一动画同步改变外层和裁切范围。反向操作从当前帧开始，不重放入场动画。关闭系统动画后立即到达终点。
+
+顶栏展开的日历和控制中心继续使用项目的 DMS Connected 卡片。Android 的通知监听、窗口录制和媒体会话负责提供真实状态，沿用现有权限。Nyxuri 的 Linux 桌面服务、歌词提供器和独立计时服务没有移入 Android。
+
+## 源码依据
+
+采用 [Nyxuri 805246d3](https://github.com/ech678/Nyxuri/tree/805246d3b7555d19eb91dc0f23e371e8441e306b) 的行为和几何参数。上游使用 [GPLv3](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/LICENSE)。本项目使用 Android 原生视图、属性动画和已有 Material 组件独立实现，不分发上游 QML、JavaScript、素材或运行时。
+
+- [顶栏进出](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/Bar.qml#L738-L768)、[三段布局](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/host/BarContent.qml#L686-L739)和[默认尺寸](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/services/bar/BarDefaults.js#L23-L82)
+- [岛的内容和手势](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/island/DynamicIsland.qml#L424-L631)、[优先级](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/island/IslandModel.js)、[通知](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/island/DiNotifs.qml#L83-L166)和[录制](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/island/DiRecording.qml)
+- [逐位时钟](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/island/clock/ClockContent.qml#L349-L397)、[各位数字的偏移与角度](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/services/personalization/PersonalizationOptions.js#L156-L191)
+- [空间动画](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/ui/m3/SpatialAnim.qml)、[运动参数](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/commons/M3Motion.qml#L36-L124)、[悬停文字](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/common/BarHoverPill.qml)和[焦点位置](https://github.com/ech678/Nyxuri/blob/805246d3b7555d19eb91dc0f23e371e8441e306b/shell/plugins/bar/widgets/AnimatedTabIndexPair.qml)
+
+## 手机验收
+
+在 BRQ-AN00（Android 12）上安装独立 ARM64 调试包 `io.github.androiddesktop.nyxuribar`。测试使用手机前台窗口，不覆盖正式应用。验收包为 1.0.1-dev，构建号 212。同期另一个受管构建已使用 1.0.2，正式版使用 1.0.3，构建号 214。
+
+[真机界面帧动图](../../test/longterm/nyxuri-bar212-motion.gif)按各帧的采样时间播放，截取中间一段。下列 PNG 是原始顶栏视图，不含手机其他应用。测试通知、亮度值和录制状态由用例提供，不会发出系统通知、改变屏幕亮度或录制手机内容。
+
+| 操作 | 结果 |
+| --- | --- |
+| [时钟](../../test/longterm/nyxuri-bar212-clock.png)切换到[通知](../../test/longterm/nyxuri-bar212-notice.png) | 视图密度为 2。含外层留白的宽度从 304 像素变为 456 像素，曲线峰值为 458 像素。各位时钟单独裁切，数字上沿没有相邻字符残留。 |
+| [逐帧记录](../../test/longterm/nyxuri-bar212-frames.csv) | 宽屏中心在 1400.5 至 1401 像素之间。收起途中反向时从 432 像素继续展开。顶栏反向前后两帧的纵向位移均为 −10.185428 像素，透明度保持为 1。 |
+| [亮度](../../test/longterm/nyxuri-bar212-level.png)与[录制](../../test/longterm/nyxuri-bar212-recording.png) | 通知优先，移除后显示亮度，计时结束回到时钟。录制状态显示时长，点击停止触发对应回调。 |
+| [状态悬停](../../test/longterm/nyxuri-bar212-hover.png)与[窄屏通知](../../test/longterm/nyxuri-bar212-narrow.png) | 展开文字后恢复图标宽度。360 dp 宽的顶栏中，通知与两侧控件不重叠。 |
+| [横向开窗记录](../../test/longterm/nyxuri-101-columns.csv) | 从桌面入口连续打开 5 个同类窗口，视口宽 2501 像素，每列宽 1202 像素，第三个窗口开始滚动。聚焦第五、第一、第五列时滚动位置依次为 3669、32、3669 像素。手动合列后再开第 6 个窗口，仍有 5 列且仅一列含两个窗口。 |
+
+[验收用例](../../app/src/androidTest/java/io/github/androiddesktop/DesktopTopBarRuntimeTest.kt)中的 `nyxuriBarAndIslandMotion` 和 `openingFromDesktopExtendsOneHorizontalStrip` 首次前台执行共 10.629 秒，两项通过。检查时钟原图后修复了相邻数字露出的问题，只重新执行顶栏用例，8.973 秒通过。

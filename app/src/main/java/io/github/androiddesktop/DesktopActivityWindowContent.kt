@@ -92,8 +92,6 @@ internal fun MainActivity.DesktopHost.addWindow(
             app = app,
             initialFloatingBounds = initialBounds,
             openFloating = scratchpad || restored?.floatingBounds != null || customization.windowMode == DesktopWindowMode.Freeform,
-            packGrid = !scratchpad && customization.windowMode == DesktopWindowMode.Rules &&
-                !isAgentApp(app) && minimizedWindowIds.isEmpty() && closingWindowIds.isEmpty(),
             // Keep settings in the narrowest preset that still fits the 800dp Nexus layout.
             width = when {
                 customization.windowMode != DesktopWindowMode.Rules -> null
@@ -381,7 +379,12 @@ private fun MainActivity.DesktopHost.buildColumnView(
                         .sortedWith(compareBy<Map.Entry<Int, View>> { it.value.z }.thenBy { windowLayer.indexOfChild(it.value) })
                         .map { (id, view) -> DesktopCapturePanel.WindowTarget(id, windowApps[id]?.label.orEmpty(), view) }.toList()
                 },
-                onRecordingTargetChanged = ::onRecordingWindowChanged,
+                onRecordingTargetChanged = { status ->
+                    val recordings = barsState.recordings
+                    if (status == null) recordings.remove(window.id) else recordings[window.id] = status
+                    desktopSystemUi?.updateRecording(recordings.values.lastOrNull())
+                    onRecordingWindowChanged(status?.targetId)
+                },
             ), FrameLayout.LayoutParams(-1, -1))
         } else if (targetPackage == aswPackage) {
             surface.addView(AswPanel(this, aswRuntime, onOpen = ::openAswSession,

@@ -446,7 +446,6 @@ internal fun MainActivity.DesktopHost.runWorkspaceAction(action: DesktopShortcut
             val state = niriManager.snapshot()
             val row = state.windows.firstOrNull { it.windowId == id && !it.floating } ?: return false
             val key = spaces.current to row.columnId
-            niriManager.keepManualColumns()
             if (spaces.tabs.remove(key) == null) spaces.tabs[key] = row.windowId
             applyWorkspaceState(state)
         }

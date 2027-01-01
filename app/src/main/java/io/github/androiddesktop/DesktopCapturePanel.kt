@@ -34,10 +34,10 @@ class DesktopCapturePanel(
     context: Context,
     private val desktopRoot: ViewGroup,
     private val windows: () -> List<WindowTarget>,
-    /** 录制目标变化（开始=窗口 id，结束=null）；宿主据此解除该窗口的冻结覆盖。 */
-    private val onRecordingTargetChanged: ((Int?) -> Unit)? = null,
+    private val onRecordingTargetChanged: ((RecordingStatus?) -> Unit)? = null,
 ) : LinearLayout(context) {
     data class WindowTarget(val id: Int, val title: String, val view: View)
+    data class RecordingStatus(val targetId: Int, val startedAt: Long, val stop: () -> Unit)
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -164,7 +164,9 @@ class DesktopCapturePanel(
         val session = Recording(target, dimensions.width, dimensions.height)
         recording = session
         recordingWindowId = target.id
-        onRecordingTargetChanged?.invoke(target.id)
+        onRecordingTargetChanged?.invoke(RecordingStatus(target.id, android.os.SystemClock.elapsedRealtime()) {
+            if (recording === session) stopRecording()
+        })
         dashboard.recording(true)
         status.text = context.getString(R.string.desktop_capture_recording, target.title)
         worker.execute {

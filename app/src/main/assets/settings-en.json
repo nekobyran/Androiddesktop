@@ -1,5 +1,10 @@
 {
   "系统默认": "System default",
+  "媒体": "Media",
+  "录制": "Recording",
+  "电量低": "Low battery",
+  "电量严重不足": "Critical battery",
+  "静音": "Muted",
   "不可用 · %s": "Unavailable · %s",
   "保存图片失败，%s": "Could not save image. %s",
   "已提取 %s": "Extracted %s",

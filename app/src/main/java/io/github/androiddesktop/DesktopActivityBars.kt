@@ -35,6 +35,7 @@ private const val START_MENU_TILE_WIDTH_DP = 512
 private const val START_MENU_PINNED_WIDTH_DP = 480
 
 internal class DesktopActivityBarsState {
+    val recordings = mutableMapOf<Int, DesktopCapturePanel.RecordingStatus>()
     var chromeSuppressedByShell = false
     var startMenuBackdrop: StartMenuAttachedBackdrop? = null
     lateinit var scaleValueView: TextView
@@ -138,7 +139,9 @@ internal fun MainActivity.DesktopHost.buildTopBar(): View {
                 },
             )
             desktopSystemUi = controller
-            return controller.buildTopBar()
+            return controller.buildTopBar().also {
+                controller.updateRecording(recordings.values.lastOrNull())
+            }
         }
     }
 }
@@ -325,35 +328,27 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
                 scheduleStartMenuTileRefresh(false)
                 dockIdleHideToken += 1
                 desktopChromeViews().forEach { view ->
-                    view.animate().cancel()
-                    if (view === finderBar && fullscreenFront && !chromeSuppressedByShell &&
-                        !compactPickerExpanded && customization.finderEnabled && desktopWindowModeActive()
-                    ) {
-                        view.visibility = View.VISIBLE
-                        view.translationY = 0f
-                        view.alpha = 1f
+                    if (view is DesktopTopBarLayout) {
+                        val keepBar = fullscreenFront && !chromeSuppressedByShell &&
+                            !compactPickerExpanded && customization.finderEnabled && desktopWindowModeActive()
+                        view.setChromeShown(keepBar)
                         return@forEach
                     }
+                    view.animate().cancel()
                     if (AppMotion.reducedMotion(this)) {
                         view.alpha = 0f
-                        if (view === finderBar) view.translationY = 8f * resources.displayMetrics.density
                         view.visibility = View.INVISIBLE
                         return@forEach
                     }
                     view.animate()
                         .alpha(0f)
-                        .translationY(if (view === finderBar) 8f * resources.displayMetrics.density else 0f)
                         .setDuration(MotionTokens.DmsShortMs)
                         .withEndAction { if (chromeSuppressed) view.visibility = View.INVISIBLE }
                         .start()
                 }
                 return
             }
-            finderBar?.let { view ->
-                view.animate().cancel()
-                view.visibility = if (customization.finderEnabled) View.VISIBLE else View.GONE
-                if (customization.finderEnabled) AppMotion.showTopBarChrome(view)
-            }
+            (finderBar as? DesktopTopBarLayout)?.setChromeShown(customization.finderEnabled)
             bottomBar?.let { view ->
                 view.animate().cancel()
                 view.visibility = if (customization.bottomBarEnabled) View.VISIBLE else View.GONE

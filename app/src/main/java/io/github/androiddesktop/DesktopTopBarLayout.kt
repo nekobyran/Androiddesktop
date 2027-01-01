@@ -1,5 +1,6 @@
 package io.github.androiddesktop
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.view.View
 import android.widget.FrameLayout
@@ -8,7 +9,7 @@ import android.widget.LinearLayout
 /**
  * Measures the left, centered and right widgets.
  *
- * - [DesktopTopBarLayoutStyle.FullWidth]：所有 widget 共用一整条连续材质（默认，现有视觉）。
+ * - [DesktopTopBarLayoutStyle.FullWidth]：所有 widget 共用一整条连续材质。
  * - [DesktopTopBarLayoutStyle.TripleSection]：左 / 中 / 右三块各自独立的材质背景，
  *   中间时钟岛始终真正居中，左右两块状态可变宽，互不覆盖。
  *
@@ -16,7 +17,7 @@ import android.widget.LinearLayout
  * 仅切换“画几块背景”。参考 DMS v1.5.3 的 Section 分离布局。
  */
 internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
-    data class Budget(val rowHeight: Int, val centerHeight: Int, val clockWidth: Int, val twoRows: Boolean)
+    data class Budget(val rowHeight: Int, val centerHeight: Int, val islandWidth: Int, val twoRows: Boolean)
 
     lateinit var row: LinearLayout
     lateinit var surface: View
@@ -38,9 +39,82 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
     var compact = false
         private set
     lateinit var budget: (Int) -> Budget
-    var onCenterBudget: (Int, Int) -> Unit = { _, _ -> }
+    private var chromeShown = true
+    private var initialized = false
+    private var centerAxis = 0f
+    private var centerLimit = 0
+    private var widthTarget = -1
+    private var widthMotion: ValueAnimator? = null
+
+    fun setChromeShown(shown: Boolean) {
+        if (chromeShown == shown) return
+        chromeShown = shown
+        if (initialized) slideChrome()
+    }
+
+    private fun slideChrome() {
+        animate().cancel()
+        val target = if (chromeShown) 0f else -(height + top).toFloat()
+        if (AppMotion.reducedMotion(context) || translationY == target) {
+            translationY = target
+            visibility = if (chromeShown) VISIBLE else INVISIBLE
+            return
+        }
+        visibility = VISIBLE
+        animate().translationY(target).setDuration(NyxuriBarMotion.FAST_MS)
+            .setInterpolator(NyxuriBarMotion.fast)
+            .withEndAction { if (!chromeShown) visibility = INVISIBLE }
+            .start()
+    }
+
+    override fun onDetachedFromWindow() {
+        animate().cancel()
+        widthMotion?.cancel()
+        widthTarget = -1
+        initialized = false
+        super.onDetachedFromWindow()
+    }
+
+    // Only the middle lane changes size. Keep sibling slots and their hit regions stationary.
+    private fun measureIsland(span: Int) {
+        centerSpan = span.coerceIn(0, centerLimit)
+        centerLeft = (centerAxis - centerSpan / 2f).toInt()
+        val w = MeasureSpec.makeMeasureSpec(centerSpan, MeasureSpec.EXACTLY)
+        val h = MeasureSpec.makeMeasureSpec(measuredCenterHeight, MeasureSpec.EXACTLY)
+        center.measure(w, h)
+        surfaceCenter?.measure(w, h)
+    }
+
+    private fun targetIsland(width: Int) {
+        val target = minOf(width, centerLimit)
+        if (widthTarget != target) {
+            widthMotion?.cancel()
+            widthTarget = target
+            if (!initialized || !isShown || centerSpan == 0 || AppMotion.reducedMotion(context)) {
+                centerSpan = target
+            } else {
+                widthMotion = ValueAnimator.ofInt(centerSpan, target).apply {
+                    duration = NyxuriBarMotion.NORMAL_MS
+                    interpolator = NyxuriBarMotion.normal
+                    addUpdateListener { animation ->
+                        val span = (animation.animatedValue as Int).coerceIn(0, centerLimit)
+                        if (span == centerSpan) return@addUpdateListener
+                        measureIsland(span)
+                        center.layout(centerLeft, centerTop, centerLeft + centerSpan, centerTop + measuredCenterHeight)
+                        if (surfaceCenter != null) layoutSectionSurfaces()
+                    }
+                    start()
+                }
+            }
+        }
+        measureIsland(centerSpan)
+    }
+
     var onContentHeight: (Int) -> Unit = {}
     private val outerMargin = (4 * resources.displayMetrics.density).toInt()
+    private val edgeMargin: Int
+        get() = if (layoutStyle == DesktopTopBarLayoutStyle.TripleSection)
+            (12 * resources.displayMetrics.density).toInt() else outerMargin
     private var centerLeft = 0
     private var centerTop = 0
     private var rowLeft = 0
@@ -94,7 +168,7 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
             MeasureSpec.makeMeasureSpec(surfaceWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.EXACTLY),
         )
-        val requiredHeight = contentHeight + outerMargin * 2
+        val requiredHeight = contentHeight + edgeMargin + outerMargin
         if (minimumHeight != requiredHeight) {
             minimumHeight = requiredHeight
             post { onContentHeight(requiredHeight) }
@@ -107,7 +181,7 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
         val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
         val leftLimit = contentLeft + (if (current.twoRows) 0 else (if (rtl) rightWidth else leftWidth) + gap)
         val rightLimit = contentLeft + contentWidth - (if (current.twoRows) 0 else (if (rtl) leftWidth else rightWidth) + gap)
-        val centerAxis = contentLeft + contentWidth / 2f
+        centerAxis = contentLeft + contentWidth / 2f
         // A centered island can only use the narrower real corridor. Summing both side
         // widths would let an asymmetric side group overlap the island on the other side.
         val available = if (current.twoRows) {
@@ -117,23 +191,17 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
                 .coerceAtLeast(0f)
                 .toInt()
         }
-        onCenterBudget(current.clockWidth, available)
-        val requested = center.layoutParams.width.takeIf { it > 0 } ?: current.clockWidth
-        val centerWidth = minOf(requested, available)
-        center.measure(MeasureSpec.makeMeasureSpec(centerWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(current.centerHeight, MeasureSpec.EXACTLY))
-        centerLeft = (centerAxis - centerWidth / 2f).toInt()
-            .coerceIn(leftLimit, maxOf(leftLimit, rightLimit - centerWidth))
-        centerTop = paddingTop + outerMargin + if (current.twoRows) current.rowHeight + gap else (current.rowHeight - current.centerHeight) / 2
+        centerLimit = available
+        measuredCenterHeight = current.centerHeight
+        targetIsland(current.islandWidth)
+        centerTop = paddingTop + edgeMargin + if (current.twoRows) current.rowHeight + gap else (current.rowHeight - current.centerHeight) / 2
         rowLeft = contentLeft
         // 记录三段背景所需几何（均为本 View 局部坐标）。
         startLeft = if (rtl) contentLeft + contentWidth - leftWidth else contentLeft
         startSpan = leftWidth
         endLeft = if (rtl) contentLeft else contentLeft + contentWidth - rightWidth
         endSpan = rightWidth
-        centerSpan = centerWidth
         measuredRowHeight = current.rowHeight
-        measuredCenterHeight = current.centerHeight
         measureSectionSurfaces()
         setMeasuredDimension(resolveSize(width, widthMeasureSpec),
             resolveSize(requiredHeight + paddingTop + paddingBottom, heightMeasureSpec))
@@ -143,15 +211,11 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
         val rowSpec = MeasureSpec.makeMeasureSpec(measuredRowHeight, MeasureSpec.EXACTLY)
         surfaceStart?.measure(MeasureSpec.makeMeasureSpec(startSpan, MeasureSpec.EXACTLY), rowSpec)
         surfaceEnd?.measure(MeasureSpec.makeMeasureSpec(endSpan, MeasureSpec.EXACTLY), rowSpec)
-        surfaceCenter?.measure(
-            MeasureSpec.makeMeasureSpec(centerSpan, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(measuredCenterHeight, MeasureSpec.EXACTLY),
-        )
     }
 
     /** Natural section bounds are independent of a temporary popout extension. */
     private fun sections(): List<ConnectedSection> {
-        val top = (paddingTop + outerMargin).toFloat()
+        val top = (paddingTop + edgeMargin).toFloat()
         val items = listOfNotNull(
             surfaceStart?.takeIf { startSpan > 0 }?.let {
                 ConnectedSection(it, startLeft.toFloat(), top, (startLeft + startSpan).toFloat(), top + measuredRowHeight, 0f, 0f, 0f)
@@ -356,7 +420,7 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
     }
 
     private fun layoutSectionSurfaces() {
-        val top = paddingTop + outerMargin
+        val top = paddingTop + edgeMargin
         val edges = connectedEdges
         fun place(view: View?, index: Int, naturalLeft: Int, y: Int, span: Int) {
             view ?: return
@@ -370,8 +434,17 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        if (!initialized) {
+            initialized = true
+            translationY = -(height + top).toFloat()
+            slideChrome()
+        } else if (changed && !chromeShown) {
+            animate().cancel()
+            translationY = -(height + top).toFloat()
+            visibility = INVISIBLE
+        }
         val surfaceLeft = paddingLeft + outerMargin
-        val surfaceTop = paddingTop + outerMargin
+        val surfaceTop = paddingTop + edgeMargin
         surface.layout(surfaceLeft, surfaceTop, surfaceLeft + surface.measuredWidth, surfaceTop + surface.measuredHeight)
         row.layout(rowLeft, surfaceTop, rowLeft + row.measuredWidth, surfaceTop + row.measuredHeight)
         center.layout(centerLeft, centerTop, centerLeft + center.measuredWidth, centerTop + center.measuredHeight)

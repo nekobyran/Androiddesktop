@@ -2,6 +2,8 @@
 
 ## 关键路径
 
+- [1.0.3 顶栏、灵动岛与横向平铺](requirements/nyxuri-topbar.md)说明三段布局、时钟滚动、状态提示、默认开窗规则和真机验收。
+
 - [0.9.5 浏览器](requirements/browser-095.md)记录桌面和手机布局、标签右键、地址建议、书签栏和快捷键。
 
 - [0.9.4 桌面和文件管理器](requirements/desktop-and-files-094.md)说明回收站网格、文件标签、右键新建与 ZIP 操作。
@@ -9,7 +11,7 @@
 - [Hegimi 模型和工作区](requirements/hegimi-agent.md) 包括模型连接、思考档位、上下文预算、会话目标与计划、逐次工具审批、默认技能和窗口授权。平台入口为 `NekoAgentPanel`，界面在 `app/src/main/assets/neko-agent`，共享模型路由见 [AinaVol 接入](../docs/AINAVOL-AGENT-SDK.md)。
 
 - 工程根目录：`D:\vibecoding\project\Androiddesktop`
-- 正式 APK 按处理器架构分包。0.9.5 的文件名为 `Androiddesktop-0.9.5-vc206-<ABI>.apk`，保存在受管构建指定的 `CODEXMAX_RELEASE_DIR`。
+- 正式 APK 按处理器架构分包。1.0.3 的文件名为 `Androiddesktop-1.0.3-vc214-<ABI>.apk`，保存在受管构建指定的 `CODEXMAX_RELEASE_DIR`。
 - 真机验收使用后缀为 `.builtinui` 的独立调试包。[双形态对照页](../test/longterm/Androiddesktop-ui.html)从同一目录读取原图。
 - APK 静态分析输出：`resource\analysis\`
 

@@ -43,7 +43,6 @@ pub const NIRI_ACTION_ADJUST_HEIGHT: i32 = 29;
 pub const NIRI_ACTION_RESET_HEIGHT: i32 = 30;
 pub const NIRI_ACTION_EXPEL_WINDOW: i32 = 31;
 pub const NIRI_ACTION_CONSUME_WINDOW: i32 = 32;
-pub const NIRI_ACTION_PACK_GRID: i32 = 33;
 pub const NIRI_ACTION_EXPAND_COLUMN_TO_AVAILABLE_WIDTH: i32 = 34;
 pub const NIRI_ACTION_MAXIMIZE_EDGES: i32 = 35;
 pub const NIRI_ACTION_FOCUS_COLUMN_INDEX: i32 = 36;
@@ -2150,120 +2149,29 @@ mod tests {
     }
 
     #[test]
-    fn niri_pack_grid_wide_desktop_keeps_nine_windows_in_two_rows() {
+    fn new_windows_extend_the_strip_without_repacking_existing_columns() {
         let mut state = empty();
-        let ids: Vec<i32> = (10..19).collect();
+        let ids: Vec<i32> = (10..40).collect();
         for &id in &ids {
-            state = add(&state, id, -1, 1, 2, 2);
+            state = add(&state, id, -1, 1, 2, NIRI_HEIGHT_HALF);
         }
-        let packed = niri_transition(&state, &ids, NIRI_ACTION_PACK_GRID, 18, 0, 0, 0, 0,
-            2374, 964, 32).unwrap();
-        let snapshot = niri_snapshot(&packed).unwrap();
-        assert_eq!(snapshot.scroll_x, 0);
-        assert_eq!(snapshot.visible_tiled_count, 9);
-        for window in snapshot.windows {
-            assert!(window.row_index < 2);
-            assert_eq!(window.width_denominator, 5);
-            assert!(window.bounds.left >= 32 && window.bounds.right <= 2342);
-            assert!(window.bounds.height() >= 434);
-        }
-    }
-
-    #[test]
-    fn niri_pack_grid_extreme_counts_stay_on_screen() {
-        let cases = [
-            (10, 5, 2),
-            (12, 6, 2),
-            (16, 8, 2),
-            (17, 6, 3),
-            (24, 8, 3),
-            (30, 10, 3),
-        ];
-        for (count, columns, rows) in cases {
-            let mut state = empty();
-            let ids: Vec<i32> = (10..10 + count).collect();
-            for &id in &ids {
-                state = add(&state, id, -1, 1, 2, 2);
-            }
-            let packed = niri_transition(&state, &ids, NIRI_ACTION_PACK_GRID, 18, 0, 0, 0, 0,
-                2374, 964, 32).unwrap();
-            let snapshot = niri_snapshot(&packed).unwrap();
-            assert_eq!(snapshot.scroll_x, 0, "count={count}");
-            assert_eq!(snapshot.visible_tiled_count, count, "count={count}");
-            for window in snapshot.windows {
-                assert_eq!(window.width_denominator, columns, "count={count}");
-                assert!(window.row_index < rows, "count={count} row={}", window.row_index);
-                assert!(window.bounds.left >= 32 && window.bounds.right <= 2342, "count={count}");
-                assert!(window.bounds.top >= 32 && window.bounds.bottom <= 932, "count={count}");
-                assert!(window.bounds.width() > 100 && window.bounds.height() > 100, "count={count}");
-            }
-        }
-    }
-
-    #[test]
-    fn niri_pack_grid_fits_four_half_windows_into_two_columns() {
-        let mut state = empty();
-        for id in 10..14 {
-            state = add(&state, id, -1, 1, 2, 2);
-        }
-        let state = act(&state, &[10, 11, 12, 13], NIRI_ACTION_PACK_GRID);
         let snapshot = niri_snapshot(&state).unwrap();
-        assert_eq!(snapshot.visible_tiled_count, 4);
-        let windows = snapshot.windows;
-        let expected_column = [0, 1, 0, 1];
-        let expected_row = [0, 0, 1, 1];
-        for (index, window) in windows.iter().enumerate() {
-            assert_eq!(window.column_id, expected_column[index]);
-            assert_eq!(window.row_index, expected_row[index]);
-            assert_eq!(window.width_numerator, 1);
-            assert_eq!(window.width_denominator, 2);
-            assert_eq!(window.bounds.width(), 432);
-            assert_eq!(window.bounds.height(), 282);
-            assert!(window.bounds.left >= 0 && window.bounds.right <= VIEWPORT_WIDTH);
-            assert!(window.bounds.top >= 0 && window.bounds.bottom <= VIEWPORT_HEIGHT);
+        assert_eq!(snapshot.focused_window_id, 39);
+        assert!(snapshot.scroll_x > VIEWPORT_WIDTH);
+        let mut left = GAP;
+        for &id in &ids {
+            let tile = by_id(&state, id);
+            assert_eq!(tile.row_index, 0);
+            assert_eq!(tile.bounds.left, left);
+            assert_eq!(tile.bounds.top, GAP);
+            assert_eq!(tile.bounds.bottom, VIEWPORT_HEIGHT - GAP);
+            assert_eq!((tile.width_numerator, tile.width_denominator), (1, 2));
+            left = tile.bounds.right + GAP;
         }
-        assert_eq!(windows[0].bounds.left, windows[2].bounds.left);
-        assert_eq!(windows[1].bounds.left, windows[3].bounds.left);
-        assert_eq!(windows[0].bounds.top, windows[1].bounds.top);
-        assert_eq!(windows[2].bounds.top, windows[3].bounds.top);
-    }
-
-    #[test]
-    fn niri_pack_grid_keeps_floating_windows_separate_and_uses_three_columns_for_five() {
-        let mut state = add(&empty(), 10, -1, 1, 2, 2);
-        state = add(&state, 11, -1, 1, 2, 2);
-        state = add(&state, 12, -1, 1, 2, 2);
-        state = add(&state, 13, -1, 1, 2, 2);
-        state = add(&state, 14, -1, 1, 2, 2);
-        state = niri_transition(
-            &state,
-            &[10, 11, 12, 13, 14, 15],
-            NIRI_ACTION_ADD,
-            15,
-            0,
-            0,
-            0,
-            NIRI_HEIGHT_HALF,
-            VIEWPORT_WIDTH,
-            VIEWPORT_HEIGHT,
-            GAP,
-        )
-        .unwrap();
-        state = act(&state, &[10, 11, 12, 13, 14, 15], NIRI_ACTION_TOGGLE_FLOATING);
-        state = act(&state, &[10, 11, 12, 13, 14, 15], NIRI_ACTION_PACK_GRID);
-        let snapshot = niri_snapshot(&state).unwrap();
-        assert_eq!(snapshot.visible_tiled_count, 5);
-        assert_eq!(snapshot.scroll_x, 0);
-        for window in &snapshot.windows {
-            if window.id == 15 {
-                assert!(window.floating);
-                continue;
-            }
-            assert_eq!(window.width_numerator, 1);
-            assert_eq!(window.width_denominator, 3);
-            assert!(window.bounds.left >= 0 && window.bounds.right <= VIEWPORT_WIDTH);
-            assert!(window.bounds.top >= 0 && window.bounds.bottom <= VIEWPORT_HEIGHT);
-        }
+        let first = focus_window(&state, &ids, ids[0]);
+        let restored = niri_snapshot(&first).unwrap();
+        assert!(restored.scroll_x <= GAP);
+        assert_eq!(by_id(&first, 39).bounds, by_id(&state, 39).bounds);
     }
 
     #[test]
