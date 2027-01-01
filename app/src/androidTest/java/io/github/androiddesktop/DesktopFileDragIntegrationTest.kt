@@ -122,7 +122,10 @@ class DesktopFileDragIntegrationTest {
                 }
                 onMainAction { requireNotNull(action).performClick() }
                 val moved = File(destination, source.name)
-                await("move updates shortcut") { store.load().single { it.id == id }.filePath == moved.absolutePath }
+                await("move updates shortcut") {
+                    val target = store.load().single { it.id == id }.filePath ?: return@await false
+                    File(target).canonicalFile == moved.canonicalFile
+                }
                 assertFalse(source.exists())
                 assertEquals("test 123", moved.readText())
             }
