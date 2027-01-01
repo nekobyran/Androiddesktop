@@ -272,68 +272,115 @@ object AppMotion {
         start(view, set)
     }
 
-    fun showLaunchpad(view: View) {
+    private class Reveal(visible: Boolean, val fullscreen: Boolean) {
+        val opacity = SpringState(if (visible) 1f else 0f)
+        val width = SpringState(if (visible) 1f else .5f)
+        val height = SpringState(if (visible) 1f else .72f)
+
+        fun draw(view: View, offset: Float) {
+            val fraction = opacity.position.coerceIn(0f, 1f)
+            if (fullscreen) {
+                val remaining = 1f - fraction
+                val travel = remaining * (.6f + remaining * .4f)
+                view.scaleX = 1f - travel * .058f
+                view.scaleY = view.scaleX
+                view.translationY = travel * minOf(view.height / 40f, dp(view, 16).toFloat())
+                view.alpha = fraction
+            } else {
+                view.scaleX = width.position.coerceIn(.05f, 1.06f)
+                view.scaleY = height.position.coerceIn(.05f, 1.06f)
+                view.alpha = minOf(1f, 1.6f * fraction)
+                view.translationY = offset
+                view.invalidate()
+            }
+        }
+    }
+
+    private val launchMotion = WeakHashMap<View, Reveal>()
+
+    fun showLaunchpad(view: View, fullscreen: Boolean, transparent: Boolean = false) =
+        revealLaunchpad(view, fullscreen, true, {}, {}, transparent)
+
+    fun hideLaunchpad(view: View, fullscreen: Boolean, onCancelled: () -> Unit, onHidden: () -> Unit) =
+        revealLaunchpad(view, fullscreen, false, onCancelled, onHidden)
+
+    private fun revealLaunchpad(
+        view: View, fullscreen: Boolean, opening: Boolean, cancelled: () -> Unit, hidden: () -> Unit,
+        transparent: Boolean = false,
+    ) {
         cancel(view)
-        if (reducedMotion(view.context)) {
-            view.visibility = View.VISIBLE
-            view.alpha = 1f
+        val state = launchMotion.getOrPut(view) { Reveal(view.visibility == View.VISIBLE, fullscreen) }
+        val target = if (opening) 1f else 0f
+        val travel = dp(view, 12).toFloat()
+        val origin = if (view.visibility == View.VISIBLE) view.translationY else travel
+        if (fullscreen) {
+            state.opacity.velocity = if (opening) maxOf(0f, state.opacity.velocity) else minOf(0f, state.opacity.velocity)
+        } else if (!opening) {
+            state.width.velocity = minOf(0f, state.width.velocity)
+            state.height.velocity = minOf(0f, state.height.velocity)
+        } else if (transparent && view.visibility != View.VISIBLE) {
+            state.width.position = 1f
+            state.height.position = 1f
+        }
+        val startWidth = state.width.position
+        val sizeGoal = if (opening) 1f else minOf(.92f, minOf(startWidth, state.height.position) - .04f)
+        val destination = if (opening) 0f else travel
+        fun render() {
+            val range = sizeGoal - startWidth
+            val progress = if (range == 0f) 1f else ((state.width.position - startWidth) / range).coerceIn(0f, 1f)
+            state.draw(view, origin + progress * (destination - origin))
+        }
+        view.visibility = View.VISIBLE
+        fun finish() {
+            launchMotion.remove(view)
+            view.alpha = target
             view.scaleX = 1f
             view.scaleY = 1f
             view.translationY = 0f
-            return
+            view.invalidate()
+            if (!opening) {
+                view.visibility = View.GONE
+                hidden()
+            }
         }
-        val entering = view.visibility != View.VISIBLE
-        view.visibility = View.VISIBLE
-        if (entering) {
-            view.alpha = 0f
-            view.scaleX = 1.035f
-            view.scaleY = 1.035f
-            view.translationY = dp(view, 10).toFloat()
+        if (reducedMotion(view.context)) return finish()
+        render()
+        var previous = 0L
+        val fadeRate = when {
+            !fullscreen && opening -> 17.32f
+            !fullscreen -> 30f
+            opening -> 22f
+            else -> 26f
         }
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 1f),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, 0f)
-            )
-            duration = MotionTokens.LaunchpadEnterMs
-            interpolator = MotionTokens.DmsEmphasizedDecel
-        }
-        start(view, set)
-    }
-
-    fun hideLaunchpad(view: View, onCancelled: () -> Unit = {}, onHidden: () -> Unit) {
-        cancel(view)
-        if (reducedMotion(view.context)) {
-            view.alpha = 0f
-            view.visibility = View.GONE
-            onHidden()
-            return
-        }
-        val set = AnimatorSet().apply {
-            playTogether(
-                ObjectAnimator.ofFloat(view, View.ALPHA, view.alpha, 0f),
-                ObjectAnimator.ofFloat(view, View.SCALE_X, view.scaleX, 1.025f),
-                ObjectAnimator.ofFloat(view, View.SCALE_Y, view.scaleY, 1.025f),
-                ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, view.translationY, dp(view, 7).toFloat())
-            )
-            duration = MotionTokens.LaunchpadExitMs
-            interpolator = MotionTokens.DmsEmphasizedAccel
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                val dt = ((it.currentPlayTime - previous) * .001f).coerceIn(.0005f, .05f)
+                previous = it.currentPlayTime
+                var moving = state.opacity.advance(target, dt, fadeRate, if (opening) .98f else .9f, .002f)
+                if (!fullscreen) {
+                    val rate = if (opening) 17f else 30f
+                    val damping = if (opening) .97f else .9f
+                    val tolerance = if (opening) .001f else .002f
+                    val wide = state.width.advance(sizeGoal, dt, rate, damping, tolerance)
+                    val tall = state.height.advance(sizeGoal, dt, rate, damping, tolerance)
+                    if (opening) moving = moving || wide || tall
+                }
+                render()
+                val faded = fullscreen && !opening && state.opacity.position < .02f
+                if ((!moving || faded) && it.animatedFraction < 1f) it.end()
+            }
             addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                private var interrupted = false
+                override fun onAnimationCancel(animation: Animator) { interrupted = true }
                 override fun onAnimationEnd(animation: Animator) {
-                    if (cancelled) {
-                        onCancelled()
-                        return
-                    }
-                    view.visibility = View.GONE
-                    onHidden()
+                    if (interrupted) cancelled() else finish()
                 }
             })
         }
-        start(view, set)
+        start(view, animator)
     }
 
     fun showModal(view: View) {

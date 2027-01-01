@@ -131,6 +131,8 @@ object DesktopCoreNative {
     @JvmStatic
         external fun dockInteractionLayout(
         count: Int,
+        separatorIndex: Int,
+        separatorCells: Float,
         pointerCell: Float,
         cellSizePx: Float,
         style: Int,

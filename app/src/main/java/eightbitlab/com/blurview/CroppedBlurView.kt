@@ -26,6 +26,37 @@ import kotlin.math.ceil
  * The platform RenderNode/RenderEffect still performs all capture and blur.
  */
 class CroppedBlurView(context: Context) : BlurView(context) {
+    internal var lensRadius: Float? = null
+    internal var glassScope = GlassScope.Dock
+    internal var shadowOutside = false
+    internal var studioOpacity = 1f
+    internal var studioReady = false
+        private set
+    private var studioLayer: StudioTexture? = null
+
+    internal fun fitDock(vertical: Boolean, spread: Float, drift: Float) {
+        studioLayer?.fitDock(vertical, spread, drift)
+    }
+
+    // The texture is decoration. It must not enlarge a wrap-content taskbar island.
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val texture = studioLayer
+        if (texture == null) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        val params = texture.layoutParams as LayoutParams
+        params.width = 0
+        params.height = 0
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        params.width = LayoutParams.MATCH_PARENT
+        params.height = LayoutParams.MATCH_PARENT
+        texture.measure(
+            MeasureSpec.makeMeasureSpec(measuredWidth - params.leftMargin - params.rightMargin, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(measuredHeight - params.topMargin - params.bottomMargin, MeasureSpec.EXACTLY),
+        )
+    }
+
     /** Additional layers in this view's coordinates, recorded into the same bounded effect. */
     internal var drawBelow: ((Canvas) -> Unit)? = null
 
@@ -39,6 +70,28 @@ class CroppedBlurView(context: Context) : BlurView(context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             original.setBlurAutoUpdate(false)
             blurController = CropController(this, target, original as RenderNodeBlurController, scaleFactor, applyNoise)
+        }
+        lensRadius?.let { corner ->
+            if (shadowOutside) {
+                clipChildren = false
+                clipToPadding = false
+            }
+            val studio = StudioTexture(this, target, glassScope, corner, shadowOutside,
+                onReady = {
+                    studioReady = true
+                    (parent as? android.view.View)?.invalidate()
+                    blurController.setBlurAutoUpdate(false)
+                    blurController.setBlurEnabled(false)
+                },
+                onError = {
+                    studioReady = false
+                    (parent as? android.view.View)?.invalidate()
+                    blurController.setBlurEnabled(true)
+                    blurController.setBlurAutoUpdate(true)
+                })
+            studio.alpha = studioOpacity
+            studioLayer = studio
+            addView(studio, 0)
         }
         return blurController
     }
