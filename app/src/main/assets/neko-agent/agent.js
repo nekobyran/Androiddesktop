@@ -717,8 +717,7 @@ function update(next) {
   $("title").textContent = session?.title || "新聊天";
   modelPicker.update(next, prev);
   updateContextRing(next.contextUsage);
-  const created = !!prev && !!session && !session.subagent && !session.messages?.length &&
-    !prev.sessions.some(item => item.id === session.id);
+  const created = !!session && next.createdSessionId === session.id && prev?.sessionId !== session.id;
   if (created) {
     $("search").value = "";
     projectList.reveal(session.projectId || "default");

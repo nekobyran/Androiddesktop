@@ -64,6 +64,7 @@ class NekoAgentPanel(
 
     private var displayMode = GlobalUiScale.mode(context)
     private var activeId: String = ""
+    private var createdSessionId: String? = null
     private val sessions = java.util.concurrent.CopyOnWriteArrayList<Session>()
     private val engine = AgentEngine(bus)
     private val imageViews = NekoAgentImageViews(context)
@@ -695,6 +696,7 @@ class NekoAgentPanel(
             val state = JSONObject()
                 .put("event", "state")
                 .put("sessions", sessionsJson())
+                .put("createdSessionId", createdSessionId)
                 .put("projects", projects.list())
                 .put("backdrop", backdrop.state())
                 .put("sessionId", activeId)
@@ -1440,7 +1442,12 @@ class NekoAgentPanel(
         sessions.add(0, session)
         activeId = session.id
         saveSessions()
-        sendState()
+        createdSessionId = session.id
+        try {
+            sendState()
+        } finally {
+            createdSessionId = null
+        }
     }
 
     private var copyingSession = false
