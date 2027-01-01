@@ -22,7 +22,7 @@ internal object HegimiCompatibleTurn {
         }
 
         val steps = ArrayList<Step>()
-        val messages = JSONArray()
+        var messages = JSONArray()
         val prompt = when {
             !request.imageInspection -> AgentEngine.SYSTEM_PROMPT + HegimiParallelTools.INSTRUCTIONS
             request.images.isEmpty() -> "只处理输入文本，不调用工具。"
@@ -43,6 +43,7 @@ internal object HegimiCompatibleTurn {
                 )
             )
         }
+        val instructionCount = messages.length()
         request.history.filter { it.role == "user" || it.role == "assistant" }.forEach {
             val previousImages = if (config.imageInput && it.role == "user") it.images else emptyList()
             messages.put(JSONObject().put("role", it.role).put("content", userContent(it.text, previousImages)))
@@ -52,6 +53,15 @@ internal object HegimiCompatibleTurn {
         var round = 0
         var pendingImages = if (request.imageInspection) request.images else emptyList()
         while (request.maxRounds == 0 || round < request.maxRounds) {
+            val controls = request.extensionTools?.controls()
+            if (controls?.takeReset() == true) {
+                val fresh = JSONArray()
+                for (i in 0 until instructionCount) fresh.put(messages.get(i))
+                fresh.put(JSONObject().put("role","system").put("content","已切换上下文。请等待新的用户指令，不要重放之前的操作。"))
+                messages = fresh
+                pendingImages = emptyList()
+            }
+            controls?.drain()?.forEach { messages.put(JSONObject().put("role","user").put("content",it)) }
             round++
             val response = runCatching { postChat(messages, request, toolsEnabled = !request.imageInspection) }
                 .getOrElse { return Result("", steps, "请求失败：${it.message}") }

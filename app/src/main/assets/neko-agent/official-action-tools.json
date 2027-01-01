@@ -105,7 +105,7 @@
     "type": "function",
     "function": {
       "name": "window_background_browser",
-      "description": "在本会话使用不可见的内置浏览器。先 create，再用 navigate 传 value 网址，使用 observe、click、type、scroll 或 tabs，结束时 close。",
+      "description": "在本会话使用内置后台浏览器，侧栏同步显示。navigate 自动创建缺失的浏览器，create 可同时指定网址。用 observe、click、type、scroll 或 tabs 操作，结束时 close。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -120,14 +120,20 @@
               "type",
               "scroll",
               "tabs",
+              "select", "search", "new_tab", "select_tab", "close_tab", "back", "forward", "reload",
               "close"
             ]
           },
           "selector": {
             "type": "string"
           },
+          "url": {
+            "type": "string",
+            "description": "create 或 navigate 的 HTTP 或 HTTPS 地址，也可用 value"
+          },
           "value": {
-            "type": "string"
+            "type": "string",
+            "description": "网址、输入内容或滚动像素"
           }
         },
         "required": [

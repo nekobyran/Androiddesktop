@@ -156,8 +156,8 @@ internal class NekoAgentMcp(context: Context) {
             }
         }
     }
-    fun invoke(name: String, args: JSONObject): String? {
-        if (name in HegimiMcpResources.names) return invokeResource(name, args)
+    fun invoke(name: String, args: JSONObject, approveResource: () -> Boolean = { false }): String? {
+        if (name in HegimiMcpResources.names) return invokeResource(name, args, approveResource)
         val snapshot = synchronized(this) { endpoints.values.toList() }
         snapshot.forEach { e ->
             val current = e.tools
@@ -183,7 +183,7 @@ internal class NekoAgentMcp(context: Context) {
         return false
     }
 
-    private fun invokeResource(name: String, args: JSONObject): String {
+    private fun invokeResource(name: String, args: JSONObject, approveResource: () -> Boolean): String {
         val server = args.opt("server") as? String
         if (args.has("server") && server.isNullOrBlank()) return "MCP 服务器 ID 无效"
         if (server == null && (args.has("cursor") || name == HegimiMcpResources.READ)) {
@@ -201,13 +201,20 @@ internal class NekoAgentMcp(context: Context) {
         for ((e, catalog) in targets) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             try {
+                val approved = if (name == HegimiMcpResources.READ && !synchronized(e) { catalog.known(args.optString("uri")) }) {
+                    if (!approveResource()) return AgentEngine.DENIED
+                    true
+                } else false
                 val result = synchronized(e) {
                     fun current() = synchronized(this) {
                         endpoints[e.id] === e && e.resources === catalog && configured(e) &&
                             prefs.getString("token_${e.id}", null) == e.connectedCredential
                     }
                     check(current())
-                    val page = catalog.invoke(name, args) { method, params -> request(e, method, params) }
+                    val page = catalog.invoke(name, args, approved) { method, params ->
+                        check(current())
+                        request(e, method, params)
+                    }
                     check(current())
                     page
                 }
@@ -219,7 +226,7 @@ internal class NekoAgentMcp(context: Context) {
                 throw error
             } catch (_: Exception) {
                 // Do not forward remote diagnostics, transport credentials or arbitrary URIs.
-                val reason = if (name == HegimiMcpResources.READ) "资源未授权或读取失败，请重新列出该服务器的资源"
+                val reason = if (name == HegimiMcpResources.READ) "资源未授权或读取失败，请重新列出该服务器的资源或资源模板"
                     else "无法列出资源，请检查服务连接或游标"
                 if (server != null) return "MCP $reason"
                 failures.put(e.id, reason)
@@ -272,6 +279,9 @@ internal class NekoAgentMcp(context: Context) {
                         val line = reader.readLine() ?: break
                         if (line.isEmpty()) {
                             val event = runCatching { JSONObject(data.toString()) }.getOrNull()
+                            if (event?.optString("method") == "notifications/resources/list_changed") {
+                                e.resources?.invalidate()
+                            }
                             if (event?.optInt("id", -1) == id) result = event
                             data.setLength(0)
                         } else if (line.startsWith("data:")) {

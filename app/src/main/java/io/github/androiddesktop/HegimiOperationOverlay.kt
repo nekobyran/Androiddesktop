@@ -25,15 +25,33 @@ import kotlin.math.roundToInt
 /** One visible operation per turn. All View work belongs to the main looper. */
 internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace) {
     companion object {
+        fun dispatch(root: FrameLayout, event: android.view.MotionEvent): Boolean {
+            for (index in root.childCount - 1 downTo 0) {
+                val layer = root.getChildAt(index) as? Layer ?: continue
+                if (!layer.isShown) continue
+                val local = android.view.MotionEvent.obtain(event)
+                try {
+                    val origin = IntArray(2)
+                    layer.getLocationInWindow(origin)
+                    local.offsetLocation(-origin[0].toFloat(), -origin[1].toFloat())
+                    layer.dispatchTouchEvent(local)
+                } finally {
+                    local.recycle()
+                }
+                return true
+            }
+            return false
+        }
+
         const val ID = "official-operation-overlay"
-        val tools = setOf("window_tap", "window_focus", "window_close", "window_maximize",
+        val tools = setOf(HegimiBrowserTools.NAME, "window_tap", "window_focus", "window_close", "window_maximize",
             "window_minimize", "window_screenshot", "computer_action", "browser_action", "web_app_action")
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val layers = mutableMapOf<String, Layer>()
 
-    fun before(session: String, args: JSONObject, current: () -> Boolean, cancel: () -> Unit): Boolean {
+    fun before(session: String, args: JSONObject, current: () -> Boolean, intervene: () -> Unit, cancel: () -> Unit): Boolean {
         val permitted = CompletableFuture<Boolean>()
         main.post {
             if (!current() || permitted.isDone) {
@@ -51,8 +69,15 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
                 permitted.complete(true)
                 return@post
             }
+            if ((0 until root.childCount).any { root.getChildAt(it) is Layer && root.getChildAt(it) !== layers[session] }) {
+                permitted.complete(false)
+                return@post
+            }
             val layer = layers.getOrPut(session) {
-                Layer(root, cancel).also { root.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+                Layer(root, intervene, cancel).also { guard ->
+                    root.addView(guard, FrameLayout.LayoutParams(-1, -1))
+                    guard.postDelayed({ if (layers[session] === guard) intervene() }, 30_000)
+                }
             }
             layer.bind(target, id, args)
             layer.bringToFront()
@@ -76,7 +101,7 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
 
     fun dispose() = layers.keys.toList().forEach(::finish)
 
-    private inner class Layer(private val host: FrameLayout, cancel: () -> Unit) :
+    private inner class Layer(private val host: FrameLayout, intervene: () -> Unit, cancel: () -> Unit) :
         FrameLayout(host.context), ViewTreeObserver.OnPreDrawListener {
         private val density = resources.displayMetrics.density
         private fun dp(n: Int) = (density * n).roundToInt()
@@ -84,13 +109,20 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = blue }
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeJoin = Paint.Join.ROUND }
         private val arrow = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(1.8f, 21f)
-            lineTo(7f, 16f)
-            lineTo(11f, 25f)
-            lineTo(15f, 23f)
-            lineTo(11f, 14f)
-            lineTo(18f, 14f)
+            moveTo(0f, 1.5f)
+            quadTo(0f, -1.2f, 2.6f, .5f)
+            lineTo(17.5f, 16f)
+            quadTo(18.8f, 18.25f, 16.5f, 18.25f)
+            lineTo(8f, 18.25f)
+            lineTo(2.5f, 24f)
+            quadTo(0f, 25f, 0f, 22.8f)
+            close()
+        }
+        private val arrowFill = Path().apply {
+            moveTo(2.75f, 5.4f)
+            lineTo(12.5f, 15.5f)
+            lineTo(6.7f, 15.5f)
+            lineTo(2.75f, 19.2f)
             close()
         }
         private val bounds = RectF()
@@ -124,19 +156,23 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
                 isSingleLine = true
                 accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
             })
-            addView(TextView(context).apply {
-                text = "取消"
-                contentDescription = "取消 hegimi 窗口操作"
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setTextColor(Material3Tokens.OnSurface)
-                background = DesktopCapsuleControls.capsuleRipple(context, Material3Tokens.Surface, dp(40))
-                isFocusable = true
-                setOnClickListener { cancel() }
-            }, LinearLayout.LayoutParams(dp(64), dp(40)).apply { marginStart = dp(10) })
+            fun action(icon: Int, label: String, run: () -> Unit) {
+                addView(android.widget.ImageButton(context).apply {
+                    setImageResource(icon)
+                    setColorFilter(Material3Tokens.OnSurface)
+                    contentDescription = label
+                    tooltipText = label
+                    background = DesktopCapsuleControls.capsuleRipple(context, Material3Tokens.Surface, dp(44))
+                    setOnClickListener { run() }
+                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            }
+            action(android.R.drawable.ic_media_pause, "介入并接管窗口", intervene)
+            action(android.R.drawable.ic_menu_close_clear_cancel, "取消本轮操作", cancel)
         }
 
         init {
+            isClickable = true
+            elevation = dp(96).toFloat()
             setWillNotDraw(false)
             addView(badge, LayoutParams(-2, dp(48)))
         }
@@ -154,20 +190,19 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
         }
 
         override fun onPreDraw(): Boolean {
+            for (index in 0 until host.childCount) {
+                val sibling = host.getChildAt(index)
+                if (sibling !== this && sibling.z >= z) z = sibling.z + density
+            }
             syncBounds()
             return true
         }
 
         private fun syncBounds() {
             val frame = target
-            val full = frame == null || frame.fullscreen
-            if (frame != null && !frame.isShown) {
-                badge.visibility = INVISIBLE
-                bounds.setEmpty()
-                return
-            }
+            val full = frame == null || frame.fullscreen || !frame.isShown
             badge.visibility = VISIBLE
-            if (frame == null || frame.fullscreen) {
+            if (frame == null || full) {
                 box.set(0f, 0f, host.width.toFloat(), host.height.toFloat())
             } else {
                 host.getLocationInWindow(origin)
@@ -247,15 +282,13 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
             canvas.save()
             canvas.translate(x, y)
             canvas.scale(density, density)
-            ink.style = Paint.Style.STROKE
-            ink.strokeWidth = 3f
-            ink.color = Material3Tokens.Surface
-            ink.alpha = opacity
-            canvas.drawPath(arrow, ink)
             ink.style = Paint.Style.FILL
-            ink.color = Color.rgb(19, 100, 231)
+            ink.color = Color.rgb(47, 47, 47)
             ink.alpha = opacity
             canvas.drawPath(arrow, ink)
+            ink.color = Color.rgb(238, 238, 238)
+            ink.alpha = opacity
+            canvas.drawPath(arrowFill, ink)
             canvas.restore()
         }
     }

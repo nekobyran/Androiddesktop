@@ -92,7 +92,7 @@ export const chatLayout = {
     compact.addEventListener("change", refresh);
     return {
       refresh,
-    dock:inspector.dock, preview:inspector.preview, reopen:inspector.reopen, manage:inspector.manage,
+    dock:inspector.dock, fileClosed:inspector.fileClosed, reopen:inspector.reopen, manage:inspector.manage,
       get drawer() { return drawer; },
       get singlePage() { return mode === "Android"; },
       dispose() {
@@ -114,7 +114,7 @@ export const chatLayout = {
   },
 };
 
-function installInspector({ $, make, icon, button, getState, workspace, openAction, showSessionMenu, send, fill }) {
+function installInspector({ $, make, icon, button, getState, workspace, openAction, revealInspector, showSessionMenu, send, fill }) {
   const panel = $("inspector");
   const runtime = $("runtime-details");
   const title = $("inspector-title");
@@ -173,43 +173,43 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
     viewer.append(history,row);
     history.scrollTop = history.scrollHeight;
   }
-  function snapshot(tab) {
-    clearTimeout(refreshFrame);
-    const requestId = String(++serial);
-    const status = make("div","ins-status","正在读取画面…");
-    const image = make("img");
-    image.alt = tab.label.textContent;
-    image.hidden = true;
-    let failures = 0;
-    const refresh = button("刷新画面",()=>snapshot(tab));
-    viewer.replaceChildren(refresh,status,image);
-    function readFrame() {
-      if (active !== tab || panel.hidden || !panel.isConnected || $("workbench").hidden) return;
-      if (!document.hidden) send("inspector-preview",{sessionId,requestId,displayId:tab.display});
-      else refreshFrame = setTimeout(readFrame, 1500);
-    }
-    tab.receive = event => {
-      if (event.requestId !== requestId || tab !== active) return;
-      status.textContent = event.error || "更新于 " + new Date().toLocaleTimeString();
-      if (event.image) {
-        failures = 0;
-        image.src = "data:image/jpeg;base64,"+event.image;
-        image.hidden = false;
-        refreshFrame = setTimeout(readFrame, 1500);
-      } else {
-        image.hidden = true;
-        image.removeAttribute("src");
-        failures++;
-        refreshFrame = setTimeout(readFrame, Math.min(15000, 1500 * failures));
+  let lastBounds = "";
+  function layoutSurface() {
+    cancelAnimationFrame(refreshFrame);
+    refreshFrame = requestAnimationFrame(() => {
+      if (!sessionId) return;
+      const kind = active?.kind;
+      const native = kind === "background" || (kind === "files" && !active.file);
+      const shown = native && !viewer.hidden && !panel.hidden && !$("workbench").hidden &&
+        !$("runtime-details").hidden && !document.hidden &&
+        !document.querySelector("dialog[open], #model-picker:not([hidden]), #sidebar-scrim:not([hidden])");
+      const bounds = shown && viewer.getBoundingClientRect();
+      const rect = bounds?.width && bounds.height ? {
+        x:bounds.x/innerWidth,y:bounds.y/innerHeight,w:bounds.width/innerWidth,h:bounds.height/innerHeight
+      } : null;
+      const message = {sessionId,displayId:kind==="background" ? active.display : -1,rect};
+      const key = JSON.stringify(message);
+      if (lastBounds !== key) {
+        lastBounds = key;
+        send("inspector-layout",message);
       }
-    };
-    readFrame();
+    });
   }
+  const sizeWatch = new ResizeObserver(layoutSurface);
+  sizeWatch.observe(viewer);
+  const visibility = new MutationObserver(layoutSurface);
+  visibility.observe(document.body,{subtree:true,attributes:true,attributeFilter:["open"]});
+  for (const node of [panel,$("runtime-details"),$("workbench"),$("sidebar-scrim"),$("model-picker"),...document.querySelectorAll("dialog")]) {
+    if (node) visibility.observe(node,{attributes:true,attributeFilter:["hidden","open"]});
+  }
+  document.addEventListener("visibilitychange",layoutSurface);
+  window.addEventListener("resize",layoutSurface);
+
   for (const [label, glyph, run] of [
     ["侧边聊天", "compose", () => openAction("agents")],
     ["终端", "term", () => dock("terminal")],
     ["页面", "browser", () => openAction("browser")],
-    ["文件", "folder", () => openAction("files")],
+    ["文件", "folder", () => workspace.enabled("files") ? dock("files") : openAction("files")],
   ]) {
     const item = button(label, run, "ins-action");
     item.prepend(icon(glyph));
@@ -220,16 +220,18 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
   let active;
   let restoringFile = false;
   function select(tab, mounted = false) {
-    clearTimeout(refreshFrame);
+    cancelAnimationFrame(refreshFrame);
     if (!mounted) workspace.close();
     active = tab;
     viewer.replaceChildren();
-    viewer.hidden = !["terminal","background"].includes(tab?.kind);
+    const native = tab?.kind==="background" || (tab?.kind==="files" && !tab.file);
+    viewer.hidden = !native && tab?.kind!=="terminal";
     home.hidden = !!tab?.kind;
     panel.classList.toggle("ins-start", !!tab);
     for (const entry of tabs) entry.node.classList.toggle("selected", entry === tab);
     runtimeButton.setAttribute("aria-pressed", String(!tab));
-    if (tab?.kind === "background") snapshot(tab);
+    layoutSurface();
+    if (native) workspace.close();
     else if (tab?.kind === "terminal") terminal();
     else if (tab?.kind && !mounted) {
       restoringFile = true;
@@ -276,7 +278,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
     tab.node.append(pick, control("close", "关闭标签页", tab.close));
     tabs.push(tab);
     add.before(tab.node);
-    if (tab.kind==="background") return;
+    if (tab.kind==="background") { revealInspector(); mounted=false; }
     select(tab,mounted);
     if (!panel.hidden && !tab.kind && matchMedia("(pointer:fine)").matches) input.focus();
   }
@@ -287,8 +289,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
       return;
     }
     if (!workspace.enabled("files")) return openAction("files");
-    workspace.open("files");
-    dock("files",item);
+    workspace.open("files",item);
     workspace.choose(item,"files");
   }
   const dismissed = new Set();
@@ -322,11 +323,18 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
       else if (!dismissed.has(key)) newTab({kind:"background",display:key,key,title});
     }
   }
+  let enabledPlugins;
   let lastItems;
   let lastQuery;
   function refresh() {
     const state = getState();
     syncTabs(state);
+    const enabled = state?.plugins?.filter(p=>p.official && p.enabled).map(p=>p.id).join(",");
+    if (enabled !== enabledPlugins) {
+      enabledPlugins = enabled;
+      lastBounds = "";
+      layoutSurface();
+    }
     const session = state?.sessions.find(x => String(x.id) === String(state.sessionId));
     runtimeName.textContent = session?.title || "Androiddesktop";
     runtimeButton.title = "运行详情与插件 · " + runtimeName.textContent;
@@ -382,7 +390,7 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
       throw new Error("此标签对应的插件已停用");
     if (kind && !workspace.enabled(kind)) throw new Error("此标签对应的插件已停用");
   }
-  function manage({action, kind = "blank", tab_id, title}, reveal) {
+  function manage({action, kind = "blank", tab_id, title, reuse}, reveal) {
     const tab = tabs.find(item => item.id === tab_id);
     if (action === "select" || action === "close") {
       if (!tab) throw new Error("当前会话中没有该标签页");
@@ -398,19 +406,26 @@ function installInspector({ $, make, icon, button, getState, workspace, openActi
       if (kind !== "blank" && !Object.hasOwn(names, kind)) throw new Error("未知标签类型");
       requireTabPlugin(kind);
       reveal();
-      newTab({kind:kind === "blank" ? "" : kind, title:title?.trim() || names[kind] || "新标签页"});
+      const existing = reuse && tabs.find(item=>item.kind===kind);
+      if (existing) select(existing);
+      else newTab({kind:kind === "blank" ? "" : kind, title:title?.trim() || names[kind] || "新标签页"});
     }
     return tabs.map(item => ({tab_id:item.id, kind:item.kind || "blank",
       title:item.label.textContent, selected:item === active}));
   }
   return { refresh, dock,
     manage,
-    preview(event) { if (event.sessionId===sessionId) active?.receive?.(event); },
+    fileClosed(event) { if (event.sessionId===sessionId && active?.kind==="files") active.close(); },
     reopen() { if (active?.kind) select(active); },
     dispose() {
-    clearTimeout(refreshFrame);
+    cancelAnimationFrame(refreshFrame);
     workspace.close();
     document.querySelector(".workspace").append(workspace.panel);
+    visibility.disconnect();
+    sizeWatch.disconnect();
+    window.removeEventListener("resize",layoutSurface);
+    document.removeEventListener("visibilitychange",layoutSurface);
+    if (sessionId) send("inspector-layout",{sessionId,rect:null});
     viewer.remove();
     strip.remove();
     home.remove();

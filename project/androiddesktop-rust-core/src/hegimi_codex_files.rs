@@ -19,6 +19,8 @@ use std::sync::Mutex;
 
 #[path = "hegimi_codex_patch.rs"]
 mod patch;
+#[path = "hegimi_file_tools.rs"]
+mod file_tools;
 
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 const MAX_OUTPUT: usize = 64 * 1024;
@@ -157,64 +159,230 @@ impl Page {
     }
 }
 
+// Codex read_file/list_dir before removal, openai/codex c6ffe9abab04 (Apache-2.0).
+fn number(args: &Value, key: &str, default: usize) -> Result<usize> {
+    match args.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0 || key == "max_levels")
+            .ok_or_else(|| format!("{key} 必须是有效的整数，行号和数量从 1 开始")),
+    }
+}
+
+fn flag(args: &Value, key: &str, default: bool) -> Result<bool> {
+    args.get(key).map_or(Ok(default), |v| {
+        v.as_bool().ok_or_else(|| format!("{key} 必须是布尔值"))
+    })
+}
+
+fn block(
+    lines: &[&str],
+    options: &Value,
+    offset: usize,
+    limit: usize,
+) -> Result<std::ops::Range<usize>> {
+    if !options.is_null() && !options.is_object() {
+        return Err("indentation 必须是对象".into());
+    }
+    let anchor = number(options, "anchor_line", offset)? - 1;
+    if anchor >= lines.len() {
+        return Err("anchor_line 超过文件行数".into());
+    }
+    let cap = limit
+        .min(number(options, "max_lines", limit)?)
+        .min(lines.len());
+    let levels = number(options, "max_levels", 0)?;
+    let siblings = flag(options, "include_siblings", false)?;
+    let header = flag(options, "include_header", true)?;
+    let mut previous = 0usize;
+    let indents: Vec<usize> = lines
+        .iter()
+        .map(|line| {
+            if !line.trim().is_empty() {
+                previous = line
+                    .bytes()
+                    .take_while(|b| matches!(*b, b' ' | b'\t'))
+                    .map(|b| if b == b'\t' { 4 } else { 1 })
+                    .sum();
+            }
+            previous
+        })
+        .collect();
+    let min = if levels == 0 {
+        0
+    } else {
+        indents[anchor].saturating_sub(levels.saturating_mul(4))
+    };
+    let (mut lo, mut hi) = (anchor, anchor + 1);
+    let (mut top, mut bottom) = (false, false);
+    while hi - lo < cap {
+        let old = (lo, hi);
+        if lo > 0 {
+            let indent = indents[lo - 1];
+            let line = lines[lo - 1].trim_start();
+            let comment = header
+                && indent == min
+                && top
+                && ["#", "//", "--"].iter().any(|p| line.starts_with(*p));
+            if indent > min || (indent == min && (siblings || !top || comment)) {
+                lo -= 1;
+                top |= indent == min;
+            }
+        }
+        if hi - lo < cap && hi < lines.len() {
+            let indent = indents[hi];
+            if indent > min || (indent == min && (siblings || !bottom)) {
+                hi += 1;
+                bottom |= indent == min;
+            }
+        }
+        if old == (lo, hi) {
+            break;
+        }
+    }
+    if cap > 1 {
+        while lo < hi && lines[lo].trim().is_empty() {
+            lo += 1;
+        }
+        while hi > lo && lines[hi - 1].trim().is_empty() {
+            hi -= 1;
+        }
+    }
+    Ok(lo..hi)
+}
+
+fn read(project: &Project, args: &Value, page: &mut Page, offset: usize) -> Result<()> {
+    let path = project.relative(args["file_path"].as_str().ok_or("缺少文件路径")?)?;
+    let parent = project
+        .walk(path.parent().ok_or("缺少文件名")?, false)
+        .map_err(failure)?;
+    let (text, _) = text_file(&fd_path(&parent).join(path.file_name().ok_or("缺少文件名")?))?;
+    let lines: Vec<_> = text.lines().collect();
+    let range = match args.get("mode").map(Value::as_str) {
+        None | Some(Some("slice")) => {
+            if offset > lines.len() {
+                return Err("offset 超过文件行数".into());
+            }
+            offset - 1..lines.len()
+        }
+        Some(Some("indentation")) => block(&lines, &args["indentation"], offset, page.limit)?,
+        _ => return Err("mode 必须为 slice 或 indentation".into()),
+    };
+    page.skip = 0;
+    for index in range {
+        let line = lines[index];
+        let mut end = line.len().min(500);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        if !page.push(json!({"line":index+1,"text":&line[..end],"clipped":end < line.len()})) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn pattern(expr: &str) -> Result<regex::Regex> {
+    RegexBuilder::new(expr)
+        .size_limit(2 * 1024 * 1024)
+        .build()
+        .map_err(|_| "检索表达式无效或过大".to_string())
+}
+
+fn glob(expr: &str) -> Result<regex::Regex> {
+    let mut out = String::from("^");
+    let mut chars = expr.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+                if chars.peek() == Some(&'/') {
+                    chars.next();
+                    out.push_str("(?:.*/)?");
+                } else {
+                    out.push_str(".*");
+                }
+            }
+            '*' => out.push_str("[^/]*"),
+            '?' => out.push_str("[^/]"),
+            _ => out.push_str(&regex::escape(&c.to_string())),
+        }
+    }
+    out.push('$');
+    pattern(&out)
+}
+
 fn inspect(project: &Project, name: &str, args: &Value) -> Result<Value> {
+    let offset = number(args, "offset", 1)?;
+    let default = match name {
+        "read_file" => 2000,
+        "list_dir" => 25,
+        _ => 100,
+    };
     let mut page = Page {
-        skip: args["offset"].as_u64().unwrap_or(1).saturating_sub(1),
-        limit: args["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize,
+        skip: (offset - 1) as u64,
+        limit: number(args, "limit", default)?,
         bytes: 0,
         rows: Vec::new(),
         truncated: false,
     };
     let mut skipped = 0;
     if name == "read_file" {
-        let path = project.relative(args["file_path"].as_str().ok_or("缺少文件路径")?)?;
-        let parent = project
-            .walk(path.parent().ok_or("缺少文件名")?, false)
-            .map_err(failure)?;
-        let (text, _) = text_file(&fd_path(&parent).join(path.file_name().ok_or("缺少文件名")?))?;
-        for (i, line) in text.lines().enumerate() {
-            if !page.push(
-                json!({"line":i+1,"text":line.chars().take(4096).collect::<String>(),
-                "clipped":line.chars().nth(4096).is_some()}),
-            ) {
-                break;
-            }
-        }
+        read(project, args, &mut page, offset)?;
     } else {
         let searching = name == "grep_files";
         let field = if searching { "path" } else { "dir_path" };
-        let start = project.relative(args[field].as_str().unwrap_or("."))?;
-        let mut stack = vec![start];
-        let compile = |pattern: &str| {
-            RegexBuilder::new(pattern)
-                .size_limit(2 * 1024 * 1024)
-                .build()
-                .map_err(|_| "检索表达式无效或过大".to_string())
+        let start = project.relative(match args.get(field) {
+            Some(value) => value.as_str().ok_or("路径必须是字符串")?,
+            None => ".",
+        })?;
+        let depth = if searching {
+            usize::MAX
+        } else {
+            number(args, "depth", 2)?
         };
         let search = if searching {
-            Some(compile(args["pattern"].as_str().ok_or("缺少检索表达式")?)?)
+            page.limit = page.limit.min(2000);
+            let expr = args["pattern"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("缺少检索表达式")?;
+            Some(pattern(expr)?)
         } else {
             None
         };
-        let include = args["include"]
-            .as_str()
-            .map(|glob| {
-                let expr = regex::escape(glob).replace(r"\*", ".*").replace(r"\?", ".");
-                compile(&format!("^{expr}$"))
-            })
+        let include = args
+            .get("include")
+            .map(|v| v.as_str().ok_or("include 必须是字符串"))
             .transpose()?;
-        let mut scanned = 0;
-        let mut bytes = 0;
-        'walk: while let Some(relative) = stack.pop() {
-            let dir = project.walk(&relative, false).map_err(failure)?;
-            let mut entries = fs::read_dir(fd_path(&dir))
-                .map_err(failure)?
-                .take(10_001)
-                .collect::<io::Result<Vec<_>>>()
+        let filter = include.map(glob).transpose()?;
+        let mut entries = Vec::new();
+        let mut stack = vec![(start.clone(), 1usize)];
+        if searching && start.file_name().is_some() {
+            let parent = project
+                .walk(start.parent().ok_or("缺少目录")?, false)
                 .map_err(failure)?;
-            entries.sort_by_key(|e| e.file_name());
-            let mut subdirs = Vec::new();
-            for entry in entries {
+            let meta =
+                fs::symlink_metadata(fd_path(&parent).join(start.file_name().ok_or("缺少文件名")?))
+                    .map_err(failure)?;
+            if meta.is_file() {
+                stack.clear();
+                let base = start
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or("文件名无效")?;
+                if !filter.as_ref().is_some_and(|re| !re.is_match(base)) {
+                    entries.push((start.clone(), false, 1, (meta.mtime(), meta.mtime_nsec())));
+                }
+            }
+        }
+        let mut scanned = 0;
+        'walk: while let Some((relative, level)) = stack.pop() {
+            let dir = project.walk(&relative, false).map_err(failure)?;
+            for item in fs::read_dir(fd_path(&dir)).map_err(failure)? {
+                let entry = item.map_err(failure)?;
                 scanned += 1;
                 if scanned > 10_000 {
                     page.truncated = true;
@@ -229,37 +397,63 @@ fn inspect(project: &Project, name: &str, args: &Value) -> Result<Value> {
                     continue;
                 }
                 let kind = entry.file_type().map_err(failure)?;
-                if !kind.is_dir() && !kind.is_file() {
-                    continue;
+                if kind.is_dir() && level < depth {
+                    stack.push((path.clone(), level + 1));
                 }
-                if let Some(pattern) = &search {
-                    if kind.is_dir() {
-                        subdirs.push(path);
-                        continue;
-                    }
-                    if include.as_ref().is_some_and(|re| !re.is_match(&base)) {
-                        continue;
-                    }
-                    let Ok((text, _)) = text_file(&entry.path()) else {
-                        skipped += 1;
-                        continue;
+                if searching && kind.is_file() {
+                    let candidate = if include.is_some_and(|s| s.contains('/')) {
+                        path.strip_prefix(&start).unwrap_or(&path).to_string_lossy()
+                    } else {
+                        std::borrow::Cow::Borrowed(base.as_str())
                     };
-                    bytes += text.len();
-                    if bytes > 32 * 1024 * 1024 {
-                        page.truncated = true;
-                        break 'walk;
+                    if filter.as_ref().is_some_and(|re| !re.is_match(&candidate)) {
+                        continue;
                     }
-                    for (i, line) in text.lines().enumerate() {
-                        if pattern.is_match(line) && !page.push(json!({"path":path,"line":i+1,
-                            "text":line.chars().take(1024).collect::<String>(),"clipped":line.chars().nth(1024).is_some()})) {
-                            break 'walk;
-                        }
-                    }
-                } else if !page.push(json!({"path":path,"directory":kind.is_dir()})) {
-                    break 'walk;
+                    let meta = entry.metadata().map_err(failure)?;
+                    entries.push((path, false, level, (meta.mtime(), meta.mtime_nsec())));
+                } else if !searching && (kind.is_dir() || kind.is_file()) {
+                    entries.push((path, kind.is_dir(), level, (0, 0)));
                 }
             }
-            stack.extend(subdirs.into_iter().rev());
+        }
+        entries.sort_unstable_by(|a, b| {
+            b.3.cmp(&a.3)
+                .then_with(|| a.0.as_os_str().cmp(b.0.as_os_str()))
+        });
+        if !searching && !entries.is_empty() && offset > entries.len() && !page.truncated {
+            return Err("offset 超过目录条目数".into());
+        }
+        let mut bytes = 0;
+        for (path, directory, level, _) in entries {
+            if let Some(re) = &search {
+                let parent = project
+                    .walk(path.parent().ok_or("缺少目录")?, false)
+                    .map_err(failure)?;
+                let target = fd_path(&parent).join(path.file_name().ok_or("缺少文件名")?);
+                let (text, _) = match text_file(&target) {
+                    Ok(data) => data,
+                    Err(error) if path == start => return Err(error),
+                    Err(_) => {
+                        skipped += 1;
+                        continue;
+                    }
+                };
+                bytes += text.len();
+                if bytes > 32 * 1024 * 1024 {
+                    page.truncated = true;
+                    break;
+                }
+                if let Some((i, line)) =
+                    text.lines().enumerate().find(|(_, line)| re.is_match(line))
+                {
+                    if !page.push(json!({"path":path,"line":i+1,
+                        "text":line.chars().take(1024).collect::<String>(),"clipped":line.chars().nth(1024).is_some()})) {
+                        break;
+                    }
+                }
+            } else if !page.push(json!({"path":path,"directory":directory,"depth":level})) {
+                break;
+            }
         }
     }
     Ok(json!({"ok":true,"items":page.rows,"truncated":page.truncated,"skipped":skipped}))
@@ -272,7 +466,11 @@ fn invoke(root: &str, name: &str, raw: &str) -> Result<String> {
     let result = match name {
         "apply_patch" => {
             let _guard = WRITE.lock().map_err(|_| "文件写入锁不可用")?;
-            patch::apply(&project, args["patch"].as_str().ok_or("缺少补丁")?)?
+            let raw = match (args.get("patch"), args.get("input")) {
+                (Some(v), None) | (None, Some(v)) => v.as_str().ok_or("补丁必须是文本")?,
+                _ => return Err("请提供唯一的补丁文本".into()),
+            };
+            patch::apply(&project, raw)?
         }
         "list_dir" | "read_file" | "grep_files" => inspect(&project, name, &args)?,
         _ => return Err("未知文件操作".into()),

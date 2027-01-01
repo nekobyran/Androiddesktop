@@ -14,7 +14,7 @@ internal class HegimiQuestions(private val changed: () -> Unit) {
         const val NOTE = "user_note: "
     }
 
-    private class Request(val questions: JSONArray, val isBlocking: Boolean) {
+    private class Request(val questions: JSONArray, val isBlocking: Boolean, val async: Boolean = false) {
         val id = UUID.randomUUID().toString()
         val result = CompletableFuture<String>()
     }
@@ -80,6 +80,46 @@ internal class HegimiQuestions(private val changed: () -> Unit) {
         return questions
     }
 
+    fun askAsync(sessionId: String, args: JSONObject, deliver: (String) -> Unit): String {
+        val input = args.optJSONArray("questions") ?: return "错误：缺少 questions"
+        if (input.length() == 0) return "错误：至少需要一道问题"
+        val converted = JSONArray()
+        for (i in 0 until input.length()) {
+            val item = input.optJSONObject(i) ?: return "错误：问题格式无效"
+            val title = (item.opt("title") as? String)?.trim().orEmpty()
+            if (title.isBlank()) return "错误：标题不能为空"
+            val choices = JSONArray()
+            if (!item.isNull("options")) {
+                val options = item.optJSONArray("options") ?: return "错误：选项必须是数组"
+                if (options.length() == 0) return "错误：选项不能为空"
+                for (j in 0 until options.length()) {
+                    val option = (options.opt(j) as? String)?.trim().orEmpty()
+                    if (option.isBlank()) return "错误：选项不能为空"
+                    choices.put(JSONObject().put("label",option).put("description",""))
+                }
+            }
+            converted.put(JSONObject().put("id","q$i").put("header","问题 ${i+1}")
+                .put("question",title).put("options",choices).put("isOther",true))
+        }
+        val request = Request(converted,false,true)
+        if (pending.putIfAbsent(sessionId,request) != null) return "错误：此会话已有待回答的问题"
+        request.result.thenAccept { response ->
+            pending.remove(sessionId,request)
+            if (response.startsWith("{")) {
+                val answers = JSONObject(response).getJSONObject("answers")
+                deliver((0 until converted.length()).joinToString("\n") { i ->
+                    val values = answers.getJSONObject("q$i").getJSONArray("answers")
+                    val answer = (0 until values.length()).map { values.getString(it).removePrefix(NOTE) }
+                        .filterNot { it == OTHER }.joinToString("，").ifBlank { "已跳过" }
+                    converted.getJSONObject(i).getString("question") + " — " + answer
+                })
+            }
+            changed()
+        }
+        changed()
+        return JSONObject().put("accepted",true).toString()
+    }
+
     fun invoke(sessionId: String, args: JSONObject, isBlocking: Boolean = true): String {
         if (Looper.myLooper() == Looper.getMainLooper()) return "错误：提问必须在工作线程执行"
         if (sessionId.isBlank()) return "错误：缺少提问会话"
@@ -103,6 +143,7 @@ internal class HegimiQuestions(private val changed: () -> Unit) {
         val request = pending[sessionId] ?: return null
         if (request.result.isDone) return null
         return JSONObject().put("sessionId", sessionId).put("requestId", request.id)
+            .put("async",request.async)
             .put("isBlocking", request.isBlocking).put("otherLabel", OTHER)
             .put("questions", JSONArray(request.questions.toString()))
     }
