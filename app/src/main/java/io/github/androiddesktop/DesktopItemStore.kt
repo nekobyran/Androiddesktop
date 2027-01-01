@@ -1522,7 +1522,9 @@ class DesktopItemHost(
             label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
                 (label.textSize * innerHeight / lineHeight * 0.9f).coerceAtLeast(0.1f))
         } else if (mobile && android.os.Build.VERSION.SDK_INT >= 26) {
-            label.setAutoSizeTextTypeUniformWithConfiguration(9, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                label, 9, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
+            )
         }
         val compactGap = if (compact) minOf(dp(4), (innerWidth - 1).coerceAtLeast(0)) else 0
         val iconSide = when {

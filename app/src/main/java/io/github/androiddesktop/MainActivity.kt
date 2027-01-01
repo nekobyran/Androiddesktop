@@ -220,7 +220,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val embeddedSessions get() = this@MainActivity.embeddedSessions
         val archivePanels = linkedMapOf<Int, io.github.androiddesktop.files.ArchivePanel>()
         val photoWidgets by lazy { DesktopPhotoWidgets(this) }
-        val pinnedShortcutStore by lazy { PinnedShortcutStore(hostActivity) }
+        private val shortcutStore by lazy {
+            if (android.os.Build.VERSION.SDK_INT >= 26) PinnedShortcutStore(hostActivity) else null
+        }
+        @get:androidx.annotation.RequiresApi(26)
+        val pinnedShortcutStore get() = checkNotNull(shortcutStore)
         val fileManagerPanels get() = this@MainActivity.fileManagerPanels
         val pendingFileTabs get() = this@MainActivity.pendingFileTabs
         val settingsPanels get() = this@MainActivity.settingsPanels
