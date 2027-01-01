@@ -17,6 +17,11 @@ data class VideoClip(
     val speed: Float = 1f,
     val rotationDegrees: Int = 0,
     val frameDurationUs: Long = 33334,
+    val muted: Boolean = false,
+    val mirror: Boolean = false,
+    val grayscale: Boolean = false,
+    val fillFrame: Boolean = false,
+    val chromaKey: VideoChromaKey = VideoChromaKey.Off,
 ) {
     init {
         require(sourceDurationUs > 0 && width > 0 && height > 0)
@@ -66,6 +71,14 @@ data class VideoEditorProject(
         if (clips.first { it.id == clip.id } == clip) return this
         return copy(clips = clips.map { if (it.id == clip.id) clip else it }, revision = revision + 1)
     }
+    fun duplicate(id: Long): VideoEditorProject {
+        val index = clips.indexOfFirst { it.id == id }
+        require(index >= 0)
+        val ordered = clips.toMutableList()
+        ordered.add(index + 1, clips[index].copy(id = nextClipId))
+        return copy(clips = ordered, selectedClipId = nextClipId, nextClipId = nextClipId + 1, revision = revision + 1)
+    }
+
     fun move(id: Long, delta: Int): VideoEditorProject {
         val from = clips.indexOfFirst { it.id == id }; require(from >= 0)
         val target = (from + delta).coerceIn(0, clips.lastIndex)

@@ -11,6 +11,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
+import android.view.View
 import android.widget.FrameLayout
 
 enum class CursorStyle(val key: String, val label: String) {
@@ -105,6 +106,17 @@ internal object CursorArtwork {
 
 /** The root only resolves icons. It never consumes keys, requests pointer capture, or moves the mouse. */
 internal class DesktopPointerRoot(context: Context, initial: DesktopCursor) : FrameLayout(context) {
+    internal var fileDrop: View.OnDragListener? = null
+
+    override fun dispatchDragEvent(event: android.view.DragEvent): Boolean {
+        val payload = event.localState
+        if (payload is io.github.androiddesktop.files.DesktopFileDrag ||
+            payload is DesktopItemRecord || payload is MobileDrawerDrag) {
+            return fileDrop?.onDrag(this, event) == true
+        }
+        return super.dispatchDragEvent(event)
+    }
+
     private enum class Hidden { Typing, Idle }
     private var reason: Hidden? = null
     private var inside = false

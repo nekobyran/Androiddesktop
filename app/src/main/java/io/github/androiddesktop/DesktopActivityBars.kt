@@ -37,6 +37,7 @@ private const val START_MENU_PINNED_WIDTH_DP = 480
 internal class DesktopActivityBarsState {
     val recordings = mutableMapOf<Int, DesktopCapturePanel.RecordingStatus>()
     var chromeSuppressedByShell = false
+    var mobileHomeFocus = false
     var startMenuBackdrop: StartMenuAttachedBackdrop? = null
     lateinit var scaleValueView: TextView
     var bottomBarIdentitySignature: List<String> = emptyList()
@@ -328,7 +329,7 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
 internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
     with(barsState) {
         with(hostActivity) {
-            val suppressed = chromeSuppressedByShell || compactPickerExpanded ||
+            val suppressed = chromeSuppressedByShell || (mobileHomeFocus && customization.mobileDockActive) || compactPickerExpanded ||
                 (fullscreenFront && !customization.mobileDockActive)
             chromeSuppressed = suppressed
             if (suppressed) {

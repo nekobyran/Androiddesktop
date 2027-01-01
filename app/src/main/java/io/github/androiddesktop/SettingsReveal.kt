@@ -35,10 +35,12 @@ internal class SettingsReveal {
         "恢复全局壁纸和缩放" -> "配置显示器"
         "配置显示器" -> "按显示器设置概览壁纸"
         "按显示器设置概览壁纸" -> "概览壁纸"
-        "跟随桌面壁纸", "概览壁纸缩放", "概览壁纸模糊", "概览壁纸调暗", "概览壁纸饱和度", "概览壁纸对比度" -> "概览壁纸"
+        "跟随桌面壁纸", "概览壁纸缩放", "概览壁纸调暗", "概览壁纸饱和度", "概览壁纸对比度" -> "概览壁纸"
         "安全类型", "频率", "链路速度" -> "连接信息"
         "当前网络", "附近网络" -> "Wi-Fi"
         "刷新附近网络" -> "附近网络"
+        "Dock透明度" -> "Dock材质"
+        "底栏透明度" -> "底栏材质"
         "边框不透明度" -> "表面边框"
         "白天开始", "夜间开始", "白天轮换", "夜间轮换" -> "昼夜不同轮换"
         "壁纸轮换间隔", "昼夜不同轮换", "参与轮换" -> "壁纸轮换"
@@ -63,7 +65,12 @@ internal class SettingsReveal {
             val list = scroll.getChildAt(0) as ViewGroup
             fun row(name: String): View? {
                 val translated = scroll.context.desktopText(name)
-                return list.children.firstOrNull { it.hasLabel(translated) || translated != name && it.hasLabel(name) }
+                fun View.matches() = hasLabel(translated) || translated != name && hasLabel(name)
+                val parent = list.children.firstOrNull { it.matches() } ?: return null
+                if (parent is android.widget.LinearLayout && parent !is PreferenceRow) {
+                    return parent.children.firstOrNull { it is PreferenceRow && it.matches() } ?: parent
+                }
+                return parent
             }
             var name = label
             var target = row(name)
@@ -72,7 +79,9 @@ internal class SettingsReveal {
                 target = row(name)
             }
             val density = scroll.resources.displayMetrics.density
-            scroll.scrollTo(0, ((target?.top ?: 0) - 12 * density).roundToInt())
+            val bounds = android.graphics.Rect()
+            if (target != null) list.offsetDescendantRectToMyCoords(target, bounds)
+            scroll.scrollTo(0, (bounds.top - 12 * density).roundToInt())
             onLocated()
             if (name != label || target == null) {
                 val message = if (target == null) "当前模式下不显示“$label”" else "要查看“$label”，请先检查“$name”"

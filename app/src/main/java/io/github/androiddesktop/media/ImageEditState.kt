@@ -41,6 +41,7 @@ data class ImageEditState(
     val contrast: Float = 1f,
     val saturation: Float = 1f,
     val upscale: Int = 1,
+    val cutout: ImageCutout? = null,
 ) {
     init {
         require(quarterTurns in 0..3 && brightness in -1f..1f && contrast in 0f..2f && saturation in 0f..2f)
@@ -49,7 +50,8 @@ data class ImageEditState(
     }
 
     fun samePixels(other: ImageEditState) = quarterTurns == other.quarterTurns && flipHorizontal == other.flipHorizontal &&
-        flipVertical == other.flipVertical && crop == other.crop && brightness == other.brightness && contrast == other.contrast && saturation == other.saturation && upscale == other.upscale
+        flipVertical == other.flipVertical && crop == other.crop && brightness == other.brightness &&
+        contrast == other.contrast && saturation == other.saturation && upscale == other.upscale && cutout == other.cutout
 
     fun rotate(turns: Int): ImageEditState {
         var next = this

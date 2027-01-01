@@ -36,7 +36,6 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 
@@ -138,7 +137,7 @@ class DesktopSystemUiController(
     private var runningAppsFocusIndicator: View? = null
     private var runningAppsFocusLayoutListener: View.OnLayoutChangeListener? = null
     private var runningAppsOverflowButton: TextView? = null
-    private var runningAppsMenu: PopupMenu? = null
+    private var runningAppsMenu: KotlinDesignActionMenu.Handle? = null
     private var runningAppButtons = LinkedHashMap<String, ImageButton>()
     private var compactRunningApps = false
     private var visibleRunningLimit = MAX_TOP_BAR_RUNNING_APPS
@@ -557,17 +556,12 @@ class DesktopSystemUiController(
             }
         }
         overflow = topBarIconButton(R.drawable.ic_more_horiz_24, activity.desktopText("更多")) { anchor ->
-            PopupMenu(activity, anchor).apply {
-                for (button in listOfNotNull(coreView, batteryView) + buttons.values) {
-                    if (button.visibility == View.GONE) {
-                        menu.add(button.contentDescription).setOnMenuItemClickListener {
-                            button.performClick()
-                            true
-                        }
-                    }
+            val actions = (listOfNotNull(coreView, batteryView) + buttons.values)
+                .filter { it.visibility == View.GONE }
+                .mapIndexed { index, button ->
+                    KotlinDesignActionMenu.Item(index, button.contentDescription.toString()) { button.performClick() }
                 }
-                show()
-            }
+            if (actions.isNotEmpty()) KotlinDesignActionMenu.show(anchor, actions)
         }
         overflow.tag = "topbar-status-overflow"
         controls.addView(overflow)
@@ -835,47 +829,32 @@ class DesktopSystemUiController(
 
     private fun showRunningAppsMenu(anchor: View, hiddenApps: List<DesktopApp>) {
         runningAppsMenu?.dismiss()
-        runningAppsMenu = PopupMenu(activity, anchor).apply {
-            hiddenApps.forEachIndexed { index, app ->
-                val item = menu.add(android.view.Menu.NONE, index, index, topBarAppMenuLabel(app))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    item.contentDescription = "切换到 ${app.label}"
-                }
+        if (hiddenApps.isEmpty()) return
+        runningAppsMenu = KotlinDesignActionMenu.show(anchor, hiddenApps.mapIndexed { index, app ->
+            KotlinDesignActionMenu.Item(index, topBarAppMenuLabel(app)) {
+                callbacks.focusRunningApp(app.instanceKey, anchor)
+                refreshRunningFocus()
             }
-            setOnMenuItemClickListener { item ->
-                hiddenApps.getOrNull(item.itemId)?.let { app ->
-                    callbacks.focusRunningApp(app.instanceKey, anchor)
-                    refreshRunningFocus()
-                }
-                true
-            }
-            setOnDismissListener { runningAppsMenu = null }
-            show()
-        }
+        }).apply { setOnDismissListener { runningAppsMenu = null } }
     }
-
 
     private fun showLauncherAndRunningAppsMenu(anchor: View, includeSystem: Boolean) {
         runningAppsMenu?.dismiss()
         val apps = callbacks.runningApps()
-        runningAppsMenu = PopupMenu(activity, anchor).apply {
-            menu.add(android.view.Menu.NONE, 0, 0, activity.desktopText("应用启动器"))
-            apps.forEachIndexed { index, app -> menu.add(android.view.Menu.NONE, index + 1, index + 1, topBarAppMenuLabel(app)) }
+        val actions = buildList {
+            add(KotlinDesignActionMenu.Item(0, activity.desktopText("应用启动器")) { callbacks.showLauncher(false) })
+            apps.forEachIndexed { index, app ->
+                add(KotlinDesignActionMenu.Item(index + 1, topBarAppMenuLabel(app)) {
+                    callbacks.focusRunningApp(app.instanceKey, anchor)
+                })
+            }
             if (includeSystem) {
-                menu.add(android.view.Menu.NONE, apps.size + 1, apps.size + 1, activity.desktopText("控制中心"))
-                menu.add(android.view.Menu.NONE, apps.size + 2, apps.size + 2, activity.desktopText("通知中心"))
+                add(KotlinDesignActionMenu.Item(apps.size + 1, activity.desktopText("控制中心")) { showControlCenter(anchor) })
+                add(KotlinDesignActionMenu.Item(apps.size + 2, activity.desktopText("通知中心")) { showNotificationCenter(anchor) })
             }
-            setOnMenuItemClickListener { item ->
-                if (item.itemId == 0) callbacks.showLauncher(false)
-                else when (item.itemId) {
-                    apps.size + 1 -> { if (includeSystem) showControlCenter(anchor) }
-                    apps.size + 2 -> { if (includeSystem) showNotificationCenter(anchor) }
-                    else -> apps.getOrNull(item.itemId - 1)?.let { callbacks.focusRunningApp(it.instanceKey, anchor) }
-                }
-                true
-            }
+        }
+        runningAppsMenu = KotlinDesignActionMenu.show(anchor, actions).apply {
             setOnDismissListener { runningAppsMenu = null }
-            show()
         }
     }
 
@@ -1774,15 +1753,9 @@ class DesktopSystemUiController(
             activity.desktopText("系统性能") to { handoffFromActivePanel { callbacks.openPerformance() } },
             activity.desktopText("核心状态") to { handoffFromActivePanel { callbacks.openCoreSetup() } },
         )
-        PopupMenu(activity, target).apply {
-            items.forEachIndexed { index, (label, action) ->
-                menu.add(0, index, index, label).setOnMenuItemClickListener {
-                    action()
-                    true
-                }
-            }
-            show()
-        }
+        KotlinDesignActionMenu.show(target, items.mapIndexed { index, (label, action) ->
+            KotlinDesignActionMenu.Item(index, label) { action() }
+        })
     }
 
     fun hasOpenTopBarPanel(): Boolean = topBarPopout.isShowing

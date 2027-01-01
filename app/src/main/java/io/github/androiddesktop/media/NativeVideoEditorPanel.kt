@@ -99,6 +99,26 @@ class NativeVideoEditorPanel(
     private val desktopTabs = sections.scrollingRow()
     private val editing = mediaRow(activity)
     private val editStrip = editing.scrollingRow()
+    private val clipTools = mediaRow(activity)
+    private val muteClip = mediaOption(activity, "静音") { editClip { copy(muted = !muted) } }
+    private val mirrorClip = mediaOption(activity, "镜像") { editClip { copy(mirror = !mirror) } }
+    private val grayClip = mediaOption(activity, "黑白") { editClip { copy(grayscale = !grayscale) } }
+    private val keyClip = mediaOption(activity, "色度抠像") {
+        val selected = project.selected ?: return@mediaOption
+        dialogs.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+            title = "色度抠像",
+            message = "选择拍摄背景和替换底色。MP4 导出为合成画面，不含透明通道。",
+            items = VideoChromaKey.entries.map { mode ->
+                io.github.androiddesktop.DesktopMaterialDialogItem(
+                    if (mode == selected.chromaKey) "✓ ${mode.label}" else mode.label,
+                    onClick = {
+                        if (project.selectedClipId == selected.id) editClip { copy(chromaKey = mode) }
+                    })
+            },
+            preferredHeightDp = 440,
+        ))
+    }
+    private val fillClip = mediaOption(activity, "裁满画布") { editClip { copy(fillFrame = !fillFrame) } }
     private val sequence = mediaRow(activity)
     private val sectionItems = listOf(
         "修剪" to R.drawable.ic_crop_24,
@@ -212,6 +232,15 @@ class NativeVideoEditorPanel(
         undoButton = action(editing, R.string.image_editor_undo, R.drawable.ic_undo_24) { undo() }
         redoButton = action(editing, R.string.image_editor_redo, R.drawable.ic_redo_24) { redo() }
         body.addView(editStrip)
+        clipTools.addView(mediaOption(activity, "复制片段") {
+            project.selected?.let { clip -> mutate { it.duplicate(clip.id) } }
+        })
+        listOf(muteClip, mirrorClip, keyClip, grayClip, fillClip).forEach { clipTools.addView(it) }
+        clipTools.addView(mediaOption(activity, "重置片段") {
+            editClip { copy(startUs = 0L, endUs = sourceDurationUs, speed = 1f, rotationDegrees = 0,
+                muted = false, mirror = false, grayscale = false, fillFrame = false, chromaKey = VideoChromaKey.Off) }
+        })
+        body.addView(clipTools.scrollingRow())
         buildSections(body)
         workbench.installMobileBar(navigation)
         applyBuiltinMode(GlobalUiScale.mode(context))
@@ -465,6 +494,10 @@ class NativeVideoEditorPanel(
         } catch (failure: IllegalArgumentException) { status.text = failure.localizedMessage }
     }
 
+    private fun editClip(change: VideoClip.() -> VideoClip) {
+        project.selected?.let { clip -> mutate { it.update(clip.change()) } }
+    }
+
     fun trimSelected(startUs: Long, endUs: Long) {
         project.selected?.let { clip -> mutate { it.update(clip.copy(startUs = startUs, endUs = endUs)) } }
     }
@@ -602,6 +635,13 @@ class NativeVideoEditorPanel(
         val selectedIndex = project.clips.indexOfFirst { it.id == project.selectedClipId }
         val clip = project.selected
         sourceForm.bind(clip)
+        for (i in 0 until clipTools.childCount) clipTools.getChildAt(i).isEnabled = clip != null
+        muteClip.isEnabled = clip?.hasAudio == true
+        muteClip.text = if (clip?.muted == true) "恢复原声" else "静音"
+        mirrorClip.text = if (clip?.mirror == true) "取消镜像" else "镜像"
+        keyClip.text = clip?.chromaKey?.takeUnless { it == VideoChromaKey.Off }?.label ?: "色度抠像"
+        grayClip.text = if (clip?.grayscale == true) "恢复彩色" else "黑白"
+        fillClip.text = if (clip?.fillFrame == true) "适应画布" else "裁满画布"
         playButton.isEnabled = clip != null
         range.isEnabled = clip != null
         rotateButton.isEnabled = clip != null

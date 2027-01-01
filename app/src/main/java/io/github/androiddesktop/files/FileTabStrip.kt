@@ -52,6 +52,12 @@ internal class FileTabStrip(context: Context, onAdd: () -> Unit) : LinearLayout(
             true
         }
     }
+    var translucent = false
+        set(value) {
+            field = value
+            repeat(tabs.tabCount) { tabs.getTabAt(it)?.customView?.invalidate() }
+        }
+
     private val plus = command(R.drawable.ic_add_24, R.string.files_new_tab, R.dimen.files_tab_plus, onAdd)
 
     init {
@@ -174,6 +180,14 @@ internal class FileTabStrip(context: Context, onAdd: () -> Unit) : LinearLayout(
                     isActivated -> M3.SurfaceContainerLow
                     isPressed -> M3.SurfaceContainerHighest
                     else -> M3.SurfaceContainerHigh
+                }
+                if (translucent) {
+                    val unit = resources.displayMetrics.density
+                    paint.color = androidx.core.graphics.ColorUtils.setAlphaComponent(
+                        if (isActivated) M3.Surface else M3.Primary, if (isActivated) 196 else 30)
+                    canvas.drawRoundRect(2f * unit, 5f * unit, width - 2f * unit, height - 5f * unit,
+                        9f * unit, 9f * unit, paint)
+                    return
                 }
                 canvas.drawPath(outline, paint)
                 if (isActivated) {

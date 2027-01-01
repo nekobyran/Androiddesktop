@@ -218,6 +218,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val desktopDialogKeyCallbacks get() = this@MainActivity.desktopDialogKeyCallbacks
         val filePickerDialogs get() = this@MainActivity.filePickerDialogs
         val embeddedSessions get() = this@MainActivity.embeddedSessions
+        val archivePanels = linkedMapOf<Int, io.github.androiddesktop.files.ArchivePanel>()
+        val photoWidgets by lazy { DesktopPhotoWidgets(this) }
+        private val pinnedStore by lazy {
+            if (android.os.Build.VERSION.SDK_INT >= 26) PinnedShortcutStore(hostActivity) else null
+        }
+        @get:androidx.annotation.RequiresApi(26)
+        val pinnedShortcutStore get() = checkNotNull(pinnedStore)
         val fileManagerPanels get() = this@MainActivity.fileManagerPanels
         val pendingFileTabs get() = this@MainActivity.pendingFileTabs
         val settingsPanels get() = this@MainActivity.settingsPanels
@@ -289,6 +296,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     private val desktopHost = DesktopHost()
+
+    internal val widgetOwner get() = desktopHost
+
+    internal fun openCompression(request: io.github.androiddesktop.files.ArchiveLaunch) {
+        desktopHost.addWindow(desktopHost.archiveApp(), DisplayMode.PlaceholderSurface, "压缩",
+            allowDuplicate = true, archiveInitial = request)
+    }
+
     internal val settingsOperations by lazy { HegimiSettingOwners(desktopHost) }
     internal fun agentFilePanel(close: () -> Unit) = with(desktopHost) {
         io.github.androiddesktop.files.TabbedFileManagerPanel(
@@ -623,6 +638,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val fileApplicationRouterDelegate = lazy {
         FileApplicationRouter(
             this, this,
+            openSpecial = { _, uri, title ->
+                val file = java.io.File(requireNotNull(uri.path))
+                openCompression(io.github.androiddesktop.files.ArchiveLaunch(
+                    fileManagerController.documentsRoot.path, archive = file, title = title))
+            },
             useDesktopApkInstaller = { customization.displayMode == DesktopDisplayMode.Desktop },
             onOpenDesktopDocument = ::openDesktopDocument,
         ) { application, uri, title ->
@@ -1046,6 +1066,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         registerLauncherPackageReceiver()
         customization = customizationStore.load()
         desktopHost.windowRecovery.prepare(savedInstanceState)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Material3Tokens.Background))
         setContentView(buildDesktopShell())
         rootLayer.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
@@ -1114,6 +1135,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             }, 650L)
         }
         desktopLayer.post(launcherStartup)
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= 26 &&
+            intent.action == LauncherApps.ACTION_CONFIRM_PIN_SHORTCUT) {
+            val request = intent
+            desktopLayer.post { desktopHost.confirmShortcut(request) }
+        }
         // 需求 06：冷启动同样识别外部文件意图（分享/打开文件进入桌面）。
         intent?.takeIf { io.github.androiddesktop.files.DesktopFileIntent.isFileIntent(it) }?.let { incoming ->
             desktopLayer.postDelayed({ if (!isFinishing && !isDestroyed) handleExternalFileIntent(incoming) }, 700L)
@@ -1140,6 +1166,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         if (columnViews.isNotEmpty()) applyWorkspaceState(niriManager.snapshot())
         syncCoreWorkspaceVisibility()
         desktopAppWidgetController?.onStart()
+        desktopHost.photoWidgets.start()
     }
 
     override fun onStop() {
@@ -1156,12 +1183,17 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         officePanels.values.forEach { it.setForeground(false) }
         mediaPanels.values.forEach { it.setForeground(false) }
         desktopAppWidgetController?.onStop()
+        desktopHost.photoWidgets.stop()
         super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (Build.VERSION.SDK_INT >= 26 && intent.action == LauncherApps.ACTION_CONFIRM_PIN_SHORTCUT) {
+            desktopHost.confirmShortcut(intent)
+            return
+        }
         applyDebugWindowRouteOverride()
         applyDebugDockHoverOverride()
         applyDebugDockPreviewOverride()
@@ -1613,7 +1645,9 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     internal inner class LauncherTileView : LinearLayout(this@MainActivity), LauncherCompactTile {
         private var compactSpacing = false
         private val icon = LauncherTileIconView()
-        private val labelView = text("", 12f, bold = false, color = Material3Tokens.OnSurface).apply {
+        private val labelView = DesktopIconLabel(this@MainActivity).apply {
+            textSize = 12f
+            ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
             maxLines = 1
         }
@@ -1678,14 +1712,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                 }
             }
             labelView.text = app.label
-            if (launcherIsFullscreen() && customization.displayMode == DesktopDisplayMode.Desktop) {
-                labelView.setTextColor(Color.WHITE)
-                labelView.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), ColorUtils.setAlphaComponent(Color.BLACK, 180))
-            } else {
-                labelView.setTextColor(Material3Tokens.OnSurface)
-                if (customization.displayMode == DesktopDisplayMode.Android) labelView.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-                else labelView.setShadowLayer(dp(1).toFloat(), 0f, dp(1).toFloat(), ColorUtils.setAlphaComponent(Color.BLACK, 140))
-            }
             icon.contentDescription = app.label
             icon.apply {
                 alpha = 1f
@@ -2187,6 +2213,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         voyageWorkbench?.release()
         voyageWorkbench = null
         desktopAppWidgetController?.dispose()
+        desktopHost.photoWidgets.dispose()
         desktopAppWidgetController = null
         if (::desktopWidgetHost.isInitialized) desktopWidgetHost.dispose()
 
@@ -2211,7 +2238,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         settingsPanels.clear()
         idePanels.values.toList().forEach { it.dispose() }
         idePanels.clear()
-        desktopHost.desktopFiles.dispose()
+        desktopHost.archivePanels.values.forEach { it.dispose() }
+        desktopHost.archivePanels.clear()
         if (fileManagerControllerDelegate.isInitialized()) fileManagerController.dispose()
         if (fileApplicationRouterDelegate.isInitialized()) fileApplicationRouter.dispose()
         embeddedSessions.values.toList().forEach { it.releaseSession() }

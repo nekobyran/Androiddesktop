@@ -1548,6 +1548,17 @@ internal fun MainActivity.DesktopHost.resolveLauncherIconFast(app: DesktopApp, t
             return monochromeIcon(key, svg, tint)
         }
         val fallback = DefaultAppIconDrawable(app.label, app.glyph, app.packageName)
+        if (android.os.Build.VERSION.SDK_INT >= 26 && PinnedShortcutStore.isShortcut(app.packageName)) {
+            launcherExecutor.execute {
+                runCatching { pinnedShortcutStore.icon(app) }.onSuccess { drawable ->
+                    if (drawable != null) {
+                        iconCache[key] = drawable
+                        scheduleLauncherIconRefresh()
+                    }
+                }.onFailure { android.util.Log.w("DesktopShortcut", "Shortcut icon unavailable", it) }
+            }
+            return fallback
+        }
         if (app.packageName.isEmpty() || isFileManagerApp(app) || isSettingsApp(app)) {
             return monochromeIcon(key, fallback, tint)
         }

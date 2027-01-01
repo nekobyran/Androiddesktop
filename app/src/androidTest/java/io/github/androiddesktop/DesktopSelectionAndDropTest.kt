@@ -33,6 +33,64 @@ import java.util.concurrent.atomic.AtomicInteger
 class DesktopSelectionAndDropTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun mobileGridReservesEveryCellOfLargeFolder() {
+        val folder = MobilePlacement("folder", 1, 1, FolderSpan(4, 4))
+        val icon = MobilePlacement("icon", 0, 0, FolderSpan())
+        val packed = requireNotNull(packMobileGrid(5, 5, listOf(icon, folder)))
+        assertEquals(setOf(icon, folder), packed.toSet())
+        val expected = (1..4).flatMap { row -> (1..4).map { col -> col to row } }
+        val cells = packed.single { it.id == folder.id }.cells().toList()
+        assertEquals(16, cells.size)
+        assertEquals(expected.toSet(), cells.toSet())
+    }
+
+    @Test fun mobileGridGivesMovedIconPriorityWithoutDisplacingUnrelatedIcons() {
+        val displaced = MobilePlacement("displaced", 0, 0, FolderSpan())
+        val stationary = MobilePlacement("stationary", 1, 0, FolderSpan())
+        val moved = MobilePlacement("moved", 0, 0, FolderSpan())
+        val packed = requireNotNull(packMobileGrid(3, 1, listOf(displaced, stationary, moved), moved.id))
+        assertEquals(moved, packed.single { it.id == moved.id })
+        assertEquals(stationary, packed.single { it.id == stationary.id })
+        assertEquals(displaced.copy(col = 2), packed.single { it.id == displaced.id })
+    }
+
+    @Test fun mobileGridPrioritizesExpandedFolderOverRecycleBinAndIcon() {
+        val folder = MobilePlacement("folder", 0, 0, FolderSpan())
+        val bin = MobilePlacement(RecycleBinStore.ICON_ID, 1, 0, FolderSpan())
+        val icon = MobilePlacement("icon", 2, 0, FolderSpan())
+        val stationary = MobilePlacement("stationary", 5, 5, FolderSpan())
+        val expanded = folder.copy(span = FolderSpan(4, 4))
+        val items = listOf(bin, icon, stationary, expanded)
+        val packed = requireNotNull(packMobileGrid(6, 6, items, priority = folder.id))
+        assertEquals(expanded, packed.single { it.id == folder.id })
+        assertEquals(stationary, packed.single { it.id == stationary.id })
+        for (original in listOf(bin, icon)) {
+            val moved = packed.single { it.id == original.id }
+            assertEquals(original.span, moved.span)
+            assertTrue(moved.col in 0..5 && moved.row in 0..5)
+            assertTrue(moved.col >= 4 || moved.row >= 4)
+        }
+        assertEquals(19, packed.flatMap { it.cells().toList() }.toSet().size)
+    }
+
+    @Test fun mobileGridAcceptsExactFitAndRejectsOneExtraIcon() {
+        val folder = MobilePlacement("folder", 0, 0, FolderSpan(2, 2))
+        val icons = List(2) { row -> MobilePlacement("icon$row", 2, row, FolderSpan()) }
+        val full = icons + folder
+        val packed = requireNotNull(packMobileGrid(3, 2, full))
+        assertEquals(full.toSet(), packed.toSet())
+        assertEquals(6, packed.flatMap { it.cells().toList() }.toSet().size)
+        val extra = MobilePlacement("extra", 0, 0, FolderSpan())
+        assertNull(packMobileGrid(3, 2, full + extra, extra.id))
+    }
+
+    @Test fun mobileGridRejectsRectanglesThatCannotFitDespiteEnoughArea() {
+        val folder = MobilePlacement("folder", 0, 0, FolderSpan(2, 2))
+        val other = MobilePlacement("other", 1, 1, FolderSpan(2, 2))
+        assertNull(packMobileGrid(3, 3, listOf(folder, other)))
+        assertNull(packMobileGrid(3, 3, listOf(folder.copy(span = FolderSpan(4, 1)))))
+    }
+
     @Test fun folderDragDestinationsAndMobileResize() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -63,6 +121,8 @@ class DesktopSelectionAndDropTest {
                 val other = store.addApp(DesktopApp("其他", "fixture.second", "B", ""), null, 200, 0)
                 val file = store.addFile(File(activity.filesDir, "a.txt").apply { writeText("test") }.absolutePath, "a.txt", null, 400, 0)
                 val file2 = store.addFile(File(activity.filesDir, "b.txt").apply { writeText("test") }.absolutePath, "b.txt", null, 600, 0)
+                val file3 = store.addFile("/test/c.txt", "c.txt", null, 800, 0)
+                val file4 = store.addFile("/test/d.txt", "d.txt", null, 0, 200)
                 host.arrange()
                 host.refresh(false)
                 layout(layer)
@@ -73,14 +133,23 @@ class DesktopSelectionAndDropTest {
                 }
                 onto(file, other)
                 assertEquals("fixture.second/${activity.filesDir}/a.txt", opened)
+                fun savedDesktop() = DesktopItemStore(isolated, DesktopItemStore.PROFILE_DESKTOP).load()
+                fun assertMerged(first: String, second: String) {
+                    val records = savedDesktop()
+                    val parent = records.single { it.id == first }.parentFolderId
+                    assertNotNull(parent)
+                    assertNotEquals(folder, parent)
+                    assertTrue(records.any { it.id == parent && it.kind == DesktopItemKind.Folder && it.parentFolderId == null })
+                    assertEquals(setOf(first, second), records.filter { it.parentFolderId == parent }.map { it.id }.toSet())
+                }
                 assertTrue(host.dropShortcut(file, 0f, 0f, folder))
-                assertEquals(folder, store.load().single { it.id == file }.parentFolderId)
+                assertEquals(folder, savedDesktop().single { it.id == file }.parentFolderId)
                 onto(child, other)
-                assertNull(store.load().single { it.id == other }.parentFolderId)
-                assertNull(store.load().single { it.id == child }.parentFolderId)
+                assertMerged(child, other)
                 onto(file, file2)
-                assertNull(store.load().single { it.id == file2 }.parentFolderId)
-                assertNull(store.load().single { it.id == file }.parentFolderId)
+                assertMerged(file, file2)
+                onto(file3, file4)
+                assertMerged(file3, file4)
                 assertTrue(host.switchProfile(DesktopItemStore.PROFILE_MOBILE))
                 val big = store.addFolder("大文件夹", 0, 0)
                 store.resizeFolder(big, FolderSpan(4, 4))
@@ -147,6 +216,7 @@ class DesktopSelectionAndDropTest {
 
     @Test fun desktopMovesOpensAndFilesWithoutMerging() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var isolated: Context
             lateinit var host: DesktopItemHost
             lateinit var store: DesktopItemStore
             lateinit var layer: FrameLayout
@@ -158,7 +228,7 @@ class DesktopSelectionAndDropTest {
             val prefix = "drop-" + UUID.randomUUID()
             val prefs = mutableSetOf<String>()
             scenario.onActivity { activity ->
-                val isolated = object : ContextWrapper(activity.applicationContext) {
+                isolated = object : ContextWrapper(activity.applicationContext) {
                     override fun getApplicationContext(): Context = this
                     override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
                         prefs += prefix + name
@@ -196,9 +266,11 @@ class DesktopSelectionAndDropTest {
                 send(source, down, MotionEvent.ACTION_UP, dx, dy)
             }
             scenario.onActivity {
+                val original = record(first)
                 val before = record(second)
                 drag(first, second)
                 assertEquals(before.x to before.y, record(first).let { it.x to it.y })
+                assertEquals(original.x to original.y, record(second).let { it.x to it.y })
                 assertEquals(1, store.load().count { it.kind == DesktopItemKind.Folder })
             }
             SystemClock.sleep(350)
@@ -215,7 +287,9 @@ class DesktopSelectionAndDropTest {
                 val view = host.selectionViews().getValue(folder)
                 assertTrue(host.dropShortcut(file, view.x + view.width / 2f, view.y + view.height / 2f))
                 assertEquals(folder, record(file).parentFolderId)
-                assertEquals(1, store.load().count { it.kind == DesktopItemKind.File })
+                val saved = DesktopItemStore(isolated, DesktopItemStore.PROFILE_DESKTOP).load()
+                assertEquals(folder, saved.single { it.id == file }.parentFolderId)
+                assertEquals(1, saved.count { it.kind == DesktopItemKind.File })
                 (layer.parent as ViewGroup).removeView(layer)
                 prefs.forEach { activity.deleteSharedPreferences(it) }
             }

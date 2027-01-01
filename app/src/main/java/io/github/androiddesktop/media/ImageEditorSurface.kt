@@ -73,6 +73,7 @@ internal class ImageEditorSurface(context: Context) : View(context) {
             return true
         }
     })
+    var sampleBackground: ((ImageSample) -> Unit)? = null
     var onPreviewTap: (() -> Unit)? = null
     var onPreviewLongPress: (() -> Unit)? = null
 
@@ -83,7 +84,18 @@ internal class ImageEditorSurface(context: Context) : View(context) {
             panX -= distanceX; panY -= distanceY; updateMatrix(); invalidate(); onTransformChanged?.invoke()
             return true
         }
-        override fun onSingleTapConfirmed(e: MotionEvent) = performClick()
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            val pick = sampleBackground ?: return performClick()
+            val bitmap = image ?: return false
+            val inverse = Matrix()
+            if (!bitmapToView.invert(inverse)) return false
+            val point = floatArrayOf(e.x, e.y)
+            inverse.mapPoints(point)
+            val x = point[0] / bitmap.width
+            val y = point[1] / bitmap.height
+            if (x in 0f..1f && y in 0f..1f) pick(ImageSample(x, y))
+            return true
+        }
         override fun onLongPress(e: MotionEvent) { onPreviewLongPress?.invoke() }
         override fun onDoubleTap(e: MotionEvent): Boolean {
             zoomAt(if (zoom > 1.5f) 1f else 2.5f, e.x, e.y)

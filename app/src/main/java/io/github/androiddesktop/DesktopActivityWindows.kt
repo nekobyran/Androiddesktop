@@ -494,6 +494,7 @@ internal fun MainActivity.DesktopHost.removeColumnImmediate(id: Int) {
                 wirelessGuideWindowId = null
                 onboardingOverlay.resumeAfterCoreSetup()
             }
+                    archivePanels.remove(id)?.dispose()
                     fileManagerPanels.remove(id)?.dispose()
             settingsPanels.remove(id)
             browserPanels.remove(id)?.dispose()

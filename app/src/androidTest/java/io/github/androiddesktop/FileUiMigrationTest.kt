@@ -368,6 +368,21 @@ class FileUiMigrationTest {
     }
 
     private fun submitName(title: String, name: String, checkedPath: String? = null) {
+        if (title == "创建 ZIP") {
+            fun panel() = descendants(activity.window.decorView)
+                .filterIsInstance<io.github.androiddesktop.files.ArchivePanel>().lastOrNull { it.isShown }
+            await("压缩工作区") { panel() != null }
+            main {
+                val view = requireNotNull(panel())
+                descendants(view).filterIsInstance<android.widget.EditText>().first { it.isShown }.setText(name)
+                descendants(view).filterIsInstance<android.widget.Button>().first { it.text.toString() == "创建" }.performClick()
+            }
+            if (checkedPath == null) {
+                await("确认空包") { descendants(activity.window.decorView).any { it.contentDescription == "Material 3 弹窗：创建空压缩包？" } }
+                main { descendants(activity.window.decorView).filterIsInstance<android.widget.Button>().last { it.text.toString() == "创建" }.performClick() }
+            }
+            return
+        }
         fun dialog() = descendants(activity.window.decorView).lastOrNull {
             it.contentDescription == "Material 3 弹窗：$title" && it.isShown
         }
@@ -433,7 +448,7 @@ class FileUiMigrationTest {
                 rightClick(host.desktopItemHost.selectionViews().getValue(record.id))
                 assertEquals("右键不能同时打开文件", windows, host.columnViews.keys)
             }
-            clickMenu("压缩为 ZIP…")
+            clickMenu("压缩…")
             submitName("创建 ZIP", name, file.path)
             await("桌面压缩包") { archive.isFile && store.load().any { it.filePath == archive.path } }
             java.util.zip.ZipFile(archive).use { assertEquals(file.name, it.entries().nextElement().name) }
@@ -598,8 +613,8 @@ class FileUiMigrationTest {
             }
             file.writeText("已保存")
             main { rightClick(row(list, file.name)) }
-            captureMenu("压缩为 ZIP…", "ui092-file-menu.png")
-            clickMenu("压缩为 ZIP…")
+            captureMenu("压缩…", "ui092-file-menu.png")
+            clickMenu("压缩…")
             submitName("创建 ZIP", "资料备份", file.path)
             await("压缩文档") { ready(4) }
             java.util.zip.ZipFile(File(root, "资料备份.zip")).use { zip ->
