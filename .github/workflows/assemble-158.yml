@@ -32,7 +32,7 @@ jobs:
             do
               printf -v part '%s.part%02d' "$file" "$i"
               asset=$(jq -er --arg n "$part" '.[]|select(.name==$n and .state=="uploaded")|.id' assets.json)
-              gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "$part"
+              gh api --allow-escape-sequences -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "$part"
               cat "$part" >> "$file"
             done
             test "$(stat -c %s "$file")" -eq "$expected"
