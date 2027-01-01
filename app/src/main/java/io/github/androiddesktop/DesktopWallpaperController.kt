@@ -313,7 +313,6 @@ class DesktopWallpaperController(
     /** 视频壁纸：建立/复用 TextureView 播放器，立即释放图片层。 */
     private fun showVideoWallpaper(selectedId: String, uri: Uri, generation: Long) {
         if (generation != requestGeneration.get() || state.wallpaperMode != DesktopWallpaperMode.Local) return
-        hideImageLayers()
         releaseHtmlWallpaper()
         val video = videoWallpaper ?: DesktopVideoWallpaperView(context).also { created ->
             host.addView(
@@ -323,6 +322,9 @@ class DesktopWallpaperController(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 ),
             )
+            created.firstFrame = {
+                if (videoWallpaper === created) hideImageLayers()
+            }
             videoWallpaper = created
         }
         video.visibility = View.VISIBLE
@@ -422,8 +424,9 @@ class DesktopWallpaperController(
             val bitmap = BitmapFactory.decodeFile(remoteCache.absolutePath)
             val drawable = bitmap?.let { BitmapDrawable(context.resources, it) }
             host.post {
-                if (generation == requestGeneration.get() && drawable != null && state.wallpaperMode == DesktopWallpaperMode.Remote) {
-                    showDrawable(drawable, state.wallpaperCrossfadeMs)
+                if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Remote) {
+                    if (drawable == null) Log.w(TAG, "远程壁纸缓存无法解码")
+                    showDrawable(drawable ?: builtInWallpaper(), state.wallpaperCrossfadeMs)
                 }
             }
         }

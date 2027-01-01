@@ -36,6 +36,235 @@ class DesktopFileDragIntegrationTest {
     private val context get() = instrumentation.targetContext
     private val evidence get() = File(context.filesDir, "desktop-file-verification").apply { mkdirs() }
 
+    @Test fun rectangleGroupDragsToDesktopAndOtherPane() = preservingDesktop {
+        val docs = File(context.filesDir, "documents").canonicalFile
+        val source = File(docs, "group-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val dest = File(docs, "destination-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val files = listOf("01.txt", "02.txt").map { name -> File(source, name).apply { writeText(name) } }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var activity: MainActivity
+            lateinit var panel: TabbedFileManagerPanel
+            lateinit var frame: BorderlessDesktopWindow
+            lateinit var left: FileManagerPanel
+            lateinit var right: FileManagerPanel
+            scenario.onActivity {
+                activity = it
+                val owner = it.widgetOwner
+                owner.addWindow(owner.fileManagerApp(), DisplayMode.PlaceholderSurface, "双栏验收",
+                    allowDuplicate = true, fileInitialTab = io.github.androiddesktop.files.FileTabTransfer(source.path))
+                panel = owner.fileManagerPanels.values.last()
+                frame = owner.columnViews.getValue(owner.fileManagerPanels.keys.last()) as BorderlessDesktopWindow
+                left = descendants(panel).filterIsInstance<FileManagerPanel>().single()
+            }
+            await("group source rows") { onMain { files.all { row(left, it.name)?.isShown == true } && frame.alpha == 1f } }
+            instrumentation.waitForIdleSync()
+            onMainAction {
+                val workspace = activity.widgetOwner.windowLayer
+                frame.applyWindowBounds(Rect(workspace.width / 4, 0, workspace.width, workspace.height))
+                val strip = descendants(panel).filterIsInstance<com.google.android.material.tabs.TabLayout>().single()
+                requireNotNull(strip.getTabAt(0)?.customView).performContextClick()
+            }
+            clickAction(activity, "移到右栏")
+            await("split") { onMain {
+                panel.splitVisible && descendants(panel).filterIsInstance<FileManagerPanel>().count { it.isShown } == 2
+            } }
+            onMainAction {
+                val pages = descendants(panel).filterIsInstance<FileManagerPanel>().toList()
+                left = pages.first()
+                right = pages.last()
+                right.openLocation(dest.path)
+            }
+            await("left rows") { onMain { files.all { row(left, it.name)?.isShown == true } && left.width > 0 } }
+            fun filePoint(index: Int) = center(onMainValue { requireNotNull(row(left, files[index].name)) })
+            fun swipe(start: Pair<Float, Float>, end: Pair<Float, Float>, hold: Boolean) {
+                val down = SystemClock.uptimeMillis()
+                inject(down, MotionEvent.ACTION_DOWN, start)
+                if (hold) SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 100L)
+                for (step in 1..14) {
+                    val k = step / 14f
+                    inject(down, MotionEvent.ACTION_MOVE, (start.first + (end.first - start.first) * k) to
+                        (start.second + (end.second - start.second) * k))
+                    SystemClock.sleep(22)
+                }
+                inject(down, MotionEvent.ACTION_UP, end)
+            }
+            swipe(filePoint(0), filePoint(1), true)
+            await("two selected") { onMain { files.all { row(left, it.name)?.isActivated == true } } }
+            awaitFrame(panel)
+            screenshot("dual-files.png")
+            val desktopPoint = onMainValue {
+                val layer = activity.widgetOwner.desktopItemLayer
+                val origin = IntArray(2).also(layer::getLocationOnScreen)
+                (origin[0] + layer.width * .12f) to (origin[1] + layer.height * .6f)
+            }
+            swipe(filePoint(0), desktopPoint, false)
+            await("two desktop links") { files.all { file -> desktopStore().load().any { it.filePath == file.path } } }
+            swipe(filePoint(0), center(right), false)
+            await("copy group dialog") { onMain {
+                descendants(activity.window.decorView).filterIsInstance<android.widget.Button>()
+                    .firstOrNull { it.text.toString() == "复制到此处" && it.isShown }?.performClick() == true
+            } }
+            await("both copied") { files.all { File(dest, it.name).isFile } }
+            files.forEach { assertEquals(it.readText(), File(dest, it.name).readText()) }
+        }
+    }
+
+    @Test fun globalBackgroundControlsAndLaunchOverride() = preservingDesktop {
+        val labels = listOf("全局背景与模糊", "全局窗口模糊", "启动动画背景", "窗口模糊半径", "终端背景不透明度", "弹窗背景模糊")
+        for (mode in listOf(DesktopDisplayMode.Android, DesktopDisplayMode.Desktop)) {
+            for (label in labels) {
+                assertTrue(label, SettingsSearch.find(context, label, mode).any {
+                    it.page == DesktopSettingsPanel.Category.Appearance && it.anchor == label
+                })
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var panel: DesktopSettingsPanel
+            scenario.onActivity { activity ->
+                val host = activity.widgetOwner
+                host.addWindow(host.settingsApp(), DisplayMode.PlaceholderSurface, "外观验收", allowDuplicate = true)
+                panel = host.settingsPanels.values.last()
+                panel.openPage("Appearance")
+                val saved = host.customization
+                val enabled = saved.surfaces.copy(blurEnabled = true, globalBlurAll = true)
+                try {
+                    host.customization = saved.copy(launchBackgroundBlur = true, surfaces = enabled)
+                    assertEquals(2, host.createLaunchOverlay(host.fileManagerApp()).childCount)
+                    host.customization = host.customization.copy(surfaces = enabled.copy(globalBlurAll = false))
+                    assertEquals(1, host.createLaunchOverlay(host.fileManagerApp()).childCount)
+                } finally {
+                    host.customization = saved
+                }
+            }
+            await("appearance controls") { onMain {
+                val rows = descendants(panel).filterIsInstance<android.widget.TextView>().map { it.text.toString() }.toSet()
+                labels.all { it in rows }
+            } }
+            awaitFrame(panel)
+            screenshot("global-background.png")
+        }
+    }
+
+    @Test fun windowCornersLaunchBlurAndWidgetPreviewGrid() = preservingDesktop {
+        val store = DesktopCustomizationStore(context)
+        val settings = store.load()
+        assertTrue(DesktopCustomization.Default.launchBackgroundBlur)
+        assertTrue(DesktopCustomization.Default.windowRadiusDp > 0)
+        store.save(settings.copy(windowRadiusDp = 16, launchBackgroundBlur = true))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var host: MainActivity.DesktopHost
+            lateinit var frame: BorderlessDesktopWindow
+            lateinit var overlay: FrameLayout
+            scenario.onActivity { activity ->
+                host = activity.widgetOwner
+                host.addWindow(host.archiveApp(), DisplayMode.PlaceholderSurface, "窗口外观验收", allowDuplicate = true)
+                frame = host.columnViews.getValue(host.archivePanels.keys.last()) as BorderlessDesktopWindow
+            }
+            await("archive frame visible") { onMain { frame.isShown && frame.width > 0 && frame.alpha == 1f } }
+            instrumentation.waitForIdleSync()
+            onMainAction {
+                assertEquals((16 * frame.resources.displayMetrics.density).toInt().toFloat(), frame.visibleCornerRadius(), 1f)
+                frame.setWindowCorners(0)
+                assertEquals(0f, frame.visibleCornerRadius(), 0f)
+                frame.setWindowCorners(16)
+                overlay = host.createLaunchOverlay(host.fileManagerApp())
+                host.rootLayer.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+                overlay.alpha = 1f
+            }
+            await("blur with clear icon") { onMain {
+                overlay.width > 0 && overlay.getChildAt(0) is eightbitlab.com.blurview.CroppedBlurView &&
+                    overlay.getChildAt(1) is android.widget.ImageView
+            } }
+            instrumentation.waitForIdleSync()
+            await("startup backdrop drawn") { onMain { overlay.isLaidOut && overlay.isShown && overlay.alpha == 1f } }
+            awaitFrame(overlay)
+            screenshot("launch-blur.png")
+            onMainAction {
+                host.rootLayer.removeView(overlay)
+                host.customization = host.customization.copy(launchBackgroundBlur = false)
+                assertEquals(1, host.createLaunchOverlay(host.fileManagerApp()).childCount)
+                host.showMobileWidgetPicker()
+            }
+            await("widget preview tiles") { onMain {
+                descendants(host.rootLayer).filterIsInstance<DesktopAppWidgetPicker>().any { picker ->
+                    val tiles = descendants(picker).filterIsInstance<com.google.android.material.card.MaterialCardView>()
+                        .filter { it.width > 0 }.toList()
+                    tiles.size >= 3 && tiles[0].parent === tiles[1].parent
+                }
+            } }
+            instrumentation.waitForIdleSync()
+            awaitFrame(host.rootLayer)
+            screenshot("widget-grid.png")
+        }
+    }
+
+    @Test fun fileTabWindowFollowsAndReturnsWithoutReopening() = preservingDesktop {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var owner: MainActivity.DesktopHost
+            lateinit var source: TabbedFileManagerPanel
+            lateinit var frame: BorderlessDesktopWindow
+            scenario.onActivity {
+                owner = it.widgetOwner
+                owner.addWindow(owner.fileManagerApp(), DisplayMode.PlaceholderSurface, "验收文件标签", allowDuplicate = true)
+                source = owner.fileManagerPanels.values.last()
+                frame = owner.columnViews.getValue(owner.fileManagerPanels.keys.last()) as BorderlessDesktopWindow
+            }
+            await("file frame") { onMain { frame.width > 0 && frame.alpha == 1f && source.isShown } }
+            instrumentation.waitForIdleSync()
+            val chip = onMainValue { descendants(source).first {
+                it.contentDescription?.startsWith("androiddesktop-files-tab-") == true
+            } }
+            val original = onMainValue { descendants(source).filterIsInstance<FileManagerPanel>().first() }
+            val layer = owner.windowLayer
+            val demo = File(owner.fileManagerController.documentsRoot, "文件界面验收").apply { mkdirs() }
+            File(demo, "示例资料").mkdirs()
+            File(demo, "项目笔记.txt").writeText("文件视图")
+            onMainAction {
+                source.applyBackdrop(owner.customization.surfaces.copy(blurEnabled = true))
+                original.openLocation(demo.absolutePath)
+            }
+            await("blurred file window") { onMain {
+                descendants(frame).any { it is eightbitlab.com.blurview.CroppedBlurView } &&
+                    descendants(original).any { it.contentDescription == "文件 项目笔记.txt" }
+            } }
+            instrumentation.waitForIdleSync()
+            awaitFrame(frame)
+            screenshot("files-blur.png")
+            onMainAction {
+                source.applyBackdrop(owner.customization.surfaces.copy(blurEnabled = false))
+                assertFalse(descendants(frame).any { it is eightbitlab.com.blurview.CroppedBlurView })
+                source.applyBackdrop(owner.customization.surfaces.copy(blurEnabled = true))
+            }
+            val density = chip.resources.displayMetrics.density
+            val screen = onMainValue { IntArray(2).also(chip::getLocationOnScreen) }
+            val down = SystemClock.uptimeMillis()
+            fun send(action: Int, x: Int, y: Int) = onMainAction {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    screen[0] + 20f + x * density, screen[1] + 20f + y * density, 0)
+                event.offsetLocation(-screen[0].toFloat(), -screen[1].toFloat())
+                event.source = InputDevice.SOURCE_MOUSE
+                chip.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            fun floating() = descendants(layer).firstOrNull { it.contentDescription == "正在拖动标签窗口" }
+            send(MotionEvent.ACTION_DOWN, 0, 0)
+            send(MotionEvent.ACTION_MOVE, 0, 32)
+            assertTrue(onMain { floating() == null && chip.translationY == 0f })
+            send(MotionEvent.ACTION_MOVE, 0, 86)
+            val first = onMainValue { requireNotNull(floating()).translationX }
+            send(MotionEvent.ACTION_MOVE, 42, 90)
+            assertTrue(onMain { requireNotNull(floating()).translationX > first })
+            send(MotionEvent.ACTION_MOVE, 0, 0)
+            assertTrue(onMain { floating() == null && descendants(source).any { it === original } })
+            send(MotionEvent.ACTION_MOVE, 0, 82)
+            send(MotionEvent.ACTION_UP, 0, 82)
+            await("file tab committed") { onMain {
+                val receiver = owner.fileManagerPanels.values.last()
+                receiver !== source && descendants(receiver).any { it === original }
+            } }
+        }
+    }
+
     @Test fun desktopFileIntoFolderAndAppOutToPeer() {
         check(context.packageName.endsWith(".chromeqa"))
         context.getSharedPreferences(DesktopOnboardingOverlay.PREFS_NAME, Context.MODE_PRIVATE)
@@ -137,7 +366,7 @@ class DesktopFileDragIntegrationTest {
         context.getSharedPreferences(DesktopOnboardingOverlay.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).commit()
         val settings = DesktopCustomizationStore(context)
-        settings.save(settings.load().copy(displayMode = DesktopDisplayMode.Android, desktopColumns = 6, desktopRows = 6))
+        settings.save(settings.load().copy(displayMode = DesktopDisplayMode.Android, desktopColumns = 6, desktopRows = 6, desktopCardsEnabled = false))
         val store = DesktopItemStore(context)
         val folder = store.load().firstOrNull { it.title == "常用工具" && it.kind == DesktopItemKind.Folder }?.id
             ?: store.addFolder("常用工具", 0, 0)
@@ -157,6 +386,10 @@ class DesktopFileDragIntegrationTest {
             }
         }
         store.resizeFolder(folder, FolderSpan())
+        val neighborPackage = "io.github.androiddesktop.internal.settings"
+        if (store.load().none { it.parentFolderId == null && it.packageName == neighborPackage }) {
+            store.addApp(DesktopApp("设置", neighborPackage, "", ""), null, 1, 0)
+        }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var host: DesktopItemHost
             lateinit var root: ViewGroup
@@ -168,28 +401,108 @@ class DesktopFileDragIntegrationTest {
             }
             await("mobile desktop") { onMain { host.selectionViews()[folder]?.isShown == true } }
             SystemClock.sleep(700)
-            onMainAction { assertTrue(host.beginMobileSelection()) }
+            fun holdUntil(point: Pair<Float, Float>, stage: String, ready: () -> Boolean) {
+                val down = SystemClock.uptimeMillis()
+                inject(down, MotionEvent.ACTION_DOWN, point)
+                try {
+                    await(stage) { onMain(ready) }
+                } finally {
+                    inject(down, MotionEvent.ACTION_UP, point)
+                }
+            }
+            val blank = onMainValue {
+                val home = descendants(root).filterIsInstance<MobileHomeGestureLayout>().single { it.isShown }
+                val area = Rect()
+                check(home.getGlobalVisibleRect(area))
+                val occupied = host.selectionViews().values.mapNotNull { view ->
+                    Rect().takeIf { view.isShown && view.getGlobalVisibleRect(it) }
+                }
+                val points = (2..8).flatMap { row ->
+                    (2..8).map { col ->
+                        area.left + area.width() * col / 10 to area.top + area.height() * row / 10
+                    }
+                }
+                val (x, y) = points.first { (x, y) -> occupied.none { it.contains(x, y) } }
+                x.toFloat() to y.toFloat()
+            }
+            holdUntil(blank, "blank long press enters desktop editing") { host.isMobileSelectionActive() }
             SystemClock.sleep(550)
+            for (label in listOf("卡片", "壁纸与个性化", "布局", "桌面设置")) {
+                assertTrue("不可点击的桌面工具 $label", onMain {
+                    descendants(root).any { button ->
+                        button.contentDescription == label && button.isShown && button.alpha > 0f &&
+                            button.isEnabled && button.isClickable && button.hasOnClickListeners() &&
+                            button.getGlobalVisibleRect(Rect())
+                    }
+                })
+            }
             screenshot("edit-actions.png")
             onMainAction { assertTrue(host.endMobileSelection()) }
             SystemClock.sleep(400)
-            onMainAction { host.selectionViews().getValue(folder).performContextClick() }
-            SystemClock.sleep(400)
+            fun openEditor(): View {
+                val folderTile = onMainValue { host.selectionViews().getValue(folder) }
+                holdUntil(center(folderTile), "folder editor visible before finger up") {
+                    descendants(root).any { it is MobileFolderEditor && it.isShown && it.width > 0 }
+                }
+                SystemClock.sleep(400)
+                return onMainValue { descendants(root).first { it.contentDescription?.startsWith("拖动调整文件夹大小") == true } }
+            }
+            val grip = openEditor()
             screenshot("folder-resize.png")
-            val grip = onMainValue { descendants(root).first { it.contentDescription?.startsWith("拖动调整文件夹大小") == true } }
             val start = center(grip)
             val end = onMainValue { start.first + root.width * 0.53f to start.second + root.height * 0.52f }
-            drag(grip, end, mouse = true)
-            await("folder larger than three cells") { store.folderSpan(folder).width > 3 }
+            val neighbors = onMainValue {
+                host.selectionViews().filterKeys { it != folder && it != RecycleBinStore.ICON_ID }
+                    .mapValues { (_, view) -> view.x to view.y }
+            }
+            fun displaced() = neighbors.any { (id, position) ->
+                val view = host.selectionViews()[id] ?: return@any false
+                kotlin.math.abs(view.x - position.first) > 1f || kotlin.math.abs(view.y - position.second) > 1f
+            }
+            val down = SystemClock.uptimeMillis()
+            inject(down, MotionEvent.ACTION_DOWN, start)
+            try {
+                inject(down, MotionEvent.ACTION_MOVE, end)
+                await("neighbor moves during resize") { onMain { displaced() } }
+            } finally {
+                inject(down, MotionEvent.ACTION_CANCEL, end)
+            }
+            await("cancel restores neighbors") { onMain {
+                descendants(root).none { it is MobileFolderEditor } &&
+                    neighbors.keys.all { it in host.selectionViews() } && !displaced()
+            } }
+            assertEquals(FolderSpan(), store.folderSpan(folder))
+            drag(openEditor(), end, mouse = false)
+            await("folder larger than 3x3") { store.folderSpan(folder).let { it.width > 3 && it.height > 3 } }
             SystemClock.sleep(450)
             val size = store.folderSpan(folder)
             assertEquals(size, DesktopItemStore(context).folderSpan(folder))
             screenshot("folder-large.png")
+            fun captureMotion(name: String) {
+                await("moving folder icons in $name") { onMain {
+                    val overlay = descendants(root).filterIsInstance<MobileFolderOverlay>().firstOrNull { it.isShown }
+                    overlay != null && descendants(overlay).any { icon ->
+                        icon.tag is String && icon.alpha in 0.1f..0.9f &&
+                            (kotlin.math.abs(icon.translationX) > 1f || kotlin.math.abs(icon.translationY) > 1f)
+                    }
+                } }
+                val frame = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                val scale = 640f / maxOf(frame.width, frame.height)
+                val small = Bitmap.createScaledBitmap(frame, (frame.width * scale).toInt(), (frame.height * scale).toInt(), true)
+                try {
+                    File(evidence, name).outputStream().use { assertTrue(small.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally {
+                    if (small !== frame) small.recycle()
+                    frame.recycle()
+                }
+            }
             onMainAction { host.openFolderChild(folder, host.selectionViews().getValue(folder)) }
+            captureMotion("folder-opening-mid.png")
             SystemClock.sleep(950)
             assertTrue(onMain { descendants(root).any { it is MobileFolderOverlay && it.isShown } })
             screenshot("folder-open.png")
             onMainAction { assertTrue(host.endMobileSelection()) }
+            captureMotion("folder-closing-mid.png")
             await("folder closed") { onMain { descendants(root).none { it is MobileFolderOverlay } } }
         }
     }
@@ -310,6 +623,78 @@ class DesktopFileDragIntegrationTest {
         }
     }
 
+    @Test fun fileRectangleAndSelectedMenu() = preservingDesktop {
+        val root = File(context.filesDir, "documents").canonicalFile
+        val directory = File(root, "band-${UUID.randomUUID()}")
+        assertTrue(directory.mkdirs())
+        val first = File(directory, "01-band.txt")
+        val second = File(directory, "02-band.txt")
+        try {
+            first.writeText("fixture one")
+            second.writeText("fixture two")
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var panel: FileManagerPanel
+                scenario.onActivity {
+                    activity = it
+                    panel = FileManagerPanel(it, it.widgetOwner.fileManagerController, it, {},
+                        { _, _, _ -> fail("框选不应打开文件") }, initialPath = directory.path)
+                    it.setContentView(panel)
+                }
+                fun fileRow(file: File) = onMainValue { requireNotNull(row(panel, file.name)) }
+                fun menuVisible(label: String) = descendants(activity.window.decorView).any {
+                    it.contentDescription == label && it.isClickable && it.isShown && it.getGlobalVisibleRect(Rect())
+                }
+                try {
+                    await("two file rows") { onMain {
+                        listOf(first, second).all { row(panel, it.name)?.getGlobalVisibleRect(Rect()) == true }
+                    } }
+                    val start = center(fileRow(first))
+                    val end = center(fileRow(second))
+                    val down = SystemClock.uptimeMillis()
+                    inject(down, MotionEvent.ACTION_DOWN, start)
+                    SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 100L)
+                    for (step in 1..8) {
+                        val t = step / 8f
+                        inject(down, MotionEvent.ACTION_MOVE, start.first + (end.first - start.first) * t to
+                            start.second + (end.second - start.second) * t)
+                        SystemClock.sleep(20)
+                    }
+                    inject(down, MotionEvent.ACTION_UP, end)
+                    await("both files selected by rectangle") { onMain {
+                        row(panel, first.name)?.isActivated == true && row(panel, second.name)?.isActivated == true
+                    } }
+                    instrumentation.waitForIdleSync()
+                    val selected = center(fileRow(first))
+                    val hold = SystemClock.uptimeMillis()
+                    inject(hold, MotionEvent.ACTION_DOWN, selected)
+                    try {
+                        await("selected file group menu") { onMain { KotlinDesignActionMenu.isOpen && menuVisible("发送到，子菜单") } }
+                    } finally {
+                        inject(hold, MotionEvent.ACTION_UP, selected)
+                    }
+                    clickAction(activity, "发送到，子菜单", "file-band-menu.png")
+                    await("send targets") { onMain {
+                        listOf("QQ", "微信", "其他应用…").all(::menuVisible)
+                    } }
+                } finally {
+                    onMainAction {
+                        KotlinDesignActionMenu.dismissActive()
+                        panel.dispose()
+                    }
+                }
+            }
+        } finally {
+            check(directory.canonicalFile.parentFile == root)
+            for (file in listOf(first, second, directory)) {
+                if (file.exists()) {
+                    check(file.canonicalFile == file.absoluteFile && file.toPath().startsWith(root.toPath()))
+                    check(file.delete())
+                }
+            }
+        }
+    }
+
     @Test fun filePanelRetainsSearchAndOpenActionsWhenResizedBetweenNarrowAndWide() = preservingDesktop {
         val directory = File(context.filesDir, "documents/file-width-${UUID.randomUUID()}").apply { mkdirs() }
         val chosen = File(directory, "报告-中文-Ω.txt").apply { writeText("narrow file action") }
@@ -371,6 +756,69 @@ class DesktopFileDragIntegrationTest {
         onMainAction { controller.resolveDesktopReference(path) { result = it; latch.countDown() } }
         assertTrue(latch.await(5, TimeUnit.SECONDS))
         return requireNotNull(result)
+    }
+
+    @Test fun photoSlideshowAndAppearanceAcrossDesktopModes() = preservingDesktop {
+        val prefs = context.getSharedPreferences("desktop-photo-widgets", 0)
+        val original = prefs.getString("widgets", null)
+        val settings = DesktopCustomizationStore(context)
+        val saved = settings.load()
+        val images = listOf(android.graphics.Color.RED, android.graphics.Color.BLUE).map { color ->
+            val file = File(context.cacheDir, "widget-test-$color.png")
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(color)
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            android.net.Uri.fromFile(file)
+        }
+        try {
+            prefs.edit().putString("widgets", "[]").apply()
+            assertEquals(AppIconShape.Circle, DesktopCustomization.Default.appIconShape)
+            assertEquals(8, DesktopCustomization.Default.menuRadiusDp)
+            val areas = AppIconShape.entries.map { shape ->
+                settings.save(saved.copy(appIconShape = shape, menuRadiusDp = 12))
+                val current = settings.load()
+                assertEquals(shape, current.appIconShape)
+                assertEquals(12, current.menuRadiusDp)
+                DesktopAppearance.apply(current)
+                val icon = DesktopAppearance.icon(android.graphics.drawable.ColorDrawable(android.graphics.Color.RED))
+                val pixels = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+                icon.setBounds(0, 0, 100, 100)
+                icon.draw(android.graphics.Canvas(pixels))
+                val area = (0 until 10000).count { (pixels.getPixel(it % 100, it / 100) ushr 24) > 0 }
+                pixels.recycle()
+                area
+            }
+            assertTrue(areas.zipWithNext().all { it.first < it.second })
+            for (mode in listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android)) {
+                settings.save(saved.copy(displayMode = mode, desktopCardsEnabled = true))
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    lateinit var layer: FrameLayout
+                    scenario.onActivity {
+                        layer = it.widgetOwner.desktopWidgetLayer
+                        if (mode == DesktopDisplayMode.Desktop) it.widgetOwner.photoWidgets.add(images)
+                    }
+                    fun photo() = descendants(layer).firstOrNull { it.contentDescription?.startsWith("图片组件") == true }
+                    await("restored photo in $mode") { onMain {
+                        layer.isShown && photo()?.let { card ->
+                            descendants(card).filterIsInstance<android.widget.ImageView>().firstOrNull()?.drawable != null
+                        } == true
+                    } }
+                    onMainAction {
+                        val card = requireNotNull(photo())
+                        val before = card.contentDescription
+                        card.performClick()
+                        assertNotEquals(before, card.contentDescription)
+                        card.performLongClick()
+                    }
+                    await("photo actions") { onMain { KotlinDesignActionMenu.isOpen } }
+                    onMainAction { KotlinDesignActionMenu.dismissActive() }
+                }
+            }
+        } finally {
+            prefs.edit().putString("widgets", original).apply()
+            DesktopAppearance.apply(saved)
+        }
     }
 
     private fun desktopStore() = DesktopItemStore(context, DesktopItemStore.PROFILE_DESKTOP)
@@ -451,6 +899,17 @@ class DesktopFileDragIntegrationTest {
         if (screenshotName != null) screenshot(screenshotName)
         tap(requireNotNull(bounds).let { it.exactCenterX() to it.exactCenterY() })
     }
+    private fun awaitFrame(view: View) {
+        val ready = java.util.concurrent.CountDownLatch(1)
+        onMainAction {
+            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated) {
+                view.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
+                view.invalidate()
+            } else view.postOnAnimation { view.postOnAnimation { ready.countDown() } }
+        }
+        assertTrue(ready.await(3, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
     private fun screenshot(name: String) {
         val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
         try { File(evidence, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } } finally { bitmap.recycle() }

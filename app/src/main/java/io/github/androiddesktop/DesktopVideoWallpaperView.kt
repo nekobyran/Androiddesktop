@@ -51,9 +51,11 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
     private var settings = WallpaperRenderSettings.Default
 
     init {
-        setBackgroundColor(Color.BLACK)
+        alpha = 0f
         addView(textureView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
+
+    internal var firstFrame: (() -> Unit)? = null
 
     fun setSource(uri: Uri?, renderSettings: WallpaperRenderSettings, muted: Boolean = true) {
         val sourceChanged = uri != sourceUri
@@ -105,6 +107,13 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
         val created = ExoPlayer.Builder(appContext, renderers).build()
         player = created
         created.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (player !== created) return
+                setBackgroundColor(Color.BLACK)
+                alpha = 1f
+                firstFrame?.invoke()
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (player !== created || videoSize.width <= 0 || videoSize.height <= 0) return
                 videoWidth = videoSize.width * videoSize.pixelWidthHeightRatio
@@ -134,6 +143,7 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
     private fun releasePlayer() {
         val current = player ?: return
         player = null
+        alpha = 0f
         current.clearVideoTextureView(textureView)
         current.release()
         videoWidth = 0f

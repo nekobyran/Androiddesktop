@@ -132,7 +132,7 @@ class EmbeddedAppSurfaceView(
             }
         },
     )
-    private val launchPlaceholder = FrameLayout(context)
+    private val launchPlaceholder = EmbeddedStartupLayer(context)
     private val launchIconView = ImageView(context)
     private val snapshotView = ImageView(context)
     private val frameCache = WindowFrameCache.session(DesktopCoreNative.desktopAppIdentity(targetPackage, targetUserId))
@@ -245,7 +245,7 @@ class EmbeddedAppSurfaceView(
         }
         launchIconView.apply {
             setImageDrawable(
-                runCatching { context.packageManager.getApplicationIcon(targetPackage) }.getOrNull()
+                runCatching { DesktopAppearance.icon(context.packageManager.getApplicationIcon(targetPackage)) }.getOrNull()
                     ?: DefaultAppIconDrawable(targetPackage.substringAfterLast('.'), "◆", targetPackage),
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1685,6 +1685,15 @@ class EmbeddedAppSurfaceView(
         }
     }
 
+    internal fun configureStartup(host: MainActivity.DesktopHost, id: Int, app: DesktopApp) {
+        launchIconView.setImageDrawable(host.resolveAppIcon(app))
+        launchPlaceholder.configure(host, id)
+    }
+
+    internal fun isStarting() = launchPlaceholder.visibility == VISIBLE
+
+    internal fun updateStartupBlur(enabled: Boolean) = launchPlaceholder.setBlurred(enabled)
+
     private fun showLaunchPlaceholder() {
         applyLaunchSurfaceColors()
         frameCache.bind(snapshotView, launchIconView)
@@ -2891,7 +2900,7 @@ class EmbeddedAppSurfaceView(
         // over that layer and leaves a black window even when decoded frames reach the Surface.
         // TextureView rejects a background, so only the legacy output gets the transparent fill.
         if (output.view is SurfaceView) output.view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        launchPlaceholder.setBackgroundColor(Material3Tokens.SurfaceContainerLow)
+        launchPlaceholder.updateColor()
     }
 
     private fun hostIsBackground(): Boolean {

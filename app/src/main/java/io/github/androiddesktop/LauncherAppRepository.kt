@@ -285,9 +285,17 @@ class LauncherAppRepository internal constructor(
         val oldBounds = Rect(drawable.bounds)
         return try {
             val canvas = Canvas(bitmap)
-            val inset = 8
-            drawable.setBounds(inset, inset, size - inset, size - inset)
-            drawable.draw(canvas)
+            if (Build.VERSION.SDK_INT >= 26 && drawable is android.graphics.drawable.AdaptiveIconDrawable) {
+                val bleed = size / 4
+                drawable.setBounds(0, 0, size, size)
+                listOfNotNull(drawable.background, drawable.foreground).forEach { layer ->
+                    layer.setBounds(-bleed, -bleed, size + bleed, size + bleed)
+                    layer.draw(canvas)
+                }
+            } else {
+                drawable.setBounds(0, 0, size, size)
+                drawable.draw(canvas)
+            }
             ByteArrayOutputStream().use { output ->
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 92, output)) { "Unable to encode launcher icon" }
                 output.toByteArray()
@@ -368,7 +376,7 @@ class LauncherAppRepository internal constructor(
 
     private fun <T> withStorageLock(block: () -> T): T = STORAGE_LOCK.withLock(block)
 
-    private fun iconFile(packageName: String): File = File(iconDir, "$packageName.png")
+    private fun iconFile(packageName: String): File = File(iconDir, "$packageName.unmasked.png")
     private fun overrideIconFile(packageName: String): File =
         File(iconDir.parentFile, "icon-overrides/$packageName.png")
     private fun labelKey(packageName: String) = "label:$packageName"

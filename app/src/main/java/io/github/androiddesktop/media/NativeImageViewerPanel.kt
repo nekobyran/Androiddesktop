@@ -53,7 +53,7 @@ class NativeImageViewerPanel(
             status.text = "没有可用的系统应用打开此图片"
         }
     }
-    private enum class Tool { Viewport, Crop, Color, Output }
+    private enum class Tool { Viewport, Crop, Color, Cutout, Output }
 
     internal override val workbench = MediaWorkbench(activity, canvasView, initiallyVisible = false)
     private val toolRow = mediaRow(activity)
@@ -71,6 +71,7 @@ class NativeImageViewerPanel(
         "查看" to R.drawable.ic_center_focus_strong_24,
         activity.getString(R.string.image_editor_crop) to R.drawable.ic_crop_24,
         "调色" to R.drawable.ic_palette_24,
+        "抠图" to R.drawable.ic_content_cut_24,
         "输出" to R.drawable.ic_tune_24,
     )
     private val navigation = mediaNavigation(activity, toolItems) { selectTool(Tool.entries[it]) }
@@ -170,6 +171,7 @@ class NativeImageViewerPanel(
         })
         buildColorTools()
         toolPages.addView(colorTools)
+        toolPages.addView(cutoutTools())
         toolPages.addView(outputTools())
         body.addView(toolPages, LinearLayout.LayoutParams(-1, -2).apply {
             marginStart = mediaDp(8)
@@ -270,6 +272,7 @@ class NativeImageViewerPanel(
     private fun selectTool(next: Tool, animate: Boolean = true) {
         tool = next
         canvasView.cropMode = next == Tool.Crop
+        canvasView.sampleBackground = null
         updatePointer()
         toolRow.selectMediaItem(next.ordinal)
         if (workbench.mobile) navigation.menu.getItem(next.ordinal).isChecked = true
@@ -297,6 +300,52 @@ class NativeImageViewerPanel(
             status.text = failure.localizedMessage
             workbench.reveal(workbench.tools.getChildAt(0))
         }
+    }
+
+    private lateinit var toleranceSlider: Slider
+    private lateinit var featherSlider: Slider
+    private var decodedEdit = ImageEditState()
+
+    private fun cutoutTools() = mediaColumn(activity).apply {
+        addView(mediaRow(activity).apply {
+            addView(mediaOption(activity, "自动抠图") {
+                canvasView.sampleBackground = null
+                commitEdit(liveState.copy(cutout = (liveState.cutout ?: ImageCutout()).copy(sample = null)))
+            })
+            addView(mediaOption(activity, "点选背景") {
+                status.text = "轻点要去掉的背景色"
+                canvasView.sampleBackground = { sample ->
+                    canvasView.sampleBackground = null
+                    commitEdit(liveState.copy(cutout = (liveState.cutout ?: ImageCutout()).copy(sample = sample)))
+                }
+            })
+            addView(mediaOption(activity, "清除抠图") {
+                canvasView.sampleBackground = null
+                commitEdit(liveState.copy(cutout = null))
+            })
+        }.scrollingRow())
+        fun adjustment(label: String, initial: Int, change: ImageCutout.(Int) -> ImageCutout): Slider {
+            val row = mediaRow(activity)
+            row.addView(statusLabel(activity).apply { text = label })
+            val slider = Slider(activity).apply {
+                valueTo = 100f
+                stepSize = 1f
+                value = initial.toFloat()
+                contentDescription = label
+                DesktopCapsuleControls.styleCapsuleSlider(this)
+                addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                    override fun onStartTrackingTouch(slider: Slider) = Unit
+                    override fun onStopTrackingTouch(slider: Slider) {
+                        commitEdit(liveState.copy(cutout = (liveState.cutout ?: ImageCutout()).change(slider.value.toInt())))
+                    }
+                })
+            }
+            row.addView(slider, LinearLayout.LayoutParams(0, mediaDp(44), 1f))
+            addView(row)
+            return slider
+        }
+        toleranceSlider = adjustment("容差", 15) { copy(tolerance = it) }
+        featherSlider = adjustment("羽化", 10) { copy(feather = it) }
     }
 
     private fun outputTools() = mediaColumn(activity).apply {
@@ -408,7 +457,18 @@ class NativeImageViewerPanel(
         syncColor()
         ratios.sync(liveState.cropAspect)
         scaling.selectMediaItem(liveState.upscale - 1)
-        if (previewUpscale != liveState.upscale && canvasView.image != null) loadImage()
+        val cutout = liveState.cutout
+        toleranceSlider.value = (cutout?.tolerance ?: 15).toFloat()
+        featherSlider.value = (cutout?.feather ?: 10).toFloat()
+        formats.getChildAt(1).isEnabled = cutout == null
+        if (cutout != null) {
+            exportExtension = "png"
+            formats.selectMediaItem(0)
+        }
+        val changed = decodedEdit.cutout != cutout || cutout != null &&
+            (decodedEdit.crop != liveState.crop || decodedEdit.quarterTurns != liveState.quarterTurns ||
+                decodedEdit.flipHorizontal != liveState.flipHorizontal || decodedEdit.flipVertical != liveState.flipVertical)
+        if ((previewUpscale != liveState.upscale || changed) && canvasView.image != null) loadImage()
         updateControls(); refreshStatus()
     }
 
@@ -425,7 +485,9 @@ class NativeImageViewerPanel(
     private fun loadImage() {
         if (disposed) return
         val epoch = ++generation
-        val previewScale = liveState.upscale
+        val snapshot = liveState
+        decodedEdit = snapshot
+        val previewScale = snapshot.upscale
         previewUpscale = previewScale
         val targetWidth = max(canvasView.width, 512).coerceAtMost(4096)
         val targetHeight = max(canvasView.height, 512).coerceAtMost(4096)
@@ -453,7 +515,11 @@ class NativeImageViewerPanel(
                     ImageEditEngine.sharpenInterpolation(enlarged) { if (Thread.currentThread().isInterrupted) throw CancellationException() }
                     enlarged
                 } else bitmap
-                preview to info
+                if (snapshot.cutout == null) preview to info else try {
+                    ImageEditEngine.cutoutPreview(preview, info, snapshot) to info
+                } finally {
+                    preview.recycle()
+                }
             }
             main.post {
                 if (disposed || epoch != generation) { result.getOrNull()?.first?.recycle(); return@post }

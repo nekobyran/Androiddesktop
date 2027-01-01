@@ -7,22 +7,40 @@ import android.net.Uri
 import android.view.View
 import io.github.androiddesktop.BorderlessDesktopWindow
 
-/** In-process native drag carries the persistent source, never a staged cache copy. */
-data class DesktopFileDrag(
+data class DesktopFileDragItem(
     val path: String,
     val title: String,
-    /** 仅桌面已有文件引用携带；文件管理器等其它来源保持 null。 */
+    /** 仅已有桌面文件引用携带此标识。 */
     val desktopRecordId: String? = null,
-) {
+)
+
+/** In-process native drag carries persistent sources, never staged cache copies. */
+class DesktopFileDrag(items: List<DesktopFileDragItem>) {
+    constructor(path: String, title: String, desktopRecordId: String? = null) :
+        this(listOf(DesktopFileDragItem(path, title, desktopRecordId)))
+
+    val items = items.toList().also { require(it.isNotEmpty()) { "请选择要拖动的文件" } }
+    val path: String get() = items.first().path
+    val title: String get() = items.first().title
+    val desktopRecordId: String? get() = items.first().desktopRecordId
+
+    var sourcePanel: FileManagerPanel? = null
+        private set
     var sourceWindowId: Int? = null
         private set
 
     fun startFrom(view: View): Boolean {
         var ancestor: View? = view
-        while (ancestor != null && ancestor !is BorderlessDesktopWindow) ancestor = ancestor.parent as? View
+        sourcePanel = null
+        while (ancestor != null && ancestor !is BorderlessDesktopWindow) {
+            if (ancestor is FileManagerPanel && sourcePanel == null) sourcePanel = ancestor
+            ancestor = ancestor.parent as? View
+        }
         sourceWindowId = (ancestor as? BorderlessDesktopWindow)?.windowId
+        val clip = ClipData(ClipDescription(title, arrayOf(MIME_TYPE)), ClipData.Item(path))
+        for (index in 1 until items.size) clip.addItem(ClipData.Item(items[index].path))
         return view.startDragAndDrop(
-            ClipData(ClipDescription(title, arrayOf(MIME_TYPE)), ClipData.Item(path)),
+            clip,
             View.DragShadowBuilder(view),
             this,
             0,

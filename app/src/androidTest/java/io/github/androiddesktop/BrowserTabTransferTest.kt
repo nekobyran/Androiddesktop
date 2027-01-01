@@ -27,6 +27,59 @@ import java.util.concurrent.TimeUnit
 class BrowserTabTransferTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    private lateinit var previousSettings: DesktopCustomization
+
+    @org.junit.Before fun desktopTabs() {
+        val store = DesktopCustomizationStore(instrumentation.targetContext)
+        previousSettings = store.load()
+        store.save(store.load(DesktopDisplayMode.Desktop))
+    }
+
+    @org.junit.After fun restoreMode() {
+        DesktopCustomizationStore(instrumentation.targetContext).save(previousSettings)
+    }
+
+    @Test fun managedTabFollowsAndRedocksBeforeRelease() {
+        val store = DesktopCustomizationStore(instrumentation.targetContext)
+        val saved = store.load()
+        store.save(saved.copy(displayMode = DesktopDisplayMode.Desktop, windowMode = DesktopWindowMode.Freeform))
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                lateinit var source: AndroidDesktopBrowserPanel
+                scenario.onActivity {
+                    host = it.widgetOwner
+                    host.addWindow(host.browserApp(), DisplayMode.PlaceholderSurface, "验收浏览器标签", allowDuplicate = true)
+                    source = host.browserPanels.values.last()
+                }
+                val shell = shellView(source)
+                awaitShell(shell)
+                val before = tabIds(shell)
+                val page = activePage(source)
+                fun floating(): Boolean {
+                    var found = false
+                    instrumentation.runOnMainSync {
+                        val layer = host.windowLayer
+                        found = (0 until layer.childCount).any { layer.getChildAt(it).contentDescription == "正在拖动标签窗口" }
+                    }
+                    return found
+                }
+                val gesture = tabGesture(shell, 0)
+                sendGesture(shell, gesture, MotionEvent.ACTION_DOWN, 0f, 0f, InputDevice.SOURCE_TOUCHSCREEN)
+                await("pointer captured") { js(shell, "browserDrag !== null") == "true" }
+                sendGesture(shell, gesture, MotionEvent.ACTION_MOVE, 0f, 96f, InputDevice.SOURCE_TOUCHSCREEN)
+                await("floating browser") { floating() }
+                sendGesture(shell, gesture, MotionEvent.ACTION_MOVE, 0f, 0f, InputDevice.SOURCE_TOUCHSCREEN)
+                await("return to strip") { !floating() }
+                sendGesture(shell, gesture, MotionEvent.ACTION_UP, 0f, 0f, InputDevice.SOURCE_TOUCHSCREEN)
+                assertSame(page, activePage(source))
+                assertEquals(before, tabIds(shell))
+            }
+        } finally {
+            store.save(saved)
+        }
+    }
+
     @Test fun dragPreservesDomAndFormAfterSourceDisposal() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var source: AndroidDesktopBrowserPanel
@@ -232,23 +285,43 @@ class BrowserTabTransferTest {
     private data class Gesture(val downTime: Long, val x: Float, val y: Float, val scale: Float)
 
     private fun tabGesture(shell: WebView, index: Int): Gesture {
+        await("visible tab $index") {
+            js(shell, "document.querySelectorAll('[role=tab]')[$index]?.offsetWidth > 0") == "true"
+        }
         val rect = JSONObject(jsonString(js(shell, "(()=>{const r=document.querySelectorAll('[role=tab]')[" + index + "].getBoundingClientRect();return JSON.stringify({x:r.left+Math.min(25,r.width/3),y:r.top+r.height/2,w:window.innerWidth})})()")))
         val scale = shell.width.toFloat() / rect.getDouble("w").toFloat()
         return Gesture(SystemClock.uptimeMillis(), rect.getDouble("x").toFloat() * scale, rect.getDouble("y").toFloat() * scale, scale)
     }
     private fun sendGesture(shell: WebView, gesture: Gesture, action: Int, dx: Float, dy: Float, source: Int = InputDevice.SOURCE_MOUSE) {
         instrumentation.runOnMainSync {
-            val event = MotionEvent.obtain(gesture.downTime, SystemClock.uptimeMillis(), action, gesture.x + dx * gesture.scale, gesture.y + dy * gesture.scale, 0)
-            event.source = source
+            val mouse = source == InputDevice.SOURCE_MOUSE
+            val pointer = MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = if (mouse) MotionEvent.TOOL_TYPE_MOUSE else MotionEvent.TOOL_TYPE_FINGER
+            }
+            val point = MotionEvent.PointerCoords().apply {
+                x = gesture.x + dx * gesture.scale
+                y = gesture.y + dy * gesture.scale
+                pressure = 1f
+                size = 1f
+            }
+            val held = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL
+            val event = MotionEvent.obtain(gesture.downTime, SystemClock.uptimeMillis(), action,
+                1, arrayOf(pointer), arrayOf(point), 0, if (mouse && held) MotionEvent.BUTTON_PRIMARY else 0,
+                1f, 1f, 0, 0, source, 0)
             shell.dispatchTouchEvent(event)
             event.recycle()
         }
     }
     private fun dragTab(shell: WebView, index: Int, dx: Float, dy: Float) {
         val gesture = tabGesture(shell, index)
-        sendGesture(shell, gesture, MotionEvent.ACTION_DOWN, 0f, 0f)
-        sendGesture(shell, gesture, MotionEvent.ACTION_MOVE, dx, dy)
-        sendGesture(shell, gesture, MotionEvent.ACTION_UP, dx, dy)
+        val input = InputDevice.SOURCE_TOUCHSCREEN
+        sendGesture(shell, gesture, MotionEvent.ACTION_DOWN, 0f, 0f, input)
+        await("tab press") { js(shell, "browserDrag !== null") == "true" }
+        if (dy == 0f) SystemClock.sleep(380L)
+        sendGesture(shell, gesture, MotionEvent.ACTION_MOVE, dx, dy, input)
+        await("tab motion") { js(shell, "browserDrag?.dragging === true") == "true" }
+        sendGesture(shell, gesture, MotionEvent.ACTION_UP, dx, dy, input)
     }
     private fun shellView(panel: AndroidDesktopBrowserPanel): WebView {
         val host = panel.javaClass.getDeclaredField("shell").apply { isAccessible = true }.get(panel)

@@ -1,7 +1,7 @@
 package io.github.androiddesktop
 
 import io.github.androiddesktop.KotlinDesignActionMenu.Item
-import io.github.androiddesktop.files.ArchiveDialogs
+import io.github.androiddesktop.files.ArchiveLaunch
 import io.github.androiddesktop.files.creationItems
 import io.github.androiddesktop.files.showNewFileDialog
 import java.io.File
@@ -10,13 +10,6 @@ import java.io.File
 internal class DesktopFileActions(private val desktop: MainActivity.DesktopHost) {
     private val activity get() = desktop.hostActivity
     private val controller get() = desktop.fileManagerController
-    private val archiveDialogs = lazy {
-        ArchiveDialogs(
-            activity, controller, activity, desktop::openFileDocument,
-            onChanged = { controller.directoryChanged(controller.desktopRoot.path) },
-            onError = { _, error -> desktop.showDesktopFileError(error) },
-        )
-    }
 
     fun installMenu() {
         desktop.desktopLayer.setOnContextClickListener {
@@ -70,16 +63,55 @@ internal class DesktopFileActions(private val desktop: MainActivity.DesktopHost)
             Item(321, "应用快捷方式", groupId = 1, iconRes = R.drawable.ic_apps_24) {
                 desktop.desktopItemHost.addAppToDesktop()
             },
+            Item(323, "已固定的快捷方式", groupId = 1, iconRes = R.drawable.ic_apps_24) { showPinned() },
             Item(322, "桌面组件", groupId = 1, iconRes = R.drawable.ic_view_grid_24, onInvoke = desktop::showMobileWidgetPicker),
         ),
     )
 
-    fun archive(paths: List<String>) {
+    private fun showPinned() {
+        if (android.os.Build.VERSION.SDK_INT < 26 || !desktop.pinnedShortcutStore.hasPermission()) {
+            DesktopFeedback.show(desktop.rootLayer, "设为系统默认桌面后，可接收应用发送的固定快捷方式", true)
+            return
+        }
+        desktop.launcherExecutor.execute {
+            val result = runCatching { desktop.pinnedShortcutStore.pinnedApps() }
+            activity.runOnUiThread {
+                if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
+                val apps = result.getOrElse {
+                    DesktopFeedback.show(desktop.rootLayer, "读取快捷方式失败 · ${it.message}", true)
+                    return@runOnUiThread
+                }
+                val existing = desktop.desktopItemStore.load()
+                val choices = apps.filterNot { app ->
+                    existing.any { it.packageName == app.packageName && it.userId == app.userId }
+                }
+                if (choices.isEmpty()) {
+                    DesktopFeedback.show(desktop.rootLayer, "当前桌面没有待添加的固定快捷方式")
+                    return@runOnUiThread
+                }
+                activity.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+                    title = "已固定的快捷方式",
+                    items = choices.map { app ->
+                        DesktopMaterialDialogItem(app.label, onClick = {
+                            val cell = desktop.desktopItemHost.firstFreeDesktopCell()
+                            if (cell == null) DesktopFeedback.show(desktop.rootLayer, R.string.desktop_grid_full)
+                            else {
+                                desktop.desktopItemStore.addApp(app, null, cell.first, cell.second)
+                                desktop.desktopItemHost.refresh()
+                            }
+                        })
+                    },
+                ))
+            }
+        }
+    }
+
+    fun archive(paths: List<String>, mode: io.github.androiddesktop.files.ArchiveMode = io.github.androiddesktop.files.ArchiveMode.Pack) {
         controller.desktopArchiveSources(paths) { result ->
             if (activity.isDestroyed || activity.isFinishing) return@desktopArchiveSources
             result.onSuccess { entries ->
                 val selected = if (paths.isEmpty()) emptyList() else entries.map { it.path }
-                archiveDialogs.value.create(controller.desktopRoot.path, entries, selected, ::addReference)
+                activity.openCompression(ArchiveLaunch(controller.desktopRoot.path, selected, mode = mode, onCreated = ::addReference))
             }.onFailure(desktop::showDesktopFileError)
         }
     }
@@ -89,9 +121,5 @@ internal class DesktopFileActions(private val desktop: MainActivity.DesktopHost)
         if (!desktop.desktopItemHost.addFileReference(file.path, file.name)) {
             DesktopFeedback.show(desktop.rootLayer, "桌面已满，文件已保存到应用文档／桌面", longDuration = true)
         }
-    }
-
-    fun dispose() {
-        if (archiveDialogs.isInitialized()) archiveDialogs.value.dispose()
     }
 }

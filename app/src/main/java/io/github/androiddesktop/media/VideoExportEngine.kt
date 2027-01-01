@@ -93,7 +93,7 @@ object VideoExportEngine {
                             require(kotlin.math.abs(verified.durationUs - job.project.durationUs) <= tolerance) {
                                 "编码器输出时长 ${verified.durationUs} 微秒，剪辑时间线为 ${job.project.durationUs} 微秒"
                             }
-                            require(job.project.clips.none { it.hasAudio } || (verified.hasAudio && verified.audioSamples > 0)) {
+                            require(job.project.clips.none { it.hasAudio && !it.muted } || (verified.hasAudio && verified.audioSamples > 0)) {
                                 "导出文件缺少有效音轨"
                             }
                             commit(job, temporary, destination)

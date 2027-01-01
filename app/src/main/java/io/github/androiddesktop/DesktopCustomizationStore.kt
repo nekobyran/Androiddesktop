@@ -214,6 +214,9 @@ data class PanelAppearance(
         (255 * localPercent.coerceIn(0, 100) * backgroundOpacity.coerceIn(0, 100) + 5000) / 10000
 }
 
+internal val DesktopCustomization.useStartupBlur: Boolean
+    get() = surfaces.blurEnabled && surfaces.globalBlurAll && launchBackgroundBlur
+
 data class DesktopCustomization(
     val displayMode: DesktopDisplayMode = DesktopDisplayMode.Android,
     val interfaceLanguage: DesktopLanguage = DesktopLanguage.Chinese,
@@ -350,8 +353,13 @@ data class DesktopCustomization(
     val workbenchEnabled: Boolean = true,
     val dockEnabled: Boolean = false,
     val mobileDockEnabled: Boolean = true,
+    val mobileFileSplit: Boolean = false,
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
+    val appIconShape: AppIconShape = AppIconShape.Circle,
+    val menuRadiusDp: Int = 8,
+    val windowRadiusDp: Int = 16,
+    val launchBackgroundBlur: Boolean = true,
     val monochromeIcons: Boolean = false,
     val contentOnlyIcons: Boolean = false,
     val iconTheme: String = "",
@@ -575,7 +583,13 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, DesktopCustomization.Default.dockEnabled),
         mobileDockEnabled = prefs.getBoolean(PREF_MOBILE_DOCK_ENABLED, DesktopCustomization.Default.mobileDockEnabled),
+        mobileFileSplit = prefs.getBoolean(PREF_MOBILE_FILE_SPLIT, DesktopCustomization.Default.mobileFileSplit),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
+        appIconShape = AppIconShape.entries.firstOrNull { it.name == prefs.getString("appIconShape", null) }
+            ?: AppIconShape.Circle,
+        windowRadiusDp = prefs.getInt("windowRadiusDp", 16).coerceIn(0, 40),
+        launchBackgroundBlur = prefs.getBoolean("launchBackgroundBlur", true),
+        menuRadiusDp = prefs.getInt("menuRadiusDp", 8).coerceIn(0, 32),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         contentOnlyIcons = prefs.getBoolean(PREF_CONTENT_ONLY_ICONS, false),
         iconTheme = prefs.getString(PREF_ICON_THEME, "").orEmpty(),
@@ -819,7 +833,12 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_DOCK_ENABLED, value.dockEnabled)
             .putBoolean(PREF_MOBILE_DOCK_ENABLED, value.mobileDockEnabled)
+            .putBoolean(PREF_MOBILE_FILE_SPLIT, value.mobileFileSplit)
             .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
+            .putString("appIconShape", value.appIconShape.name)
+            .putInt("windowRadiusDp", value.windowRadiusDp)
+            .putBoolean("launchBackgroundBlur", value.launchBackgroundBlur)
+            .putInt("menuRadiusDp", value.menuRadiusDp)
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
             .putBoolean(PREF_CONTENT_ONLY_ICONS, value.contentOnlyIcons)
             .putString(PREF_ICON_THEME, value.iconTheme)
@@ -1174,6 +1193,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
         const val PREF_DOCK_ENABLED = "dock_enabled"
         const val PREF_MOBILE_DOCK_ENABLED = "mobile_dock_enabled"
+        const val PREF_MOBILE_FILE_SPLIT = "mobile_file_split"
         const val PREF_DESKTOP_CARDS_ENABLED = "desktop_cards_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
         const val PREF_CONTENT_ONLY_ICONS = "content_only_icons"

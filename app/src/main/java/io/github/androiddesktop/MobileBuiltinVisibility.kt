@@ -7,11 +7,17 @@ internal class MobileBuiltinVisibility(context: Context) {
     private val preferences = context.getSharedPreferences("androiddesktop.mobile_apps", Context.MODE_PRIVATE)
     private val defaults = setOf(
         STAGE_PACKAGE,
+        ARCHIVE_PACKAGE,
         "io.github.androiddesktop.internal.settings",
         "io.github.androiddesktop.internal.nekoagent",
     )
 
     init {
+        if (!preferences.contains("archiveIntroduced")) {
+            val editor = preferences.edit().putBoolean("archiveIntroduced", true)
+            preferences.getStringSet("visible", null)?.let { editor.putStringSet("visible", it + ARCHIVE_PACKAGE) }
+            editor.apply()
+        }
         if (!preferences.contains("stageIntroduced")) {
             val visible = preferences.getStringSet("visible", null)
             val editor = preferences.edit()

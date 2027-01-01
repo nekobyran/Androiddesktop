@@ -19,10 +19,11 @@ import kotlin.math.sin
 
 /** Real native AVC/AAC fixtures, following the public Grafika EncodeAndMux pattern. */
 internal object VideoEditorFixture {
-    fun create(file: File, blue: Boolean = false, width: Int = 320, height: Int = 180) {
+    fun create(file: File, blue: Boolean = false, width: Int = 320, height: Int = 180, whiteRightHalf: Boolean = false) {
         val video = File(file.parentFile, file.nameWithoutExtension + "-video.mp4")
         val audio = File(file.parentFile, file.nameWithoutExtension + "-audio.m4a")
-        video(video, blue, width, height); audio(audio)
+        video(video, blue, width, height, whiteRightHalf)
+        audio(audio)
         val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         val sources = listOf(video, audio).map { source -> MediaExtractor().apply { setDataSource(source.path) } }
         var started = false
@@ -48,7 +49,7 @@ internal object VideoEditorFixture {
         }
     }
 
-    private fun video(file: File, blue: Boolean, width: Int, height: Int) {
+    private fun video(file: File, blue: Boolean, width: Int, height: Int, whiteRightHalf: Boolean) {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, 700000)
@@ -84,7 +85,8 @@ internal object VideoEditorFixture {
             EglSurface(input).use { egl ->
                 for (frame in 0 until 60) {
                     drain(false)
-                    egl.draw(if (blue) Color.BLUE else if (frame < 30) Color.RED else Color.GREEN, frame, width, height)
+                    egl.draw(if (blue) Color.BLUE else if (frame < 30) Color.RED else Color.GREEN,
+                        frame, width, height, whiteRightHalf)
                     drain(false)
                 }
                 encoder.signalEndOfInputStream(); drain(true)
@@ -161,10 +163,17 @@ internal object VideoEditorFixture {
             surface = EGL14.eglCreateWindowSurface(display, config, input, intArrayOf(EGL14.EGL_NONE), 0)
             check(EGL14.eglMakeCurrent(display, surface, surface, context))
         }
-        fun draw(color: Int, frame: Int, width: Int, height: Int) {
+        fun draw(color: Int, frame: Int, width: Int, height: Int, whiteRightHalf: Boolean) {
             GLES20.glViewport(0, 0, width, height)
             GLES20.glClearColor(Color.red(color) / 255f, Color.green(color) / 255f, Color.blue(color) / 255f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            if (whiteRightHalf) {
+                GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+                GLES20.glScissor(width / 2, 0, width / 2, height)
+                GLES20.glClearColor(1f, 1f, 1f, 1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+            }
             check(EGLExt.eglPresentationTimeANDROID(display, surface, frame * 1000000000L / 30))
             check(EGL14.eglSwapBuffers(display, surface))
         }

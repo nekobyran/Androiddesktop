@@ -42,4 +42,9 @@
 
         <item name="android:windowNoTitle">true</item>
     </style>
+    <style name="DesktopLaunchTheme" parent="AppTheme">
+        <item name="android:windowBackground">@drawable/desktop_starting_window</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/md_theme_primaryContainer</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/androiddesktop_app_icon</item>
+    </style>
 </resources>
