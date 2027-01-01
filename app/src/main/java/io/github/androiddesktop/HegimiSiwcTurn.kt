@@ -50,8 +50,11 @@ internal class HegimiSiwcTurn(
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 val tools = if (imageInspection) JSONArray() else toolDefinitions()
                 val allowedTools = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
-                val request = JSONObject().put("model", config.model).put("instructions", instructions)
-                    .put("input", input).put("store", responseSpec.getBoolean("store"))
+                val live=controls?.live?.takeUnless { imageInspection }?.read()
+                val outgoing=live?.prepend(input) { message("user",it,emptyList()) } ?: input
+                val request = JSONObject().put("model", config.model)
+                    .put("instructions",listOfNotNull(instructions,live?.system).joinToString("\n\n"))
+                    .put("input", outgoing).put("store", responseSpec.getBoolean("store"))
                     .put("stream", responseSpec.getBoolean("stream"))
                     .put("include", JSONArray().put("reasoning.encrypted_content"))
                 if (config.reasoningEffort.isNotEmpty())
@@ -67,7 +70,7 @@ internal class HegimiSiwcTurn(
                 account.clearResponseError()
                 response.optJSONObject("usage")?.let { usage ->
                     val used = (usage.opt("total_tokens") as? Number)?.toLong()
-                    if (used != null) onUsage(AgentEngine.ContextUsage(used))
+                    if (used != null) onUsage(AgentEngine.ContextUsage(used, breakdown=HegimiTurnStats.breakdown(usage)))
                 }
                 val output = response.getJSONArray("output")
                 val calls = ArrayList<JSONObject>()
@@ -218,6 +221,7 @@ internal class HegimiSiwcTurn(
             conn.inputStream.readHegimiEvents { data ->
                 val event = JSONObject(data)
                 when (event.optString("type")) {
+                    "codex.rate_limits" -> account.updateUsageEvent(conn, event)
                     "response.output_text.delta" -> {
                         val delta = event.getString("delta")
                         if (delta.isNotEmpty()) forward(AgentEngine.Step("assistant_delta", delta))

@@ -44,6 +44,7 @@ internal class HegimiTurnControls {
         }
     }
 
+    var live: HegimiLiveInstructions? = null
     private val inbox = LinkedBlockingDeque<String>()
     private val reset = AtomicBoolean()
     @Volatile var usage: AgentEngine.ContextUsage? = null

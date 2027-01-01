@@ -81,8 +81,11 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
             }
             layer.bind(target, id, args)
             layer.bringToFront()
-            val delay = if (args.optString("action") == "swipe")
-                760L + args.optLong("duration_ms", 300L).coerceIn(180L, 2000L) else 1_200L
+            val delay = when(args.optString("action")) {
+                "observe","tabs" -> 0L
+                "swipe" -> 380L + args.optLong("duration_ms",300L).coerceIn(180L,2000L)
+                else -> 550L
+            }
             layer.postDelayed({
                 permitted.complete(current() && layers[session] === layer &&
                     (target == null || target.isAttachedToWindow && workspace.operationTarget(id) === target))

@@ -449,6 +449,12 @@ private fun MainActivity.DesktopHost.buildColumnView(
             HegimiDesktopSettings.attach(this@buildColumnView)
             // 需求 19：NEKO AGENT 智能体应用（工具链复用终端命令总线）。
             val panel = NekoAgentPanel(
+                openConversation = { thread ->
+                    val before = agentPanels.keys.toSet()
+                    addWindow(agentApp(), DisplayMode.PlaceholderSurface, "独立对话窗口", allowDuplicate = true)
+                    val opened = agentPanels.entries.firstOrNull { it.key !in before }?.value
+                    checkNotNull(opened) { "无法创建独立的对话窗口" }.openThread(thread)
+                },
                 context = this,
                 bus = shellCommandBus,
                 configStore = NekoAgentConfigStore(this),

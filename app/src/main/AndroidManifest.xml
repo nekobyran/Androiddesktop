@@ -6,6 +6,7 @@
     <uses-sdk tools:overrideLibrary="cn.paperfly.workbench" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
         <intent><action android:name="org.adw.launcher.THEMES" /></intent>
         <intent><action android:name="com.novalauncher.THEME" /></intent>

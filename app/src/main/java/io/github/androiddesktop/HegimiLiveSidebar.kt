@@ -15,6 +15,7 @@ internal class HegimiLiveSidebar(
     private val activeSession: () -> String,
     private val enabled: (String) -> Boolean,
     private val emit: (JSONObject) -> Unit,
+    private val openSelection:(String,android.net.Uri,String)->Unit,
 ) {
     private val frames = Executors.newSingleThreadExecutor { Thread(it,"hegimi-display-preview").apply { isDaemon = true } }
     private var mounted: View? = null
@@ -82,7 +83,7 @@ internal class HegimiLiveSidebar(
             index < 0 -> {
                 if (!enabled(HegimiWorkspacePlugins.FILES)) return
                 val activity = host.context as? MainActivity ?: return
-                files ?: activity.agentFilePanel {
+                files ?: activity.agentFilePanel({ file,title -> openSelection(id,android.net.Uri.fromFile(file),title) }) {
                     hide()
                     files?.dispose()
                     files = null

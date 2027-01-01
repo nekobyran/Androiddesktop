@@ -9,7 +9,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -180,10 +179,12 @@ internal class HegimiIdeTools(
                     ShellCommandResult(true, source)
                 }
                 "ide_write_file" -> {
-                    val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_TRUNC
-                    withSource(checkNotNull(file), flags) { fd ->
-                        FileOutputStream(fd).use { it.write(checkNotNull(content).toByteArray()) }
-                    }
+                    val write = JSONObject().put("path", checkNotNull(file).relativeTo(project).path)
+                        .put("content", checkNotNull(content))
+                    val receipt = JSONObject(HegimiCodexFilesNative.edit(project.path, "__ide_write", write, sessionId))
+                    response.put("changed", receipt.getJSONArray("changed"))
+                    if (!receipt.getBoolean("ok")) return response.put("ok", false)
+                        .put("error", receipt.optString("error")).toString()
                     ShellCommandResult(true, "已保存文件")
                 }
                 "ide_build" -> {

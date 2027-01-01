@@ -43,6 +43,8 @@ internal object HegimiCompatibleTurn {
                 )
             )
         }
+        val live = request.extensionTools?.controls()?.live?.takeUnless { request.imageInspection }
+        val slot = messages.length()
         val instructionCount = messages.length()
         request.history.filter { it.role == "user" || it.role == "assistant" }.forEach {
             val previousImages = if (config.imageInput && it.role == "user") it.images else emptyList()
@@ -63,7 +65,16 @@ internal object HegimiCompatibleTurn {
             }
             controls?.drain()?.forEach { messages.put(JSONObject().put("role","user").put("content",it)) }
             round++
-            val response = runCatching { postChat(messages, request, toolsEnabled = !request.imageInspection) }
+            val outgoing = if(live==null) messages else {
+                val current=live.read()
+                val joined=JSONArray()
+                for(i in 0 until slot)joined.put(messages.get(i))
+                if(current.system.isNotBlank())joined.put(JSONObject().put("role","system").put("content",current.system))
+                if(current.context.isNotBlank())joined.put(JSONObject().put("role","user").put("content",current.context))
+                for(i in slot until messages.length())joined.put(messages.get(i))
+                joined
+            }
+            val response = runCatching { postChat(outgoing, request, toolsEnabled = !request.imageInspection) }
                 .getOrElse { return Result("", steps, "请求失败：${it.message}") }
             checkActive()
             val message = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
@@ -174,23 +185,7 @@ internal object HegimiCompatibleTurn {
                 pendingImages = imagesForNextRound
             }
         }
-        // 轮数用完但任务可能已经做完：再要一次「不带工具」的收尾，避免长任务停在半截。
-        val wrapUp = runCatching { postChat(messages, request, toolsEnabled = false) }.getOrElse {
-            return Result("", steps, "无法获取本轮总结，" + it.message)
-        }
-        if (wrapUp.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") != null && pendingImages.isNotEmpty()) {
-            val viewed = Step("image_views", "查看了 ${pendingImages.size} 张图片", images = pendingImages)
-            steps.add(viewed); request.emit(viewed)
-        }
-        val summary = wrapUp.optJSONArray("choices")?.optJSONObject(0)
-            ?.optJSONObject("message")?.optString("content", "").orEmpty()
-        if (summary.isNotBlank()) {
-            val step = Step("assistant", summary, model = config.model)
-            steps.add(step)
-            request.emit(step)
-            return Result(summary, steps)
-        }
-        return Result("（已达到最大工具轮数）", steps)
+        return Result("已达到设置的工具轮数上限，执行结果见上方工具记录。", steps)
     }
 
     private fun userContent(text: String, images: List<ImageView>): Any {
@@ -243,7 +238,7 @@ internal object HegimiCompatibleTurn {
         }
         val usage = response.optJSONObject("usage")
         val used = usage?.opt("total_tokens") as? Number
-        if (used != null) request.onUsage(ContextUsage(used.toLong()))
+        if (used != null) request.onUsage(ContextUsage(used.toLong(), breakdown=usage?.let(HegimiTurnStats::breakdown)))
         return response
     }
 

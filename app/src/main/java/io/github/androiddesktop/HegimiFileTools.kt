@@ -44,6 +44,12 @@ internal class HegimiFileTools(
 
     private fun render(result: JSONObject, page: Int): JSONObject =
         ParcelFileDescriptor.adoptFd(result.getInt("fd")).use { descriptor ->
+            val file=File(result.getString("path"))
+            if (io.github.androiddesktop.browser.BrowserLocalPage.matches(file.name)) {
+                require(page==0) { "HTML 文档不支持分页" }
+                return@use JSONObject().put("kind","html").put("title",file.name).put("pages",1)
+                    .put("address",Uri.fromFile(file).toString())
+            }
             val source = Uri.fromFile(File("/proc/self/fd/${descriptor.fd}"))
             preview.read(source, File(result.getString("path")).name, page)
         }
@@ -58,6 +64,7 @@ internal class HegimiFileTools(
                 fields.put(extra, text(if (extra == "new_name") "不含路径的新文件名" else "同一根目录内的完整目标文件路径，父目录须已存在"))
                 required.put(extra)
             }
+            if (name == "files_open") fields.put("display", text("sidebar 在侧栏显示，background 仅在后台选取并登记，不显示窗口").put("enum",JSONArray(listOf("sidebar","background"))))
             if (name == "files_open") fields.put("page", JSONObject().put("type", "integer")
                 .put("minimum", 0).put("description", "PDF 页码，从 0 开始"))
             val schema = JSONObject().put("type", "object").put("properties", fields)
@@ -66,7 +73,7 @@ internal class HegimiFileTools(
                 .put("name", name).put("description", description).put("parameters", schema)))
         }
         tool("files_stat", "查看项目文件或目录的名称、大小、修改时间与只读标记。")
-        tool("files_open", "在当前会话工作区打开文本、图片或 PDF 预览。")
+        tool("files_open", "选择当前项目的文件。可在侧栏打开 HTML、文本、图片、PDF，也可用 display=background 无窗口选取。")
         tool("files_create_directory", "按 path 创建单层目录，不覆盖已有条目。")
         tool("files_copy_file", "复制普通文件到尚不存在的目标文件。", "destination")
         tool("files_move", "在同一项目中无覆盖移动普通文件，不支持跨文件系统。", "destination")
@@ -114,9 +121,13 @@ internal class HegimiFileTools(
                 }
                 value.toInt()
             } else 0
+            require(args.optString("display","sidebar") in setOf("background","sidebar")) { "显示方式无效" }
             val result = JSONObject(HegimiFileToolsNative.invoke(root, name, details.toString()))
-            val data = render(result, page)
             val file = File(result.getString("path"))
+            val background=args.optString("display")=="background"
+            val data = if(background) ParcelFileDescriptor.adoptFd(result.getInt("fd")).use {
+                JSONObject().put("kind","reference").put("pages",1).put("title",file.name)
+            } else render(result, page)
             val task = FutureTask {
                 active()
                 val kind = data.getString("kind")
@@ -125,9 +136,9 @@ internal class HegimiFileTools(
                     .appendQueryParameter("root", root).build()
                 val id = workspace.document(sessionId, ref, file.name, kind, pages)
                 publish(data.put("event", "workspace-file").put("sessionId", sessionId)
-                    .put("artifactId", id).put("show", true))
+                    .put("artifactId", id).put("show", !background))
                 JSONObject().put("ok", true).put("artifactId", id).put("kind", kind)
-                    .put("page", page).put("pages", pages).put("path", file.path).toString()
+                    .put("page", page).put("pages", pages).put("path", file.path).put("display",if(background)"background" else "sidebar").toString()
             }
             check(main.post(task)) { "无法访问工作区" }
             try {

@@ -12,7 +12,7 @@ const pages = [
   ] },
   { title: "工作区", items: [
     { id: "skills", title: "能力", icon: "book", terms: "工具 插件 MCP 技能库 安装 启用 停用 试用 skills" },
-    { id: "personalization", title: "个性化", icon: "compose", terms: "AGENT.md 人格 提示词 主代理 子代理 profile agent subagent" },
+    { id: "personalization", title: "个性化", icon: "compose", terms: "AGENT.md 人格 提示词 主代理 子代理 子智能体 模板 默认模型 档位 profile agent subagent" },
     { id: "memory", title: "项目记忆", icon: "book", terms: "记忆 偏好 清空 memory" },
     { id: "archive", title: "已归档的聊天", icon: "archive", terms: "归档 恢复 聊天 archive" },
   ] },
@@ -168,7 +168,7 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
       if (!width || !height) return;
       shell.style.width=width+"px";
       shell.style.height=height+"px";
-      shell.toggleAttribute("data-compact",width<=680);
+      shell.toggleAttribute("data-compact",width<=545);
       shell.toggleAttribute("data-tight",width<=440 || height<=420);
     }
     window.addEventListener("resize",fitSettings);

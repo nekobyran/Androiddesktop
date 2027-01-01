@@ -211,7 +211,7 @@ export function optionsPage(ui, toggle, usageText) {
     group("上下文", row("上下文长度", "留空默认 524,288 Token，模型上限更小时按模型上限。", context),
       presets, hint, row("预留 Token", "为指令、工具和回复预留空间，留空不额外扣减。", reserve),
       row("历史轮数", "最多保留 100 轮。留空按上下文长度裁剪。", turns)),
-    group("执行", row("工具轮数", "默认 0 或留空时自动运行，直到任务完成或手动停止。填写正整数可限制每次请求的工具轮数。", rounds)),
+    group("执行", row("工具轮数", "默认 0 或留空时自动运行，直到任务完成或手动停止。填写正整数到达上限后停止，保留工具结果，不再追加总结请求。", rounds)),
     row("按连接和模型保存", "", reset, save));
   const empty = row("请先选择模型", "连接供应商并启用模型后可设置。", button("模型管理", () => selectPage("models")));
   body.append(empty, pane);
@@ -308,7 +308,18 @@ export function installQuota({$,make,button,send,getState}) {
     let remaining;
     if (config.chatgpt || config.providerId==="official-codex-cli") {
       const windows = [];
-      for (const item of (config.providerId==="official-codex-cli"?codexCli:chatgpt)?.windows || []) {
+      const account=config.providerId==="official-codex-cli"?codexCli:chatgpt;
+      const credits=account?.credits;
+      const balance=credits?.balance;
+      const updated=account?.quotaUpdatedAt;
+      detail=[config.providerId==="official-codex-cli"?"Codex 账号服务":"ChatGPT 账号服务或模型响应",
+        account?.quotaMessage,account?.quotaLoading?"正在刷新额度":"",
+        updated?new Date(updated*1000).toLocaleString():""].filter(Boolean).join(" · ");
+      if(credits?.unlimited || credits?.kind==="unlimited")summary="额度不限";
+      else if(balance!=null && balance!=="")summary="可用余额 "+balance;
+      else if(account?.quotaLoading)summary="正在刷新额度…";
+      else if(account?.quotaMessage)summary=account.quotaMessage;
+      for (const item of account?.windows || []) {
         const value = Number.isFinite(item.remaining) ? item.remaining :
           Number.isFinite(item.used) ? 100 - item.used : null;
         if (value === null || value < 0 || value > 100) continue;
@@ -316,6 +327,8 @@ export function installQuota({$,make,button,send,getState}) {
         windows.push([windowLabel(item),Number(value.toFixed(1))+"%"].filter(Boolean).join(" "));
       }
       if (windows.length) summary = "剩余 " + windows.join(" · ");
+      if(!windows.length && config.providerId==="official-codex-cli" && account?.message)detail=account.message;
+      if(windows.length)detail=[...windows,detail].filter(Boolean).join(" · ");
     } else if (config.connected && quota) {
       summary = quota.label || summary;
       detail = quota.detail || "";

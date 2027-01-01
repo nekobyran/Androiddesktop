@@ -48,7 +48,7 @@ internal class HegimiCodexAgents {
         "interrupt_agent" to "中断直属子代理当前轮次，不关闭会话，返回原状态。",
         "list_agents" to "列出当前根会话与可用直属子代理的状态。path_prefix 接受相对任务名或完整路径，不带结尾斜线。",
         "send_input" to "向直属子代理提交任务。忙碌时排队，interrupt 为 true 时中断当前任务并立即处理。",
-        "wait_agent" to "传 ids 等待指定直属子代理，省略 ids 等待子代理活动。超时不停止任务。",
+        "wait_agent" to "传 targets 等待指定直属子代理，也接受旧参数 ids。省略列表时等待子代理活动。超时不停止任务。",
         "close_agent" to "停止并关闭直属子代理，保留对话记录。",
         "resume_agent" to "重新开放已关闭的直属子代理，使用 send_input 继续对话。",
     )
@@ -113,6 +113,7 @@ internal class HegimiCodexAgents {
                     field("interrupt", "boolean")
                 }
                 "wait_agent" -> {
+                    field("targets","array").put("minItems",1).put("items",JSONObject().put("type","string"))
                     field("ids", "array").put("minItems", 1)
                         .put("items", JSONObject().put("type", "string"))
                     field("timeout_ms", "integer").put("minimum", 1)
@@ -286,7 +287,8 @@ internal class HegimiCodexAgents {
         try {
             require(parentId.isNotBlank() && handles(name)) { "无效的子代理调用" }
             if (name == "wait_agent") {
-                if (!args.has("ids")) {
+                require(!args.has("ids") || !args.has("targets")) { "请只提供 targets 或 ids" }
+                if (!args.has("ids") && !args.has("targets")) {
                     require(args.keys().asSequence().all { it == "timeout_ms" }) { "v2 等待仅接受 timeout_ms" }
                     val raw = if (args.isNull("timeout_ms")) 30_000L else args.opt("timeout_ms")
                     require(raw is Number && raw.toDouble() == raw.toLong().toDouble() && raw.toLong() <= 3_600_000L) {
@@ -314,8 +316,8 @@ internal class HegimiCodexAgents {
                         Thread.sleep(minOf(100L, left))
                     }
                 }
-                val ids = args.optJSONArray("ids")
-                require(ids != null && ids.length() > 0) { "ids 必须是非空数组" }
+                val ids = args.optJSONArray("targets") ?: args.optJSONArray("ids")
+                require(ids != null && ids.length() > 0) { "targets 必须是非空数组" }
                 val targets = (0 until ids.length()).map { nonempty(ids.opt(it), "id") }.distinct()
                 val timeout = if (args.isNull("timeout_ms")) 30_000L else {
                     val ms = args.opt("timeout_ms")

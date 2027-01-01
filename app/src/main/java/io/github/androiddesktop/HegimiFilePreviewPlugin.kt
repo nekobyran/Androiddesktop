@@ -264,7 +264,7 @@ internal class HegimiFilePreviewPlugin(context: Context) {
 
     companion object {
         /** Suffixes accepted by the shared officeFilePicker and this preview adapter. */
-        val extensions: Set<String> = BuiltinMediaKind.Text.extensions + BuiltinMediaKind.Image.extensions + "pdf"
+        val extensions: Set<String> = BuiltinMediaKind.Text.extensions + BuiltinMediaKind.Image.extensions + setOf("pdf","html","htm","xhtml")
 
         private const val MAX_TEXT_BYTES = 128 * 1024
         private const val MAX_IMAGE_BYTES = 16 * 1024 * 1024

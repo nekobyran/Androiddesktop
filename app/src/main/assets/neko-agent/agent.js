@@ -1,5 +1,8 @@
 import { installAdd, installQuestions } from "./official-add.js";
+import { installSummary } from "./official-agents.js";
 import { installQuota } from "./official-model-controls.js";
+import { symbol } from "./official-thread-actions.js";
+import { decorateReply, showReview, turnMeter } from "./official-reply-tools.js";
 import { installProjects } from "./official-projects.js";
 import { skillsPage } from "./official-skills.js";
 import { createApproval, toolLibrary } from "./official-permissions.js";
@@ -152,13 +155,29 @@ window.addEventListener("message", (event) => {
         if (current?.busy && current.id === event.sessionId) {
           current.partial = (current.partial || "").slice(0, event.start) + event.delta;
           renderTurn(current);
-        }
+          if(pagePluginEnabled({id:"official-composer"})) updateMeter(current);
+        } else agentWorkspace.agentDelta(event);
         break;
       }
+      case "profile-error":
+        window.dispatchEvent(new Event("profile-save-failed"));
+        break;
       case "display-profile":
         applyDisplayProfile(event);
         refreshLayoutPlugin();
         revealWorkspace();
+        break;
+      case "thread-review":
+        if(event.sessionId===state?.sessionId)showReview(event,{make,showDialog,notice});
+        break;
+      case "thread-speech":
+        for(const node of document.querySelectorAll("[data-speech]")) {
+          const playing=node.dataset.speech===event.key;
+          node.setAttribute("aria-pressed",String(playing));
+          node.title=playing?"停止朗读":"朗读回复";
+          node.setAttribute("aria-label",node.title);
+          node.replaceChildren(symbol(playing?"stop":"speaker",icon));
+        }
         break;
       case "session-copy-failed":
         if (dialogKind === sessionTools.id) pageUpdate?.("copy-failed");
@@ -230,6 +249,9 @@ window.addEventListener("message", (event) => {
         if (instance?.pending.has(event.callId)) instance.port.postMessage({ ...event, type: "search-result" });
         break;
       }
+      case "workspace-page-open":
+        if(event.sessionId===state.sessionId)agentWorkspace.open("browser");
+        break;
       case "workspace-file":
       case "workspace-browser-closed":
       case "workspace-share":
@@ -535,6 +557,7 @@ function renderMessages(session, created) {
   const container = $("messages");
   const sourceMessages = session?.messages || [];
   const messages = sourceMessages.flatMap((message, index) => {
+    if(message.role==="assistant") message={...message,sourceIndex:index};
     const previous = sourceMessages[index - 1];
     if (message.role !== "assistant" || previous?.role !== "tool_result") return [message];
     const text = message.text || "";
@@ -565,7 +588,7 @@ function renderMessages(session, created) {
     container.replaceChildren();
   }
   const items = toolActivityItems(messages);
-  const flags = [agentWorkspace.enabled("goals"), agentWorkspace.enabled("browser"), agentWorkspace.enabled("journal")].join();
+  const flags = [pagePluginEnabled(sessionTools),agentWorkspace.enabled("goals"), agentWorkspace.enabled("browser"), agentWorkspace.enabled("journal")].join();
   const keys = items.map((item) => `${flags}:${item.kind}:${item.kind === "tool" && !item.messages.some(m => m.role === "tool_result") && state.busy}:${JSON.stringify(item.messages)}`);
   const openActivities = new Set(
     [...container.querySelectorAll("details.message-tool[open][data-activity-id]")]
@@ -579,6 +602,9 @@ function renderMessages(session, created) {
   for (let index = shared; index < keys.length; index++) {
     const item = items[index];
     const node = item.kind === "tool" ? toolActivityNode(item, nextId) : messageNode(item.messages[0]);
+    const message=item.messages[0];
+    if(message.role==="assistant" && pagePluginEnabled(sessionTools))
+      decorateReply({make,button,icon,send,notice,confirmAction},node,session,message.sourceIndex);
     if (openActivities.has(node.dataset.activityId)) node.open = true;
     if(!switched && node.classList.contains("message-assistant") && !$("turn-progress").querySelector(".reply-stream"))
       node.classList.add("reply-enter");
@@ -602,7 +628,7 @@ function renderTurn(session) {
   const transcript = $("transcript");
   const pinned = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 56;
   const text = session?.partial || "";
-  progress.hidden = !session?.busy;
+  progress.hidden = !session?.busy || (!text && !!$("running-summary").textContent);
   progress.classList.toggle("turn-waiting", !text);
   streamReply(progress,session);
   if (pinned && session?.busy) transcript.scrollTop = transcript.scrollHeight;
@@ -627,7 +653,8 @@ function switchConversation(id) {
   else send("new-session");
 }
 
-const projectList = installProjects({ confirmAction,renderSessions,$,button,icon,make,send,getState:()=>state });
+const updateMeter=turnMeter({$,make,getState:()=>state});
+const projectList = installProjects({showSidebar:toggleSidebar,confirmAction,renderSessions,$,button,icon,make,send,notice,inputField,showDialog,getState:()=>state});
 
 function revealNewSession(id) {
   const row = $("session-list").querySelector(".session-row[aria-current=true]");
@@ -657,7 +684,7 @@ function renderSessions() {
   const entries = (state?.sessions || []).filter((session) => session.title.toLocaleLowerCase().includes(search));
   const currentId = String(state?.sessionId ?? "");
   sessionList.dataset.active = currentId;
-  const key = JSON.stringify([currentId, search, state?.projects, !!layoutPlugin, entries.map(({ id, title, subagent, busy }) => [id, title, subagent, busy])]);
+  const key = JSON.stringify([currentId, search, state?.projects, !!layoutPlugin, entries.map(({ id, title, subagent, busy, projectId }) => [id, title, subagent, busy, projectId])]);
   if (sessionList.dataset.rendered === key) return;
   sessionList.dataset.rendered = key;
   const rows = entries.map((session) => {
@@ -744,7 +771,9 @@ function update(next) {
   renderSessions();
   if (created) revealNewSession(session.id);
   agentWorkspace.update(next);
+  refreshAgents(next);
   renderMessages(session, created);
+  updateMeter(pagePluginEnabled({id:"official-composer"}) ? session : null);
   const summary = $("running-summary");
   const report = runningSummary(next, session);
   summary.hidden = !report;
@@ -1449,6 +1478,7 @@ function submitTask({signal,...task}) {
 }
 const refreshShortcuts = installAdd({submitTask,getDraft:id=>drafts.get(id),make,icon,button,send,showDialog,getState:()=>state,openAction,pluginDestination,showPlugin,fill,notice,spawn:()=>agentProfiles.showSpawn(),workspace:()=>agentWorkspace,
   showCommands:showQuickActions,pickFiles:()=>projectList.pick(paths=>{
+    if(drawerMode() && sidebarOpen)toggleSidebar();
     fill([$("input").value,...paths].filter(Boolean).join("\n"));
     $("input").focus();
   })});
@@ -1555,6 +1585,7 @@ function openAction(key) {
 const modelPicker = installModelPicker({ make, icon, button, inputField, getState: () => state, send,
   anchor: $("model-picker-trigger"), openSettings: id => agentSettings.open(id) });
 const agentWorkspace = window.NekoWorkspace.create({
+  confirmAction,
   send, icon, notice, connect: () => agentSettings.open("providers"),
   switchConversation,
   imageViewsNode,
@@ -1578,6 +1609,7 @@ const agentWorkspace = window.NekoWorkspace.create({
     }
   },
 });
+const refreshAgents=installSummary({$,make,button,icon,getState:()=>state,send,workspace:agentWorkspace,spawn:agentProfiles.showSpawn});
 let layoutPlugin;
 function drawerMode() {
   return layoutPlugin?.drawer ?? narrow.matches;

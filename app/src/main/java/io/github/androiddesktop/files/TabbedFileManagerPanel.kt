@@ -42,6 +42,7 @@ class TabbedFileManagerPanel(
     private val onMessage: (String) -> Unit,
     private val onOpenFile: (File, String, Boolean) -> Unit,
     private val selectionMode: FileManagerSelectionMode? = null,
+    private val inlineExtensions: Set<String> = emptySet(),
 ) : LinearLayout(activity), BuiltinDisplayTarget {
     private var displayMode = GlobalUiScale.mode(context)
     private val mobile get() = displayMode == DesktopDisplayMode.Android
@@ -211,7 +212,7 @@ class TabbedFileManagerPanel(
                 FileManagerPanel(activity, controller, dialogHost, onMessage, onOpenFile,
                     initialPath = transfer?.directory ?: directory ?: activeFilesPage?.panel?.locationPath?.takeIf { selectionMode != null }
                         ?: controller.sharedRoot.absolutePath,
-                    selectionMode = selectionMode).apply {
+                    selectionMode = selectionMode, inlineExtensions = inlineExtensions).apply {
                     setShortPickerLayout(shortPickerLayout)
                     setUltraCompactPickerLayout(ultraCompactPickerLayout)
                 },

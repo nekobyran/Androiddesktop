@@ -90,6 +90,7 @@ class FileManagerPanel(
     private val onOpenFile: (File, String, Boolean) -> Unit,
     initialPath: String = controller.sharedRoot.absolutePath,
     private val selectionMode: FileManagerSelectionMode? = null,
+    private val inlineExtensions: Set<String> = emptySet(),
 ) : LinearLayout(activity), BuiltinDisplayTarget {
     private var mobile = GlobalUiScale.mode(context) == DesktopDisplayMode.Android
     private val drawer = DrawerLayout(activity)
@@ -2140,7 +2141,14 @@ class FileManagerPanel(
                     add(KotlinDesignActionMenu.Item(12, "预览", iconRes = R.drawable.ic_info_24) { openCompactPreview(entry) })
                 }
                 add(KotlinDesignActionMenu.Item(1, "打开", iconRes = R.drawable.ic_open_24) { openFile(entry) })
-                add(KotlinDesignActionMenu.Item(5, "打开方式", iconRes = R.drawable.ic_open_24) { openFile(entry, choose=true) })
+                val other = KotlinDesignActionMenu.Item(5, "系统打开方式", iconRes = R.drawable.ic_open_24) { openFile(entry, choose=true) }
+                if (entry.name.substringAfterLast('.', "").lowercase() in inlineExtensions) {
+                    add(KotlinDesignActionMenu.Item(16, "更多方式", iconRes = R.drawable.ic_open_24, children = listOf(
+                        KotlinDesignActionMenu.Item(17, "在当前侧栏打开", iconRes = R.drawable.ic_open_24) { openFile(entry) },
+                        KotlinDesignActionMenu.Item(18, "在文件列表预览", iconRes = R.drawable.ic_info_24) { openCompactPreview(entry) },
+                        other
+                    )))
+                } else add(KotlinDesignActionMenu.Item(5, "打开方式", iconRes = R.drawable.ic_open_24) { openFile(entry, choose=true) })
             }
             if (entry.isDirectory) {
                 val actions = directoryActions(entry.path)
@@ -2179,7 +2187,8 @@ class FileManagerPanel(
         controller.prepareForOpen(entry) { result ->
             result.onSuccess { file ->
                 val strategy = if (choose) null else FileFormatRegistry.resolveForFile(file, entry.name)?.strategy
-                if (strategy == FileOpenStrategy.BuiltinArchive) archives.browse(file, currentPath)
+                if (!choose && file.extension.lowercase() in inlineExtensions) onOpenFile(file, entry.name, false)
+                else if (strategy == FileOpenStrategy.BuiltinArchive) archives.browse(file, currentPath)
                 // PPTX 内置只读预览（ZipFile 解析 OOXML）；解析失败面板内可转系统应用。
                 else if (strategy == FileOpenStrategy.BuiltinPresentation) PresentationPreviewPanel.show(activity, dialogHost, Uri.fromFile(file), entry.name)
                 // PDF 用内置预览（PdfRenderer）；“打开方式”仍可交回系统应用。

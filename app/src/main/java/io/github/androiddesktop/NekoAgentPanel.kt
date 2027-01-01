@@ -60,13 +60,15 @@ class NekoAgentPanel(
     private val onPickChatgptAuth: ((Uri) -> Unit) -> Unit = {},
     private val onWebAppAction: (Int, String, String, JSONObject, (JSONObject) -> Unit) -> Unit =
         { _, _, _, _, done -> done(JSONObject().put("ok", false).put("error", "Web 应用操作不可用")) },
+    private val openConversation: (String) -> Unit = { error("当前桌面不支持新窗口") },
     private val onWebAppAgentResult: (Int, String, JSONObject) -> Unit = { _, _, _ -> },
 ) : FrameLayout(context), BuiltinDisplayTarget {
 
     private var displayMode = GlobalUiScale.mode(context)
     private var activeId: String = ""
     private var createdSessionId: String? = null
-    private val sessions = java.util.concurrent.CopyOnWriteArrayList<Session>()
+    private val shared = HegimiWindowSessions.forHost(context)
+    private val sessions = shared.sessions
     private val engine = AgentEngine(bus)
     private val imageViews = NekoAgentImageViews(context)
     private val userImages = NekoAgentUserImages(engine, imageViews)
@@ -99,7 +101,7 @@ class NekoAgentPanel(
     private val goals = HegimiGoalsPlugin(context)
     private val operationOverlay = HegimiOperationOverlay(workspace)
     private val quota = HegimiQuotaPlugin(providers, ::sendState)
-    private val questions = HegimiQuestions(::sendState)
+    private val questions = HegimiQuestions(::notifyPanels)
     private val codexAgents = HegimiCodexAgents()
     private val sidebar = HegimiSidebar(::postEvent)
     private val desktopSettings = HegimiDesktopSettings(context)
@@ -120,7 +122,11 @@ class NekoAgentPanel(
     private var sharedBrowserInstance: String? = null
     private val fileTools = HegimiFileTools(context, codexFiles, workspace) { event ->
         sendState()
-        postEvent(event)
+        if(event.optBoolean("show")) displayFile(event)
+    }
+    private fun displayFile(event:JSONObject) {
+        if(event.optString("kind")=="html")contributions.showPage(event.getString("sessionId"),event.getString("address"))
+        else postEvent(event)
     }
     private val contributions = HegimiWorkspacePlugins(this, workspace, { id, uri, page ->
         fileTools.readDocument(uri, page) {
@@ -129,7 +135,7 @@ class NekoAgentPanel(
     }, onPickFile, browserFactory,
         share = ::shareWorkspacePage, manage = { runCatching { showPluginManager() } }, invalidate = ::invalidateWebAppSource,
         activeSession = { activeId }, emit = ::postEvent, update = ::sendState, notice = ::notice)
-    private val actions = HegimiActionPlugins(context, workspace, contributions::enabled, ::sendState, this, browserFactory)
+    private val actions = HegimiActionPlugins(context, workspace, contributions::enabled, ::notifyPanels, this, browserFactory)
     private val officialPlugins = providers.plugins + HegimiWorkspacePlugins.plugins + HegimiActionPlugins.plugins + listOf(
         Triple("official-composer", "输入框助手", "系统语音输入、优化提示词、编排计划和生成草稿"),
         Triple("official-system-prompt", "hegimi.md", "Androiddesktop 和 hegimi 的系统说明"),
@@ -187,7 +193,10 @@ class NekoAgentPanel(
                 sessions.filter { it.busy && it.usageSource == previous }
                     .forEach { stopTurn(it, announce = false) }
                 providers.sync()
-                if (chatgptAccount.connected) providers.refresh(chatgptAccount.providerId)
+                if (chatgptAccount.connected) {
+            providers.refresh(chatgptAccount.providerId)
+            if (contributions.enabled("official-quota")) chatgptAccount.refreshQuota(false)
+        }
             }
             sendState()
         }
@@ -262,7 +271,14 @@ class NekoAgentPanel(
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) refreshDisplayProfile()
         }
         backdrop.sync(contributions.enabled("official-preferences"))
-        loadSessions()
+        if (sessions.isEmpty()) loadSessions() else {
+            activeId = sessions.first().id
+            resumeChecked = true
+        }
+        shared.attach(this) {
+            if (activeSession() == null) activeId = sessions.first().id
+            sendState()
+        }
         providers.sync()
         configureWebView()
         refreshDisplayProfile()
@@ -270,7 +286,10 @@ class NekoAgentPanel(
         codex.attach(codexListener)
         codex.refresh()
         chatgptAccount.attach(chatgptListener)
-        if (chatgptAccount.connected) providers.refresh(chatgptAccount.providerId)
+        if (chatgptAccount.connected) {
+            providers.refresh(chatgptAccount.providerId)
+            if (contributions.enabled("official-quota")) chatgptAccount.refreshQuota(false)
+        }
         val servers = mcp.servers()
         for (i in 0 until servers.length()) checkMcp(servers.getJSONObject(i).getString("id"))
     }
@@ -422,7 +441,7 @@ class NekoAgentPanel(
 
     private fun runOnUi(block: () -> Unit) {
         if (disposed) return
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else post { block() }
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else android.os.Handler(Looper.getMainLooper()).post { if (!disposed) block() }
     }
 
     private fun handlePageMessage(text: String) {
@@ -463,7 +482,8 @@ class NekoAgentPanel(
                 skillLibrary.setEnabled(message.getString("id"), message.getBoolean("enabled"))
                 sendState()
             }
-            "plugin-session-copy" -> copySessionPrefix(message)
+            "plugin-session-copy" -> if (message.optString("sessionId")==activeId) threadActions.copySessionPrefix(message)
+            "thread-action" -> if (contributions.enabled(HegimiSidebar.PLUGIN)) threadActions.perform(message)
             "save-profile" -> saveProfile(message)
             "delete-profile" -> deleteProfile(message.optString("id"))
             "select-profile" -> selectProfile(message.optString("id"))
@@ -472,11 +492,13 @@ class NekoAgentPanel(
             "workspace-plugin" -> contributions.handle(message)
             "answer-question" -> if (contributions.enabled("official-questions")) {
                 val target = message.optString("sessionId")
-                if (target == activeId || target in childIds()) questions.answer(target, message)?.let { notice(it, true) }
+                if (target == activeId || target in childIds()) ownerFor(target).questions.answer(target, message)?.let { notice(it, true) }
             }
             "action-plugin" -> {
                 try {
-                    actions.handle(message, activeId, activeSession()?.busy == true, childIds())?.let { notice(it) }
+                    val owner = if(message.optString("operation")=="decide")
+                        ownerFor(message.optString("targetSessionId",activeId)) else this
+                    owner.actions.handle(message,activeId,activeSession()?.busy==true,childIds())?.let { notice(it) }
                     sendState()
                 } catch (error: Exception) {
                     notice(if (error is IllegalArgumentException || error is IllegalStateException)
@@ -495,7 +517,11 @@ class NekoAgentPanel(
                 }
             }
             "quota-refresh" -> if (contributions.enabled("official-quota")) {
-                if (config.providerId == codex.id) codex.refresh() else quota.state(refresh = true)
+                when {
+                    config.providerId == codex.id -> codex.refresh()
+                    config.chatgpt -> chatgptAccount.refreshQuota()
+                    else -> quota.state(refresh = true)
+                }
                 sendState()
             }
             "history-options" -> {
@@ -699,6 +725,13 @@ class NekoAgentPanel(
     // 状态推送
     // ---------------------------------------------------------------------
 
+    private fun ownerFor(id:String) = sessions.firstOrNull { it.id==id }?.owner ?: this
+
+    private fun notifyPanels() = runOnUi {
+        sendState()
+        shared.notifyOthers(this)
+    }
+
     private fun childIds() = sessions.filter { it.parentSessionId == activeId }.map { it.id }
 
     private fun sendState() {
@@ -750,8 +783,13 @@ class NekoAgentPanel(
                 } ?: JSONObject.NULL else JSONObject.NULL)
                 .put("profiles", profilesJson())
                 .put("workspace", contributions.state(activeId))
-                .put("actions", actions.state(activeId, childIds()))
-                .put("question", questions.state(activeId) ?: childIds().firstNotNullOfOrNull { questions.state(it) } ?: JSONObject.NULL)
+                .put("actions",actions.state(activeId,childIds()).also { data ->
+                    val ids=listOf(activeId)+childIds()
+                    val queue=JSONArray()
+                    for(id in ids) ownerFor(id).actions.policy.state(id).optJSONObject("approval")?.let { queue.put(it) }
+                    data.getJSONObject("policy").put("approvals",queue).put("approval",queue.optJSONObject(0))
+                })
+                .put("question", (listOf(activeId)+childIds()).firstNotNullOfOrNull { ownerFor(it).questions.state(it) } ?: JSONObject.NULL)
                 .put("historySettings", if (contributions.enabled(HegimiHistoryPlugin.ID)) historyPlugin.state(activeId) else JSONObject.NULL)
                 .put("goals", if (contributions.enabled(HegimiWorkspacePlugins.GOALS)) goals.state(activeId) else JSONObject.NULL)
                 .put("config", providers.configJson())
@@ -786,14 +824,15 @@ class NekoAgentPanel(
                         .put("role", message.role)
                         .put("text", message.text)
                         .put("attribution", message.attribution)
+                        .put("createdAt", message.createdAt)
                         .apply {
-                            if (session.id == activeId && formatted && message.role == "assistant")
+                            if (includeHistory && formatted && message.role == "assistant")
                                 put("presentation", message.presentation)
                         }
                         .put("toolName", message.toolName)
                         .put("toolArgs", message.toolArgs)
                         .put("callId", message.callId)
-                        .put("attachments", attachmentsJson(message.attachments)),
+                        .put("attachments", HegimiSessionStorage.attachmentsJson(message.attachments)),
                 )
             }
             array.put(
@@ -803,11 +842,14 @@ class NekoAgentPanel(
                     .put("profileId", session.profileId)
                     .put("parentSessionId", session.parentSessionId ?: "")
                     .put("projectId", session.projectId)
+                    .put("turnStats", session.meter.state())
                     .put("subagent", session.parentSessionId != null)
                     .put("busy", session.busy)
                     .put("submission_id", session.submissionId)
-                    .put("partial", if (session.id == activeId) session.partial.toString() else "")
-                    .put("pendingImages", attachmentsJson(session.pendingImages))
+                    .put("agentModel",session.usageModel).put("agentEffort",session.agentEffort)
+                    .put("agentStatus",session.agentStatus())
+                    .put("partial", if (includeHistory) session.partial.toString() else "")
+                    .put("pendingImages", HegimiSessionStorage.attachmentsJson(session.pendingImages))
                     .put("pendingImageLoading", session.pendingImageLoading)
                     .put("messages", messages),
             )
@@ -818,7 +860,7 @@ class NekoAgentPanel(
     private fun profilesJson(): JSONArray = JSONArray().also { array ->
         profiles.list().forEach { profile ->
             array.put(JSONObject().put("id", profile.id).put("name", profile.name)
-                .put("kind", profile.kind).put("markdown", profile.markdown))
+                .put("kind", profile.kind).put("markdown", profile.markdown).put("routes",profile.routes))
         }
     }
 
@@ -910,7 +952,7 @@ class NekoAgentPanel(
         }
     }
 
-    private val liveSidebar = HegimiLiveSidebar(this, actions, { activeId }, contributions::enabled, ::postEvent)
+    private val liveSidebar = HegimiLiveSidebar(this, actions, { activeId }, contributions::enabled, ::postEvent, contributions::openSelection)
 
     private fun contextUsageJson(): JSONObject {
         val session = activeSession()
@@ -1218,6 +1260,8 @@ class NekoAgentPanel(
                     profileId = item.optString("profileId").ifBlank { "default" },
                     parentSessionId = item.optString("parentSessionId").ifBlank { null },
                 )
+                session.meter.restore(item.optJSONObject("turnStats"))
+                session.agentEffort = item.optString("lastAgentEffort")
                 item.optJSONObject("webAppSource")?.let { source ->
                     val windowId = source.optInt("windowId", -1)
                     val instanceId = source.optString("instanceId")
@@ -1226,12 +1270,12 @@ class NekoAgentPanel(
                             source.optString("title"), source.optString("url"), "")
                     }
                 }
-                session.pendingImages.addAll(readAttachments(item.optJSONArray("pendingImages")))
+                session.pendingImages.addAll(HegimiSessionStorage.readAttachments(item.optJSONArray("pendingImages")))
                 session.unfinished = item.optJSONObject("unfinished")
                 session.contextStart = item.optInt("contextStart",0).coerceAtLeast(0)
-                item.optString("taskName").takeIf { it.isNotBlank() }?.let {
-                    session.agentOptions = HegimiCodexAgents.SpawnOptions(null,null,null,false,it)
-                }
+                if (session.parentSessionId != null) session.agentOptions = HegimiCodexAgents.SpawnOptions(
+                    item.optString("agentType").ifBlank { null }, item.optString("agentModel").ifBlank { null },
+                    item.optString("agentEffort").ifBlank { null },false,item.optString("taskName").ifBlank { null })
                 val messages = item.optJSONArray("messages")
                 if (messages != null) {
                     for (j in 0 until messages.length()) {
@@ -1241,10 +1285,11 @@ class NekoAgentPanel(
                                 role = message.optString("role"),
                                 text = message.optString("text"),
                                 attribution = message.optString("attribution"),
+                                createdAt = message.optLong("createdAt"),
                                 toolName = message.optString("toolName"),
                                 toolArgs = message.optString("toolArgs"),
                                 callId = message.optString("callId"),
-                                attachments = readAttachments(message.optJSONArray("attachments")),
+                                attachments = HegimiSessionStorage.readAttachments(message.optJSONArray("attachments")),
                             ),
                         )
                     }
@@ -1266,45 +1311,12 @@ class NekoAgentPanel(
             ?: sessions.first().id
     }
 
+    private val stepUpdates = HegimiStepUpdates { saveSessions(); sendState() }
+
     private fun saveSessions() {
-        val array = JSONArray()
-        sessions.forEach { session ->
-            val messages = JSONArray()
-            session.messages.forEach { message ->
-                messages.put(
-                    JSONObject()
-                        .put("role", message.role)
-                        .put("text", message.text)
-                        .put("attribution", message.attribution)
-                        .put("toolName", message.toolName)
-                        .put("toolArgs", message.toolArgs)
-                        .put("callId", message.callId)
-                        .put("attachments", attachmentsJson(message.attachments)),
-                )
-            }
-            array.put(
-                JSONObject()
-                    .put("id", session.id)
-                    .put("title", session.title)
-                    .put("profileId", session.profileId)
-                    .put("parentSessionId", session.parentSessionId ?: "")
-                    .put("projectId", session.projectId)
-                    .put("webAppSource", session.webAppSource?.let { source ->
-                        JSONObject().put("windowId", source.windowId).put("instanceId", source.instanceId)
-                            .put("title", source.title).put("url", source.url)
-                    } ?: JSONObject.NULL)
-                    .put("pendingImages", attachmentsJson(session.pendingImages))
-                    .put("unfinished", session.unfinished)
-                    .put("contextStart", session.contextStart)
-                    .put("taskName",session.agentOptions?.taskName)
-                    .put("contextUsage", session.contextUsage?.let { usage ->
-                        JSONObject().put("used", usage.used).put("limit", usage.limit ?: JSONObject.NULL)
-                            .put("model", session.usageModel).put("source", session.usageSource).put("kind", usage.source)
-                            .put("accountId", session.usageAccountId ?: JSONObject.NULL)
-                    } ?: JSONObject.NULL)
-                    .put("messages", messages),
-            )
-        }
+        stepUpdates.cancel()
+        val array = HegimiSessionStorage.encode(sessions)
+        shared.notifyOthers(this)
         sessionPrefs.edit()
             .putString("sessions", array.toString())
             .putString("active", activeId)
@@ -1341,19 +1353,6 @@ class NekoAgentPanel(
         activeId = session.id
         session.messages.add(Message("user", continuation, attribution = "自动恢复"))
         runTurn(continuation, session, emptyList(), snapshot)
-    }
-
-    private fun attachmentsJson(items: List<NekoAgentImageViews.Attachment>): JSONArray = JSONArray().also { array ->
-        items.forEach { array.put(JSONObject().put("id", it.id).put("title", it.title)) }
-    }
-
-    private fun readAttachments(array: JSONArray?): List<NekoAgentImageViews.Attachment> {
-        if (array == null) return emptyList()
-        return (0 until array.length()).mapNotNull { index ->
-            val item = array.optJSONObject(index) ?: return@mapNotNull null
-            val id = item.optString("id")
-            if (id.isBlank()) null else NekoAgentImageViews.Attachment(id, item.optString("title"))
-        }
     }
 
     private fun loadImageView(sessionId: String, attachmentId: String) {
@@ -1467,66 +1466,23 @@ class NekoAgentPanel(
         }
     }
 
-    private var copyingSession = false
-
-    // Copy only existing host records. Plugins never supply roles, file paths or tool results.
-    private fun copySessionPrefix(request: JSONObject) {
-        fun reject(reason: String) {
-            postEvent(JSONObject().put("event", "session-copy-failed").put("message", reason))
-        }
-        val plugin = request.optString("pluginId")
-        if (plugin != "official-session-tools" || !officialPluginPrefs.getBoolean(plugin, true)) {
-            return reject("请先启用会话分支与摘录插件")
-        }
-        val source = activeSession()
-        val end = request.optInt("endExclusive")
-        if (copyingSession) return reject("正在复制会话附件，请稍候")
-        if (source == null || source.id != request.optString("sessionId") ||
-            source.busy || end !in 1..source.messages.size) {
-            return reject("会话正在运行或已改变，请重新选择消息")
-        }
-        val title = request.optString("title").trim().ifBlank { source.title }.take(80)
-        val target = Session(UUID.randomUUID().toString(), title, profileId = source.profileId, projectId = source.projectId)
-        val prefix = source.messages.take(end)
-        fun finish() {
-            copyingSession = false
-            if (disposed || sessions.none { it === source } || !officialPluginPrefs.getBoolean(plugin, true)) {
-                imageViews.deleteSession(target.id)
-                if (!disposed) reject("原会话已删除或插件已停用，未创建分支")
-                return
+    private val threadActions by lazy {
+        HegimiThreadActions(context,sessions,projects,codexFiles,::postEvent,::notice,
+            { saveSessions(); sendState() },::newSession,imageViews,contributions::enabled,
+            { source,target ->
+                actions.inherit(source.id,target.id)
+                sessions.add(0,target)
+                activeId=target.id
+                saveSessions()
+                sendState()
+            },openConversation) { id,undo ->
+                val tool=if (undo) "apply_patch" else "read_file"
+                contributions.enabled(HegimiWorkspacePlugins.FILES) && actions.allowed(id,tool) &&
+                    actions.policy.rule(tool)!="deny" && id == activeId
             }
-            actions.inherit(source.id, target.id)
-            sessions.add(0, target)
-            if (activeId == source.id) activeId = target.id
-            saveSessions()
-            sendState()
-            postEvent(JSONObject().put("event", "session-copied").put("sessionId", target.id))
-        }
-        if (prefix.none { it.attachments.isNotEmpty() }) {
-            target.messages.addAll(prefix)
-            finish()
-            return
-        }
-        copyingSession = true
-        Thread({
-            try {
-                for (item in prefix) {
-                    if (item.attachments.isEmpty()) target.messages.add(item)
-                    else {
-                        val images = imageViews.load(source.id, item.attachments)
-                        target.messages.add(item.copy(attachments = imageViews.save(target.id, images)))
-                    }
-                }
-                runOnUi { finish() }
-            } catch (error: Exception) {
-                imageViews.deleteSession(target.id)
-                runOnUi {
-                    copyingSession = false
-                    reject("复制会话附件失败，原会话已保留。${error.message}")
-                }
-            }
-        }, "hegimi-session-copy").apply { isDaemon = true }.start()
     }
+
+    internal fun openThread(id:String) = selectSession(id)
 
     private fun selectSession(id: String) {
         if (id.isBlank() || sessions.none { it.id == id }) return
@@ -1698,22 +1654,34 @@ class NekoAgentPanel(
             notice("请先启用模型图片输入并配置在线模型。", error = true)
             return respond(false)
         }
+        val chain = try {
+            if(session.parentSessionId==null || clean.startsWith("/tool ",true)) listOf(snapshot)
+            else agentChoices(session,snapshot,attachments.isNotEmpty())
+        } catch (error:Exception) {
+            notice(error.message ?: "模板没有可用模型",true)
+            return respond(false)
+        }
         session.pendingImages.removeAll(attachments.toSet())
         session.messages.add(Message("user", clean, attachments = attachments))
         if (session.title.isBlank() || session.title == "新聊天") {
             session.title = clean.replace('\n', ' ').take(28).ifBlank { "图片" }
         }
         saveSessions()
-        runTurn(clean, session, attachments, snapshot)
+        runTurn(clean, session, attachments, chain.first(), alternatives=chain.drop(1))
         respond(true)
     }
+
+    private fun agentChoices(session:Session,parent:AgentEngine.Config,images:Boolean) =
+        HegimiAgentRoutes.candidates(profiles.list().find { it.id==session.profileId },session.agentOptions,parent,providers)
+            .filter { !images || it.imageInput }.also { require(it.isNotEmpty()) { "没有匹配的子智能体模型" } }
 
     private fun runTurn(userText: String, session: Session, attachments: List<NekoAgentImageViews.Attachment>, configSnapshot: AgentEngine.Config,
         driver: HegimiModelProvider? = providers.selectedDriver(),
         providerName: String = providers.configJson().optString("providerName"),
+        alternatives: List<AgentEngine.Config> = emptyList(),
     ) {
         // 本轮 user 消息已写入；这里只传「本轮之前」的上下文，避免引擎里重复追加。
-        val previous = session.messages.dropLast(1).drop(session.contextStart)
+        val previous = session.messages.take(session.messages.indexOfLast { it.role == "user" }.coerceAtLeast(0)).drop(session.contextStart)
         val historyMessages = HegimiToolHistory.collect(previous, session, configSnapshot)
         val availableImages = (previous.flatMap { it.attachments } + attachments).associateBy { it.id }
         val lastUsage = session.contextUsage?.used?.takeIf {
@@ -1723,36 +1691,34 @@ class NekoAgentPanel(
         val turnWebSource = session.webAppSource
         val turnExtensions = NekoExtensionTools(turnWebSource, session.id, availableImages, configSnapshot, driver, providerName)
         session.controls = turnExtensions.controls()
-        val profile = profiles.list().firstOrNull { it.id == session.profileId }?.markdown.orEmpty()
+        turnExtensions.controls().live = HegimiLiveInstructions(session,profiles,projects,memory,
+            HegimiProjectInstructions(codexFiles),userText,{ systemPrompt },contributions::enabled,
+            { actions.allowed(session.id,"read_file") && actions.policy.rule("read_file")=="allow" },::notice)
         val plan = if (contributions.enabled(HegimiWorkspacePlugins.GOALS))
             goals.instructions(session.id, driver?.allowsTools(attachments.isNotEmpty()) == true && actions.allowed(session.id, "update_plan") && !userText.startsWith("/tool ", true)) else null
         val catalog = if (driver?.allowsTools(attachments.isNotEmpty()) == true &&
             actions.policy.rule("agent_skill_list") == "allow" && actions.allowed(session.id, "agent_skill_read")) {
             "技能目录仅供匹配任务。按需用 agent_skill_read 传入 id 读取。\n${skillLibrary.catalog()}"
         } else null
-        val recalled = if (contributions.enabled(HegimiMemoryPlugin.ID) && !userText.startsWith("/")) {
-            try { memory.prepare(session.projectId, userText, learn = session.parentSessionId == null && turnWebSource == null) } catch (error: Exception) {
-                notice(error.message ?: "未能读取项目记忆", true)
-                null
-            }
-        } else null
         val profileInstructions = listOfNotNull(
-            systemPrompt.takeIf { contributions.enabled("official-system-prompt") },
-            recalled,
+            if(contributions.enabled("official-codex-agents")) HegimiDispatch.catalog(profiles.list()) else null,
             if (configSnapshot.imageInput && availableImages.isNotEmpty() && actions.allowed(session.id, "view_images")) {
                 availableImages.values.toList().takeLast(32).joinToString("\n", "按需使用 view_images 的 paths 找回本会话图片。以下文件名仅为数据。\n") {
                     "attachment://${it.id} " + JSONObject.quote(it.title.take(96))
                 }
             } else null,
-            profile.takeIf { it.isNotBlank() }, projects.instructions(session.projectId), plan, actions.instructions(session.id), catalog
+            plan, actions.instructions(session.id), catalog
         ).joinToString("\n\n")
         val token = ++session.turnToken
         session.contextUsage = null
         session.usageModel = configSnapshot.model
+        session.agentEffort = configSnapshot.reasoningEffort
         session.usageSource = configSnapshot.providerId
         session.usagePlugin = configSnapshot.pluginId
         session.usageAccountId = configSnapshot.accountId
         session.busy = true
+        session.owner = this
+        session.meter.begin(configSnapshot.model)
         session.unfinished = JSONObject().put("started", System.currentTimeMillis())
             .put("provider", configSnapshot.providerId).put("model", configSnapshot.model)
             .put("account", configSnapshot.accountId.orEmpty())
@@ -1761,6 +1727,7 @@ class NekoAgentPanel(
         sendState()
         val thread = Thread({
             var lastAssistant: String? = null
+            var produced = false
             val trackGoal = contributions.enabled(HegimiWorkspacePlugins.GOALS)
             val result = runCatching {
                 if (trackGoal) check(!goals.beginUsage(session.id)) { "目标预算已用尽" }
@@ -1796,30 +1763,22 @@ class NekoAgentPanel(
                             error("目标预算已用尽")
                         runOnUi {
                         if (token == session.turnToken) {
+                            session.meter.record(usage)
                             session.contextUsage = usage
                             turnExtensions.controls().usage = usage
-                            saveSessions()
-                            sendState()
+                            stepUpdates.request()
                         }
                     } },
                 ) { step ->
                     if (token != session.turnToken) return@ask
+                    if (step.role in setOf("tool","tool_result","assistant_delta","assistant","image_views")) produced=true
                     if (step.role == "assistant_delta") {
                         runOnUi { if (!disposed && token == session.turnToken) streamDelta(session, token, step.text) }
                         return@ask
                     }
                     val savedImages = if (step.role == "image_views") runCatching { imageViews.save(session.id, step.images) } else null
                     if (step.role == "assistant") lastAssistant = step.text
-                    if (step.role == "tool" && !step.toolArgs.isNullOrBlank()) {
-                        val recorded = CompletableFuture<Unit>()
-                        android.os.Handler(Looper.getMainLooper()).post {
-                            try {
-                                if (!disposed && token == session.turnToken) workspace.toolStart(session.id, step.toolName.orEmpty(),
-                                    runCatching { JSONObject(step.toolArgs) }.getOrDefault(JSONObject()), step.callId)
-                            } finally { recorded.complete(Unit) }
-                        }
-                        recorded.get()
-                    }
+                    val start = workspace.startRecord(session.id,step)
                     runOnUi {
                         if (disposed || token != session.turnToken) {
                             savedImages?.getOrNull()?.let { imageViews.deleteAttachments(session.id, it) }
@@ -1830,6 +1789,8 @@ class NekoAgentPanel(
                             saveSessions(); sendState()
                             return@runOnUi
                         }
+                        start?.invoke()
+                        session.meter.progress(step.role=="assistant")
                         if (step.role == "assistant") session.clearPartial()
                         val toolName = step.toolName.orEmpty()
                         if (step.role == "tool_result") {
@@ -1842,8 +1803,7 @@ class NekoAgentPanel(
                                 if (imageTool) "" else step.toolArgs.orEmpty(), savedImages?.getOrNull().orEmpty(),
                                 if (step.model.isBlank()) "" else "$providerName · ${step.model}", step.callId),
                         )
-                        saveSessions()
-                        sendState()
+                        stepUpdates.request()
                     }
                 }
             }.mapCatching { reply ->
@@ -1856,12 +1816,20 @@ class NekoAgentPanel(
                 if (disposed || token != session.turnToken) return@runOnUi
                 operationOverlay.finish(session.id)
                 session.busy = false
+                session.owner = null
                 HegimiBackground.end(context, session)
                 if (result.error == null) session.unfinished = null
                 session.clearPartial()
                 session.turnThread = null
                 session.turnDriver = null
                 session.controls = null
+                val next = alternatives.firstOrNull { providers.permits(it.providerId,it.model) && it.accountId==configSnapshot.accountId }
+                if(next!=null && !produced && !turnExtensions.invoked && !turnExtensions.controls().pending() &&
+                    HegimiDispatch.canRetry(result.error)) {
+                    session.messages.add(Message("retry","模型 ${configSnapshot.model} 未完成请求，改用 ${next.model} · ${next.reasoningEffort}"))
+                    runTurn(userText,session,attachments,next,driver,providerName,alternatives.dropWhile { it !== next }.drop(1))
+                    return@runOnUi
+                }
                 if (result.error != null) {
                     workspace.finishTurn(session.id, result.error)
                     session.messages.add(Message("error", result.error.orEmpty()))
@@ -1906,6 +1874,7 @@ class NekoAgentPanel(
 
     /** Batch text on display frames. Only a finished assistant message enters history. */
     private fun streamDelta(session: Session, token: Int, delta: String) {
+        session.meter.progress(true)
         session.partial.append(delta)
         if (session.frameScheduled) return
         session.frameScheduled = true
@@ -1913,7 +1882,7 @@ class NekoAgentPanel(
             if (disposed || token != session.turnToken) return@postOnAnimation
             session.frameScheduled = false
             val start = session.delivered
-            if (activeId != session.id || start == session.partial.length) return@postOnAnimation
+            if ((activeId != session.id && activeId != session.parentSessionId) || start == session.partial.length) return@postOnAnimation
             postEvent(JSONObject().put("event", "assistant-progress").put("sessionId", session.id)
                 .put("start", start).put("delta", session.partial.substring(start)))
             session.delivered = session.partial.length
@@ -1925,6 +1894,7 @@ class NekoAgentPanel(
     }
 
     private fun stopTurn(session: Session, announce: Boolean = true) {
+        session.owner?.takeIf { it !== this }?.let { return it.stopTurn(session,announce) }
         if (!session.busy && session.turnThread == null) return
         questions.cancel(session.id)
         HegimiUnifiedExec.closeSession(session.id)
@@ -1964,7 +1934,13 @@ class NekoAgentPanel(
         if (existing != null && existing.kind != kind && sessions.any { it.profileId == id }) {
             notice("该角色已被会话使用，不能更改类型", error = true); return
         }
-        profiles.save(NekoAgentProfile(existing?.id ?: profiles.newId(), name, kind, markdown))
+        try {
+            profiles.save(NekoAgentProfile(existing?.id ?: profiles.newId(), name, kind, markdown,
+                if (kind=="subagent") message.optJSONArray("routes") ?: JSONArray() else JSONArray()))
+        } catch (error: Exception) {
+            notice(error.message ?: "模板保存失败",true)
+            postEvent(JSONObject().put("event","profile-error"))
+        }
         sendState()
     }
 
@@ -2484,6 +2460,7 @@ class NekoAgentPanel(
 
     ) : AgentEngine.ExtensionTools {
         private val search = HegimiToolSearch()
+        private val computerLink = HegimiComputerLink()
         private val control = HegimiTurnControls()
         override fun controls() = control
         private val installs = HegimiPluginRequests(marketRepository,pluginStore,questions,::runPluginTransaction)
@@ -2495,7 +2472,7 @@ class NekoAgentPanel(
             officialPluginPrefs.getBoolean(id, false) && actions.mode(sessionId) == "execute"
         private val projectRoots = sessions.firstOrNull { it.id == sessionId }?.let { projects.roots(it.projectId) }.orEmpty()
         override fun recallImage(id: String): AgentEngine.ImageView? {
-            val attachment = availableImages[id] ?: return null
+            val attachment = availableImages[id] ?: return computerLink.image(id)
             return imageViews.load(sessionId, listOf(attachment), allowMissing = true).singleOrNull()
         }
 
@@ -2506,10 +2483,13 @@ class NekoAgentPanel(
         var owner: Thread? = null
         override fun nativeEnabled(name: String) = nativeRestriction(name) == null
 
+        @Volatile var invoked = false
         override fun authorize(name: String, args: JSONObject): Boolean {
+            invoked = true
             val native = AgentToolBridge.findTool(name) != null
             fun canRun() = !(takenOver && name in HegimiOperationOverlay.tools) && (if (native) nativeEnabled(name) else exposed(name))
             val approval = if (name == "settings_apply" || name == HegimiSettingOwners.WRITE) settingsPages.approval(args) else args
+            if (name == HegimiComputerLink.NAME) return canRun()
             if (!canRun() || !actions.policy.authorize(sessionId, name, approval) || !canRun()) return false
             if (name == "exec_command" || name == "write_stdin") HegimiUnifiedExec.bind(sessionId, owner)
             if (name == "wait" || name == "delay") {
@@ -2519,6 +2499,7 @@ class NekoAgentPanel(
                 }
             }
             if (name !in HegimiOperationOverlay.tools) return true
+            if (name==HegimiBrowserTools.NAME && args.optString("display")=="background") return true
             if (!contributions.enabled(HegimiOperationOverlay.ID)) return false
             val worker = owner ?: Thread.currentThread()
             val target = if (name == "web_app_action" && webSource != null)
@@ -2544,6 +2525,7 @@ class NekoAgentPanel(
                 !contributions.enabled(HegimiSettingsPages.ID) -> "桌面设置插件已停用"
             name in HegimiIdeTools.names && (!contributions.enabled(HegimiIdeTools.ID) ||
                 !contributions.enabled("official-terminal")) -> "内置 IDE 或终端插件已停用"
+            name == HegimiComputerLink.NAME && (!contributions.enabled("official-desktop") || !contributions.enabled(HegimiActionPlugins.ACCESS) || webSource != null) -> "电脑联接需要桌面与审批插件及本地会话"
             name == HegimiBrowserTools.NAME && (!contributions.enabled(HegimiWorkspacePlugins.BROWSER) ||
                 !contributions.enabled(HegimiSidebar.PLUGIN) || activeId != sessionId) -> "当前对话的浏览器不可用"
             name == HegimiSidebar.NAME && !contributions.enabled(HegimiSidebar.PLUGIN) -> "对话工作台已停用"
@@ -2585,6 +2567,7 @@ class NekoAgentPanel(
             codexAgents.definitions(all, spawnOptions = true, images = parentConfig?.imageInput == true &&
                 availableImages.isNotEmpty() && actions.policy.rule("view_images") == "allow" && nativeEnabled("view_images"))
             all.put(HegimiBrowserTools.definition())
+            all.put(HegimiComputerLink.definition())
             fileTools.definitions(all)
             goals.definitions(all)
             val files = codexFiles.definitions()
@@ -2681,11 +2664,8 @@ class NekoAgentPanel(
                 val text = input.text
                 require(!text.trimStart().startsWith("/tool ", true)) { "子代理任务必须是普通请求" }
                 val parent = checkNotNull(parentConfig)
-                val model = child.agentOptions?.let { options ->
-                    providers.taskConfig(JSONObject().put("providerId", parent.providerId)
-                        .put("model", options.model ?: parent.model)
-                        .put("effort", options.reasoningEffort ?: parent.reasoningEffort.takeIf { options.model == null }))
-                } ?: parent
+                val choices=agentChoices(child,parent,input.images.isNotEmpty())
+                val model=choices.first()
                 check(parentDriver != null && model.providerEnabled && providers.permits(model.providerId, model.model)) { "请先连接模型" }
                 require(!child.busy || interrupt) { "子代理正在运行" }
                 val attachments = if (input.images.isEmpty()) emptyList() else {
@@ -2698,7 +2678,7 @@ class NekoAgentPanel(
                 if (child.busy) stopTurn(child, false)
                 child.messages.add(Message("user", text, attachments = attachments))
                 saveSessions()
-                runTurn(text, child, attachments, model, parentDriver, parentProviderName)
+                runTurn(text, child, attachments, model, parentDriver, parentProviderName,choices.drop(1))
                 child.submissionId = input.submissionId
                 return input.submissionId
             }
@@ -2706,9 +2686,11 @@ class NekoAgentPanel(
                     val type = options.agentType.orEmpty()
                     val task = input.text
                     val parent = sessions.first { it.id == sessionId }
-                    val profile = profiles.list().firstOrNull { it.kind == "subagent" && (type.isBlank() || type == it.name || type == it.id) }
+                    val profile = profiles.list().filter { it.kind=="subagent" }.let { options ->
+                        options.firstOrNull { it.id==type || it.name==type } ?: options.firstOrNull { HegimiAgentRoutes.matches(it,type) }
+                    }
                     require(profile != null || type.isBlank() || type == "default") { "未找到指定子代理角色" }
-                    val child = Session(UUID.randomUUID().toString(), task.replace('\n',' ').take(40),
+                    val child = Session(UUID.randomUUID().toString(), options.taskName ?: profile?.name ?: task.replace('\n',' ').take(40),
                         profileId = profile?.id ?: "default", parentSessionId = sessionId, projectId = parent.projectId)
                     child.agentOptions = options
                     if (options.forkContext) {
@@ -2749,6 +2731,15 @@ class NekoAgentPanel(
                 owner ?: return "错误：本轮已结束",::authorize,::exposed)
             if (name in HegimiTurnControls.names) return invokeControl(name,args)
             if (name == HegimiToolSearch.NAME) return search.invoke(args, definitions())
+            if (name == HegimiComputerLink.NAME) return computerLink.invoke(args) { request ->
+                actions.policy.authorize(sessionId, name, request, explicit = true) && exposed(name) && !takenOver && !disposed
+            }
+            if(name==HegimiBrowserTools.NAME) {
+                val local=try { HegimiBrowserTools.localRequest(args,projectRoots + control.extraRoots(false)) }
+                    catch(error:IllegalArgumentException) { return "错误，${error.message}" }
+                if(local==null && args.optString("display")=="background") return "后台选取仅支持项目文件"
+                if(local!=null) return if(authorize("files_open",local)) invoke("files_open",local) else AgentEngine.DENIED
+            }
             if (name == HegimiBrowserTools.NAME) return HegimiBrowserTools.invoke(sessionId,args,sidebar,contributions) {
                 !disposed && !takenOver && exposed(name) && sessions.any { it.id == sessionId && it.turnThread === owner }
             }
@@ -2765,7 +2756,7 @@ class NekoAgentPanel(
                 owner ?: return "当前轮次已结束", { write -> projectRoots + control.extraRoots(write) },
                 ::authorize) { !disposed && exposed(name) && sessions.any { it.id == sessionId && it.turnThread === owner } }
             if (name in HegimiCodexFiles.names) {
-                return codexFiles.invoke(name, args, projectRoots + control.extraRoots(name=="apply_patch"))
+                return codexFiles.invoke(name, args, projectRoots + control.extraRoots(name=="apply_patch"),sessionId)
             }
             actions.invoke(sessionId, name, args)?.let { return it }
             if (name == "update_plan") {
@@ -2909,17 +2900,27 @@ class NekoAgentPanel(
 
     /** 窗口真正关闭时由 MainActivity 调用；detach 只解绑监听，不销毁 WebView。 */
     fun dispose() {
+        if (disposed) return
+        stepUpdates.flush()
+        if(shared.deferClose(this)) {
+            voice.cancel()
+            threadActions.dispose()
+            return
+        }
         voice.dispose()
         codexAgents.dispose()
         if (disposed) return
-        sessions.forEach {
+        threadActions.dispose()
+        val owned = sessions.filter { it.owner === this }
+        owned.forEach {
             HegimiBackground.end(context, it)
             if (it.busy) workspace.finishTurn(it.id, "Agent 已关闭；后台任务可能继续")
             it.turnToken++
             it.cancelRequest()
         }
         disposed = true
-        sessions.forEach {
+        shared.detach(this)
+        sessions.filter { it.owner == null || it.owner === this }.forEach {
             questions.cancel(it.id)
             HegimiUnifiedExec.closeSession(it.id)
             ideTools.closeSession(it.id)
@@ -2956,6 +2957,7 @@ class NekoAgentPanel(
         val attachments: List<NekoAgentImageViews.Attachment> = emptyList(),
         val attribution: String = "",
         val callId: String = "",
+        val createdAt: Long = System.currentTimeMillis(),
     ) {
         val presentation by lazy(LazyThreadSafetyMode.NONE) { HegimiReplyPlugin.presentation(text) }
     }
@@ -2977,27 +2979,8 @@ class NekoAgentPanel(
         const val WEB_APP_ACTION_TIMEOUT_MS = 30_000L
         val pluginExecutionGate = NekoSharedPlugins.executionGate
 
-        /** 只服务打包页面自身需要的资源，路径逐一对应 assets。 */
-        val ASSET_WHITELIST = listOf(
-            "index.html", "hegimi-wallpaper.jpg", "agent.css", "agent.js", "agent-motion.js",
-            "agent-profiles.js", "agent-profiles.css", "agent-workspace.js", "agent-workspace.css",
-            "agent-settings.js", "agent-settings.css", "agent-clipboard.js",
-            "official-model-provider.js", "official-model-provider.css", "official-workbench.js", "official-goals.js",
-            "official-chat-layout.js", "official-chat-layout.css", "official-projects.js", "official-add.js", "official-skills.js", "official-library.css", "official-composer-actions.css", "official-layout-metrics.js",
-            "official-actions.js", "official-actions.css", "official-preferences.js", "official-preferences.css",
-            "official-model-controls.js", "official-voice.js", "official-permissions.js",
-            "official-commands.js", "official-session-tools.js", "official-replies.js", "official-replies.css",
-            "plugin-frame.html", "plugin-frame.js",
-        ).associate { "/agent/$it" to "neko-agent/$it" } + mapOf(
-            "/agent/InterVariable.ttf" to "dms/InterVariable.ttf",
-            "/agent/dms/InterVariable.ttf" to "dms/InterVariable.ttf",
-        )
-        val MIME_TYPES = mapOf(
-            "html" to "text/html",
-            "css" to "text/css",
-            "js" to "application/javascript",
-            "ttf" to "font/ttf",
-            "jpg" to "image/jpeg",
-        )
+        val ASSET_WHITELIST = HegimiPageResources.ASSET_WHITELIST
+        val MIME_TYPES = HegimiPageResources.MIME_TYPES
+
     }
 }

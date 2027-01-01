@@ -290,11 +290,15 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private val desktopHost = DesktopHost()
     internal val settingsOperations by lazy { HegimiSettingOwners(desktopHost) }
-    internal fun agentFilePanel(close: () -> Unit) = with(desktopHost) {
+    internal fun agentFilePanel(preview:(java.io.File,String)->Unit, close: () -> Unit) = with(desktopHost) {
         io.github.androiddesktop.files.TabbedFileManagerPanel(
             activity = this@MainActivity, controller = fileManagerController, dialogHost = this@MainActivity,
             onCloseWindow = close, onMessage = { updateConsole(it) },
-            onOpenFile = { file, title, choose -> openFileDocument(file,title,choose) },
+            inlineExtensions = HegimiFilePreviewPlugin.extensions,
+            onOpenFile = { file, title, choose ->
+                if(!choose && file.extension.lowercase() in HegimiFilePreviewPlugin.extensions) preview(file,title)
+                else openFileDocument(file,title,choose)
+            },
             onDetachTab = { transfer ->
                 addWindow(requestedApp = fileManagerApp(), mode = DisplayMode.PlaceholderSurface,
                     note = "文件标签拖出工作台", allowDuplicate = true, fileInitialTab = transfer,

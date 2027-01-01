@@ -49,7 +49,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
         val chatgpt: Boolean get() = pluginId == HegimiModelProviders.OPENAI && accountId != null
     }
 
-    data class ContextUsage(val used: Long, val limit: Long? = null, val source: String = "upstream", val billed: Long = used)
+    data class ContextUsage(val used: Long, val limit: Long? = null, val source: String = "upstream", val billed: Long = used, val breakdown: JSONObject? = null)
 
     data class ImageView(val title: String, val bytes: ByteArray)
     data class Step(val role: String, val text: String, val toolName: String? = null, val toolArgs: String? = null,

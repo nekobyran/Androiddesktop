@@ -89,7 +89,7 @@ export function installWorkbench(ui) {
 
   function renderFiles(container, state) {
     const entries = state.workspace.artifacts.filter(x => x.kind === "file").reverse();
-    container.append(header("会话文件", control("选择文件", "plus", () => invoke(files, "pick"), true)));
+    container.append(header("会话文件", control("选择文件", "plus", () => open("files"), true)));
     if (!entries.length) {
       empty(container, "document", "在这里预览文件", "支持文本、代码、图片和 PDF。预览不会发送给模型。");
       return;

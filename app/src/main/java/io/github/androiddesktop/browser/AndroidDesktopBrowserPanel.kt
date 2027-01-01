@@ -1257,7 +1257,14 @@ class AndroidDesktopBrowserPanel(
     private fun isWeb(url: String) = url.startsWith("https://", true) || url.startsWith("http://", true)
     private fun isPdf(url: String) = isWeb(url) && Uri.parse(url).path?.endsWith(".pdf", true) == true
 
-    private fun openDocument(tab: BrowserTab, url: String) {
+    fun showHtml(html:String) {
+        require(html.isNotBlank() && html.length<=2_000_000) { "请输入不超过两百万字符的网页" }
+        closeTool()
+        closeFind()
+        openDocument(createTab(showHome=false,activate=true), "about:blank", html)
+    }
+
+    private fun openDocument(tab: BrowserTab, url: String,html:String?=null) {
         if (disposed || tabs.none { it === tab }) return
         tab.webView.stopLoading()
         tab.document?.dispose()
@@ -1268,7 +1275,7 @@ class AndroidDesktopBrowserPanel(
         tab.url = url
         tab.title = Uri.parse(url).lastPathSegment ?: "文档"
         tab.favicon = null
-        tab.document = BrowserDocumentView(context, url) {
+        tab.document = BrowserDocumentView(context,url,html,::openUrlInNewTab) {
             tab.title = it
             renderTabs()
         }
@@ -1277,7 +1284,7 @@ class AndroidDesktopBrowserPanel(
     }
 
     private fun reloadTab(tab: BrowserTab) {
-        if (tab.document != null) openDocument(tab, tab.url) else tab.webView.reload()
+        if (tab.document != null) openDocument(tab, tab.url,tab.document?.html) else tab.webView.reload()
     }
 
     private fun showHome(tab: BrowserTab) {
