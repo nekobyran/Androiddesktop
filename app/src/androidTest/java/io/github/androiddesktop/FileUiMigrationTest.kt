@@ -238,7 +238,7 @@ class FileUiMigrationTest {
                             assertEquals(0, frame.contentTopInsetPx())
                             assertTrue(frame.fullscreen)
                         } else {
-                            val inset = (host.customization.windowTitleBarHeightDp.coerceIn(46, 72) *
+                            val inset = (host.customization.windowTitleBarHeightDp.coerceIn(32, 72) *
                                 frame.resources.displayMetrics.density).roundToInt()
                             assertEquals(inset, frame.contentTopInsetPx())
                             val top = android.graphics.Rect()
@@ -249,18 +249,26 @@ class FileUiMigrationTest {
                     }
                 }
                 fun switchTo(mode: DesktopDisplayMode) {
-                    val state = original.copy(displayMode = mode)
+                    val state = original.copy(displayMode = mode, windowChromeStyle = DesktopWindowChromeStyle.TitleBar)
                     store.save(state)
                     main { host.applyDesktopCustomization(state, requestDesktopAuthorization = false) }
                     awaitWindow(mode)
                 }
                 fun checkFullscreen(name: String) {
-                    await("full content to all four edges in $name") {
+                    await("fullscreen content below the configured chrome in $name") {
                         val location = IntArray(2).also(panel::getLocationInWindow)
                         val origin = IntArray(2).also(host.rootLayer::getLocationInWindow)
-                        frame.fullscreen && !frame.isLayoutRequested && frame.contentTopInsetPx() == 0 &&
-                            host.fullscreenFront && location.contentEquals(origin) &&
-                            panel.width == host.rootLayer.width && panel.height == host.rootLayer.height
+                        val inset = frame.contentTopInsetPx()
+                        val safe = if (host.customization.displayMode == DesktopDisplayMode.Android) {
+                            host.mobileContentInsets()
+                        } else android.graphics.Rect()
+                        origin[0] += safe.left
+                        origin[1] += safe.top + inset
+                        frame.fullscreen && !frame.isLayoutRequested && host.fullscreenFront &&
+                            frame.width == host.rootLayer.width && frame.height == host.rootLayer.height &&
+                            location.contentEquals(origin) &&
+                            panel.width == frame.width - safe.left - safe.right &&
+                            panel.height == frame.height - safe.top - safe.bottom - inset
                     }
                     main {
                         assertEquals(0f, frame.visibleCornerRadius(), 0f)
@@ -287,26 +295,13 @@ class FileUiMigrationTest {
                     checkFullscreen("files-ui-desktop-full.png")
                     main {
                         val handle = frame.javaClass.getDeclaredField("handle").apply { isAccessible = true }.get(frame) as View
-                        fun hover(yDp: Int) {
-                            val now = android.os.SystemClock.uptimeMillis()
-                            val event = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_HOVER_MOVE,
-                                frame.width / 2f, dp(yDp).toFloat(), 0)
-                            try {
-                                event.source = android.view.InputDevice.SOURCE_MOUSE
-                                frame.dispatchGenericMotionEvent(event)
-                            } finally {
-                                event.recycle()
-                            }
-                        }
-                        hover(24)
-                        assertTrue(handle.visibility != View.VISIBLE)
-                        hover(4)
-                        assertEquals(View.VISIBLE, handle.visibility)
-                        hover(24)
-                        assertEquals(View.VISIBLE, handle.visibility)
-                        hover(90)
-                        assertTrue(handle.visibility != View.VISIBLE)
-                        host.toggleFullscreenWindow(id)
+                        val bar = find(frame, "androiddesktop-window-titlebar")
+                        assertTrue(bar.isShown)
+                        assertEquals(bar.height, frame.contentTopInsetPx())
+                        assertEquals(View.GONE, handle.visibility)
+                        val exit = find(bar, activity.desktopText("退出全屏"))
+                        assertTrue(exit.isShown)
+                        assertTrue(exit.performClick())
                     }
                     await("restore window chrome") { !frame.fullscreen && !host.fullscreenFront && frame.contentTopInsetPx() > 0 }
                     switchTo(DesktopDisplayMode.Android)
