@@ -4,9 +4,8 @@ import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
-import android.view.Menu
+import android.view.Gravity
 import android.view.View
-import android.widget.PopupMenu
 import androidx.appcompat.content.res.AppCompatResources
 import java.util.UUID
 
@@ -213,53 +212,68 @@ private fun MainActivity.DesktopHost.renameDockFile(app: DesktopApp) {
     ))
 }
 
-internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp?) {
+internal fun MainActivity.DesktopHost.showDockActions(anchor: View, items: List<KotlinDesignActionMenu.Item>) {
     dockState.feedback.hide()
-    dockWindowMenu?.dismiss()
     hideDockWindowPreview()
-    val popup = PopupMenu(hostActivity, anchor)
-    dockWindowMenu = popup
-    fun Menu.action(label: String, call: () -> Unit) {
-        add(label).setOnMenuItemClickListener {
-            call()
-            true
+    KotlinDesignActionMenu.show(anchor, items, Gravity.CENTER, onShown = { menu ->
+        dockWindowMenu = menu
+        if (customization.autoHideDock) updateDockAutoVisibility()
+        menu.setOnDismissListener {
+            if (dockWindowMenu === menu) {
+                dockWindowMenu = null
+                if (customization.autoHideDock) updateDockAutoVisibility()
+            }
         }
+    })
+}
+
+internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp?) {
+    var group = 0
+    fun MutableList<KotlinDesignActionMenu.Item>.action(
+        label: String,
+        icon: Int,
+        destructive: Boolean = false,
+        children: List<KotlinDesignActionMenu.Item> = emptyList(),
+        invoke: () -> Unit = {},
+    ) {
+        add(KotlinDesignActionMenu.Item(size, label, group, icon, destructive = destructive,
+            children = children, onInvoke = invoke))
     }
     fun update(value: DesktopCustomization) {
         customizationStore.save(value)
         applyDesktopCustomization(value)
     }
-    with(popup.menu) {
+    val items = buildList<KotlinDesignActionMenu.Item> {
         if (app != null) {
             val key = app.instanceKey
             val windows = dockWindows(key)
-            action("打开 ${app.label}") { activateDockItem(app, anchor, -1) }
+            action("打开 ${app.label}", R.drawable.ic_open_24) { activateDockItem(app, anchor, -1) }
             for (id in windows) {
                 val state = when {
                     id in minimizedWindowIds -> " · 已最小化"
                     niriManager.isFocused(id) -> " · 当前"
                     else -> ""
                 }
-                action("${windowApps[id]?.label}  #$id$state") { focusColumn(id) }
+                action("${windowApps[id]?.label}  #$id$state", R.drawable.ic_desktop_24) { focusColumn(id) }
             }
             if (windows.isNotEmpty()) {
-                if (!isDockSession(app.packageName)) action("新建窗口") {
+                if (!isDockSession(app.packageName)) action("新建窗口", R.drawable.ic_add_24) {
                     val mode = if (isHostedToolApp(app)) DisplayMode.PlaceholderSurface else DisplayMode.PrivilegedVirtualDisplay
                     addWindow(app, mode, app.label, allowDuplicate = true,
                         launchOriginRect = NiriWindowMotion.anchorRect(anchor, rootLayer))
                 }
-                action(if (windows.size == 1) "关闭窗口" else "关闭全部窗口") {
+                action(if (windows.size == 1) "关闭窗口" else "关闭全部窗口", R.drawable.ic_close_24, destructive = true) {
                     windows.forEach { id -> if (id in columnViews) removeColumn(id) }
                 }
             }
-            if (app.packageName.startsWith(LINK)) action("重命名文件") { renameDockFile(app) }
+            if (app.packageName.startsWith(LINK)) action("重命名文件", R.drawable.ic_edit_24) { renameDockFile(app) }
             if (app.packageName.startsWith(GROUP)) {
-                action("重命名收纳") { editGroup(app) }
+                action("重命名收纳", R.drawable.ic_edit_24) { editGroup(app) }
                 val list = members(key)
                 if (list.isNotEmpty()) {
-                    val extract = addSubMenu("移出收纳")
-                    list.forEach { child ->
-                        extract.action(resolveDockEntry(child)?.label ?: child) {
+                    val extract = list.mapIndexed { index, child ->
+                        KotlinDesignActionMenu.Item(index, resolveDockEntry(child)?.label ?: child,
+                            iconRes = R.drawable.ic_open_24) {
                             list.remove(child)
                             dockPrefs.edit().putString("members.$key", list.joinToString("\n")).apply()
                             pinnedDockIdentities.add(child)
@@ -267,8 +281,9 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
                             refreshDockApps()
                         }
                     }
+                    action("移出收纳", R.drawable.ic_folder_open_24, children = extract)
                 }
-                action("删除收纳") {
+                action("删除收纳", R.drawable.ic_delete_24, destructive = true) {
                     showDesktopMaterialDialog(DesktopMaterialDialogSpec(
                         title = "删除收纳", message = "只移除收纳，里面的快捷方式将回到 Dock。",
                         negativeAction = DesktopMaterialDialogAction("cancel", "取消"),
@@ -280,39 +295,42 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
                     ))
                 }
             } else if (!isDockSession(app.packageName) || key in pinnedDockIdentities) {
-                action(if (key in pinnedDockIdentities) "从 Dock 移除" else "固定到 Dock") {
+                val pinned = key in pinnedDockIdentities
+                action(if (pinned) "从 Dock 移除" else "固定到 Dock",
+                    if (pinned) R.drawable.ic_close_24 else R.drawable.ic_pin_24) {
                     togglePinnedDockApp(app)
                 }
             }
             if (!isHostedToolApp(app) && !app.packageName.startsWith("androiddesktop.dock") &&
                 app.userId == android.os.Process.myUid() / 100_000) {
-                action("应用信息") {
+                action("应用信息", R.drawable.ic_info_24) {
                     hostActivity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.parse("package:${app.packageName}")))
                 }
             }
         }
-        action("新建收纳") { editGroup(null) }
+        group = 1
+        action("新建收纳", R.drawable.ic_folder_add_24) { editGroup(null) }
         for ((name, label) in listOf(START to "开始菜单", BIN to "回收站")) {
             val shortcut = DesktopApp(label, name, "", label)
             if (shortcut.instanceKey !in pinnedDockIdentities) {
-                action("添加$label") { togglePinnedDockApp(shortcut) }
+                action("添加$label", if (name == START) R.drawable.ic_apps_24 else R.drawable.ic_delete_24) { togglePinnedDockApp(shortcut) }
             }
         }
-        val looks = addSubMenu("材质设置")
-        for ((style, label) in listOf(DesktopSurfaceStyle.Liquid to "液态玻璃",
+        group = 2
+        val looks = listOf(DesktopSurfaceStyle.Liquid to "液态玻璃",
              DesktopSurfaceStyle.Gaussian to "磨砂玻璃", DesktopSurfaceStyle.Acrylic to "亚克力",
-             DesktopSurfaceStyle.Transparent to "透明", DesktopSurfaceStyle.Solid to "纯色")) {
-            looks.action(label) { update(customization.copy(dockSurfaceStyle = style)) }
+             DesktopSurfaceStyle.Transparent to "透明", DesktopSurfaceStyle.Solid to "纯色").mapIndexed { index, (style, label) ->
+            val icon = if (customization.dockSurfaceStyle == style) R.drawable.ic_check_24 else R.drawable.ic_palette_24
+            KotlinDesignActionMenu.Item(index, label, iconRes = icon) {
+                update(customization.copy(dockSurfaceStyle = style))
+            }
         }
-        action("Dock 设置") { openSettingsPage("Dock") }
-        action("关闭 Dock") { update(customization.withActiveDock(false)) }
+        action("材质设置", R.drawable.ic_palette_24, children = looks)
+        action("Dock 设置", R.drawable.ic_settings_24) { openSettingsPage("Dock") }
+        action("关闭 Dock", R.drawable.ic_close_24, destructive = true) { update(customization.withActiveDock(false)) }
     }
-    popup.setOnDismissListener {
-        if (dockWindowMenu === popup) dockWindowMenu = null
-        if (customization.autoHideDock) updateDockAutoVisibility()
-    }
-    popup.show()
+    showDockActions(anchor, items)
 }
 
 internal fun MainActivity.DesktopHost.handleDockFileTarget(

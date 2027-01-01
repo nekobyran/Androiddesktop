@@ -38,7 +38,6 @@ import android.widget.GridView
 import android.widget.ImageView
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -398,7 +397,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private var startMenuTileSignature: String = ""
     private var startMenuTileNotifyRunnable: Runnable? = null
 
-    private var dockWindowMenu: PopupMenu? = null
+    private var dockWindowMenu: KotlinDesignActionMenu.Handle? = null
     private var finderClockView: TextView? = null
 
     /** 首次启动引导：选择默认模式 + 介绍基本组件，只出现一次。 */

@@ -41,7 +41,7 @@ internal class IconGlassPlate {
             clip.rewind()
             clip.addOval(plate, Path.Direction.CW)
             edge.strokeWidth = (plate.width() * 0.038f).coerceAtLeast(1f)
-            edge.shader = SweepGradient(plate.centerX(), plate.centerY(), colors, null)
+            edge.shader = SweepGradient(plate.centerX(), plate.centerY(), Material3Tokens.ComposerGradient, null)
         }
         val effects = Material3Tokens.surfaces
         val checkpoint = canvas.save()
@@ -74,13 +74,6 @@ internal class IconGlassPlate {
             icon.scheduleSelf(tick, now + 33L)
         }
         return plate
-    }
-
-    private companion object {
-        val colors = intArrayOf(
-            0xff18b58b.toInt(), 0xff39c8ef.toInt(), 0xff8067ff.toInt(),
-            0xfff05baf.toInt(), 0xffffab45.toInt(), 0xff83d445.toInt(), 0xff18b58b.toInt(),
-        )
     }
 }
 
