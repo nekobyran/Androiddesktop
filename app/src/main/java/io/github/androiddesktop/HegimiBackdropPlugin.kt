@@ -72,15 +72,15 @@ internal class HegimiBackdropPlugin(
     private var active: Boolean? = null
     private var windowTint: Int? = null
 
-    private var windowImage = false
+    private var windowImage: String? = null
     private var pluginOverride = false
     private val useWindow get() = windowTint != null && !pluginOverride &&
-        (windowImage || !enabled || (source != "custom" && source != "video"))
+        (windowImage != null || !enabled || (source != "custom" && source != "video"))
 
-    fun setWindowBackdrop(alpha: Int?, hasImage: Boolean) {
-        if (windowTint == alpha && windowImage == hasImage) return
+    fun setWindowBackdrop(alpha: Int?, image: String?) {
+        if (windowTint == alpha && windowImage == image) return
         windowTint = alpha
-        windowImage = hasImage
+        windowImage = image
         pluginOverride = false
         active = null
         render()

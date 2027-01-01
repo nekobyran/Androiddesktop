@@ -487,13 +487,21 @@ class AswRfbView(context: Context, private val session: AswSession) : View(conte
         }
     }
 
+    internal var showWindowBackdrop = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(Color.BLACK)
+        if (!showWindowBackdrop) canvas.drawColor(Color.BLACK)
         synchronized(lock) {
             val frame = bitmap
             if (frame == null) {
-                paint.color = Color.WHITE; paint.textSize = 16f * resources.displayMetrics.scaledDensity
+                paint.color = if (showWindowBackdrop) Material3Tokens.OnSurface else Color.WHITE
+                paint.textSize = 16f * resources.displayMetrics.scaledDensity
                 canvas.drawText(message, 20f, 40f, paint)
             } else {
                 paint.color = Color.WHITE

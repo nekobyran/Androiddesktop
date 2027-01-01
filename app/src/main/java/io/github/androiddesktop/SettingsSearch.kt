@@ -59,7 +59,7 @@ internal object SettingsSearch {
         Category.Wallpaper to listOf(
             "壁纸来源", "壁纸轮换", "壁纸轮换间隔", "昼夜不同轮换",
             "白天开始", "夜间开始", "壁纸转场", "转场缓动", "壁纸转场时长", "壁纸缩放方式",
-            "壁纸目标帧率", "壁纸抗锯齿", 
+            "壁纸目标帧率", "壁纸抗锯齿",
             "当前壁纸", "参与轮换", "白天轮换", "夜间轮换", "网络图片 / 图片 API",
         ),
         Category.Desktop to listOf(
@@ -76,6 +76,7 @@ internal object SettingsSearch {
             "限制通知上岛", "允许上岛的应用",
         ),
         Category.BottomBar to listOf(
+            "三段式底栏与磁贴开始菜单",
             "样式", "材质", "启用底栏",
             "布局模式", "方向", "大小", "离屏幕底部间距",
             "透明度",
@@ -97,7 +98,7 @@ internal object SettingsSearch {
             "预览弹出动画",
         ),
         Category.Launcher to listOf(
-            "材质", "显示方式", "排列方式", 
+            "材质", "显示方式", "排列方式",
             "每行图标", "每页行数", "图标大小", "显示名称",
         ),
         Category.Window to listOf(
@@ -109,14 +110,14 @@ internal object SettingsSearch {
             "平铺拖放", "拖动平铺窗口", "插入提示", "边缘滚动触发宽度", "边缘滚动延迟", "边缘滚动最大速度",
             "概览拖放", "松手后保留概览", "工作区边缘触发高度", "工作区滚动延迟", "工作区滚动最大速度",
             "窗口焦点环", "显示焦点环", "焦点环宽度", "焦点环配色", "自定义焦点颜色", "渐变焦点环", "渐变角度", "相对工作区渐变",
-            "概览壁纸", "跟随桌面壁纸", "概览背景图片", "概览壁纸缩放", 
+            "概览壁纸", "跟随桌面壁纸", "概览背景图片", "概览壁纸缩放",
             "概览壁纸调暗", "概览壁纸饱和度", "概览壁纸对比度",
             "概览壁纸转场", "共用转场参数",
             "按显示器设置概览壁纸", "配置显示器", "恢复全局壁纸和缩放",
             "列内标签", "标签指示器", "单个标签时隐藏", "在列内预留空间", "标签位置",
             "指示器宽度", "指示器长度", "指示器与窗口间距", "标签间距", "标签圆角",
             "列宽与窗口边缘",
-            "窗口拉伸", "拉伸触发范围", "显示拉伸触发框", 
+            "窗口拉伸", "拉伸触发范围", "显示拉伸触发框",
             "窗口与工作区快捷键", "布局与动画", "窗口弹出动画",
             "窗口关闭动画", "Dock / 运行栏恢复动画", "应用窗口顶栏", "标题栏高度",
             "应用窗口标题栏倒影",
@@ -210,6 +211,8 @@ internal object SettingsSearch {
         "界面字重" to "font weight 粗细 medium",
         "背景不透明度" to "透明度 opacity transparency shell background",
         "背景模糊" to "background blur 高斯 毛玻璃",
+        "三段式底栏与磁贴开始菜单" to "三岛 磁贴 Metrology Command Center windhawk taskbar tiles",
+        "设置应用" to "每个应用 自有应用 终端 背景 壁纸 terminal appearance",
         "全局窗口模糊" to "全局外观 透明度与模糊 终端 台前调度 global appearance window blur terminal stage",
         "壁纸缩放方式" to "双向平铺 横向平铺 纵向平铺 原尺寸居中 tile horizontally vertically pad",
         "壁纸转场时长" to "壁纸渐隐切换 crossfade duration",

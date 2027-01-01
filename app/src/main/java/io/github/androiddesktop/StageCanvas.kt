@@ -52,7 +52,8 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         val dx = abs(event.x - downX)
         val dy = abs(event.y - downY)
         return when (mode) {
-            StageMode.Stage -> touched != null && touched != host.focused && maxOf(dx, dy) > slop
+            StageMode.Stage -> touched?.let { !host.board.sameGroup(it.app.instanceKey,
+                host.focused?.app?.instanceKey.orEmpty()) } == true && maxOf(dx, dy) > slop
             StageMode.Ribbon -> dx > slop && dx > dy * 1.4f
             StageMode.Panorama -> maxOf(dx, dy) > slop && touched != host.focused
             StageMode.Infinite -> host.board.overview && maxOf(dx, dy) > slop
@@ -114,14 +115,7 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                 val hit = touched
                 if (event.actionMasked == MotionEvent.ACTION_UP && scrolling && hit != null && hit != host.focused) {
                     if (mode == StageMode.Stage && host.focused?.bounds?.contains(event.x.toInt(), event.y.toInt()) == true) {
-                        val first = host.focused!!
-                        host.panes.remove(first)
-                        host.panes.remove(hit)
-                        host.panes.add(0, first)
-                        host.panes.add(1, hit)
-                        host.focus = 0
-                        host.board.template = if (width > workHeight) 0 else 1
-                        host.changeMode(StageMode.Tiles)
+                        host.attachToPrimary(hit)
                         return true
                     }
                     if (mode == StageMode.Panorama) {
@@ -140,7 +134,21 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
     fun updateDividers(frames: List<Rect>) {
         handles.forEach(::removeView)
         handles.clear()
-        if (host.maximized != null || host.board.mode !in listOf(StageMode.Tiles, StageMode.Ribbon)) return
+        if (host.maximized != null) return
+        if (host.board.mode == StageMode.Stage) {
+            val primary = host.focused?.app?.instanceKey ?: return
+            val members = host.panes.indices.filter { host.board.sameGroup(primary, host.panes[it].app.instanceKey) }
+            if (members.size > 1) {
+                val first = frames[members[0]]
+                val second = frames[members[1]]
+                val vertical = first.left != second.left
+                divider(members[0], vertical,
+                    if (vertical) (first.right + second.left) / 2 else first.centerX(),
+                    if (vertical) first.centerY() else (first.bottom + second.top) / 2)
+            }
+            return
+        }
+        if (host.board.mode !in listOf(StageMode.Tiles, StageMode.Ribbon)) return
         for (i in frames.indices) for (j in i + 1 until frames.size) {
             val a = frames[i]
             val b = frames[j]
@@ -171,7 +179,7 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         addView(grip, LayoutParams(w, h).apply { leftMargin = x - w / 2; topMargin = y - h / 2 })
         var down = 0f
         val board = host.board
-        val preset = board.template
+        val preset = board.effectiveTemplate(minOf(host.panes.size, 4), workHeight > width)
         val key = if (vertical) {
             if (preset in 6..9 && preset != 7 && x > width / 2) 3 else 0
         } else when {
@@ -183,6 +191,12 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         val extent = if (vertical) width else workHeight
         val first = host.panes[index]
         val original = first.bounds.width()
+        val savedFraction = board.splits[key]
+        var pending = false
+        val preview = Runnable {
+            pending = false
+            host.arrange(false, interactive = true)
+        }
         grip.setOnTouchListener { _, event ->
             val raw = if (vertical) event.rawX else event.rawY
             when (event.actionMasked) {
@@ -194,13 +208,54 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                     val delta = raw - down
                     if (board.mode == StageMode.Ribbon) {
                         board.resizeRibbon(first.app.instanceKey, (original + delta) / width)
+                    } else if (board.mode == StageMode.Stage) {
+                        val members = host.panes.filter { board.sameGroup(first.app.instanceKey, it.app.instanceKey) }
+                        val from = if (vertical) first.bounds.left else first.bounds.top
+                        val to = if (vertical) members.last().bounds.right else members.last().bounds.bottom
+                        board.splitGroup(first.app.instanceKey, (start + delta - from) / maxOf(1, to - from))
                     } else board.splits[key] = (start + delta) / extent
                     if (vertical) grip.translationX = delta else grip.translationY = delta
-                    host.arrange(false, interactive = true)
+                    if (!pending) {
+                        pending = true
+                        postOnAnimation(preview)
+                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    host.dividerDrag = false
-                    post { host.arrange() }
+                    removeCallbacks(preview)
+                    pending = false
+                    val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
+                    val tiled = board.mode == StageMode.Tiles
+                    if (cancelled && tiled && board.splits[key].isFinite() && !AppMotion.reducedMotion(context)) {
+                        val origin = start.toFloat() / extent
+                        val destination = if (savedFraction.isFinite()) savedFraction else origin
+                        grip.isEnabled = false
+                        android.animation.ValueAnimator.ofFloat(board.splits[key], destination).apply {
+                            duration = 160
+                            interpolator = android.view.animation.DecelerateInterpolator()
+                            addUpdateListener {
+                                val fraction = it.animatedValue as Float
+                                board.splits[key] = fraction
+                                val delta = fraction * extent - start
+                                if (vertical) grip.translationX = delta else grip.translationY = delta
+                                host.arrange(false, interactive = true)
+                            }
+                            addListener(object : android.animation.AnimatorListenerAdapter() {
+                                override fun onAnimationEnd(animation: android.animation.Animator) {
+                                    board.splits[key] = savedFraction
+                                    host.dividerDrag = false
+                                    host.arrange(false)
+                                }
+                            })
+                            start()
+                        }
+                    } else {
+                        if (cancelled && tiled) board.splits[key] = savedFraction
+                        host.dividerDrag = false
+                        post {
+                            host.arrange(false)
+                            host.save()
+                        }
+                    }
                 }
             }
             true

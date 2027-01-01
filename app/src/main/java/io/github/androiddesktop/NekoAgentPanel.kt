@@ -199,8 +199,8 @@ class NekoAgentPanel(
     private val backdrop = HegimiBackdropPlugin(this, webView, onPickImage, onPickVideo, ::sendState, ::notice)
     private var lastBackdropPreview: ByteArray? = null
 
-    internal fun setWindowBackdrop(enabled: Boolean, alpha: Int, hasImage: Boolean) {
-        backdrop.setWindowBackdrop(if (enabled) alpha else null, hasImage)
+    internal fun setWindowBackdrop(enabled: Boolean, alpha: Int, image: String?) {
+        backdrop.setWindowBackdrop(if (enabled) alpha else null, image)
     }
     private val projects = HegimiProjects(context, bus, ::postEvent, ::notice)
     private val portLock = Any()

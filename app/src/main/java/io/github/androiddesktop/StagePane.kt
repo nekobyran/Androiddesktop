@@ -140,8 +140,18 @@ internal class StagePane(
                                 next.top.coerceIn(0, maxOf(0, height - next.height())))
                         }
                     }
-                    host.board.floating(app.instanceKey, next, scene.width, height)
-                    host.arrange(animate = false, interactive = event.actionMasked == MotionEvent.ACTION_MOVE)
+                    if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                        if (next != bounds) {
+                            bounds.set(next)
+                            motion.place(next, 0f, 0f, animate = false, interactive = true)
+                        }
+                    } else {
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            host.board.floating(app.instanceKey, next, scene.width, height)
+                            host.save()
+                        }
+                        host.arrange(animate = false)
+                    }
                 }
             }
             true

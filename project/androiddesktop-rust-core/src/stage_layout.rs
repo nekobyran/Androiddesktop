@@ -1,7 +1,7 @@
 // PaperFly Stage v2.3.0, copyright 2026 businiaoyo.
 // LicenseRef-MITNC-1.0, see project/stage/LICENSE.
 use jni::{
-    objects::{JClass, JFloatArray},
+    objects::{JClass, JFloatArray, JIntArray},
     sys::jintArray,
     JNIEnv,
 };
@@ -422,6 +422,131 @@ pub extern "system" fn Java_io_github_androiddesktop_StageGeometry_layoutWithFra
             let _ = env.throw_new(
                 "java/lang/IllegalArgumentException",
                 format!("StageGeometry fractions: {error}"),
+            );
+            std::ptr::null_mut()
+        }
+    }
+}
+
+// StageLayout.horizontalSplit, PaneLayout.member and StageLayout.mapMember.
+// The focused card is the reference canvas for every multi-app rail preview.
+fn group_layout(
+    width: i32,
+    height: i32,
+    density: f32,
+    focus: i32,
+    scroll: i32,
+    groups: &[i32],
+    split: &[f32],
+) -> Vec<i32> {
+    let mut scene = Scene {
+        w: width as f32,
+        h: height as f32,
+        density,
+        focus: 0,
+        scroll: scroll as f32,
+        bounds: vec![0; groups.len() * 4],
+    };
+    if groups.is_empty() || width <= 0 || height <= 0 {
+        return scene.bounds;
+    }
+    let focused = (focus.max(0) as usize).min(groups.len() - 1);
+    let mut indices = std::collections::HashMap::new();
+    let mut cards: Vec<Vec<usize>> = Vec::new();
+    for (app, &group) in groups.iter().enumerate() {
+        let slot = *indices.entry(group).or_insert_with(|| {
+            cards.push(Vec::new());
+            cards.len() - 1
+        });
+        cards[slot].push(app);
+        if app == focused {
+            scene.focus = slot;
+        }
+    }
+    scene.bounds.truncate(cards.len() * 4);
+    scene.stage();
+    let frames = std::mem::replace(&mut scene.bounds, vec![0; groups.len() * 4]);
+    let reference = &frames[scene.focus * 4..scene.focus * 4 + 4];
+    let rw = (reference[2] - reference[0]) as f32;
+    let rh = (reference[3] - reference[1]) as f32;
+    let horizontal = width >= height;
+    for (members, frame) in cards.iter().zip(frames.chunks_exact(4)) {
+        let n = members.len().min(4);
+        if n == 1 {
+            let offset = members[0] * 4;
+            scene.bounds[offset..offset + 4].copy_from_slice(frame);
+            continue;
+        }
+        if rw <= 0.0 || rh <= 0.0 {
+            continue;
+        }
+        let w = (frame[2] - frame[0]) as f32;
+        let h = (frame[3] - frame[1]) as f32;
+        let scale = (w / rw).min(h / rh);
+        let x = frame[0] as f32 + (w - rw * scale) * 0.5;
+        let y = frame[1] as f32 + (h - rh * scale) * 0.5;
+        let length = if horizontal { rw } else { rh };
+        let rest = (n - 1) as f32;
+        let gap = scene.dp(4.0).min(((length - n as f32) / rest).max(0.0));
+        let available = length - gap * rest;
+        let first = split
+            .get(members[0])
+            .copied()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.2, 0.8))
+            .unwrap_or(1.0 / n as f32);
+        for (index, &app) in members.iter().take(n).enumerate() {
+            let weight = if index == 0 {
+                first
+            } else {
+                (1.0 - first) / rest
+            };
+            let start = if index == 0 {
+                0.0
+            } else {
+                available * (first + (index - 1) as f32 * (1.0 - first) / rest) + gap * index as f32
+            };
+            let end = start + available * weight;
+            scene.put(
+                app,
+                if horizontal {
+                    [x + start * scale, y, x + end * scale, y + rh * scale]
+                } else {
+                    [x, y + start * scale, x + rw * scale, y + end * scale]
+                },
+            );
+        }
+    }
+    scene.bounds
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_StageGeometry_groupLayout(
+    mut env: JNIEnv,
+    _: JClass,
+    width: i32,
+    height: i32,
+    density: f32,
+    focus: i32,
+    scroll: i32,
+    groups: JIntArray,
+    split: JFloatArray,
+) -> jintArray {
+    let result = env.get_array_length(&groups).and_then(|len| {
+        let mut ids = vec![0; len as usize];
+        let mut weights = vec![0.0; env.get_array_length(&split)? as usize];
+        env.get_int_array_region(&groups, 0, &mut ids)?;
+        env.get_float_array_region(&split, 0, &mut weights)?;
+        Ok(group_layout(
+            width, height, density, focus, scroll, &ids, &weights,
+        ))
+    });
+    match result {
+        Ok(bounds) => super::jni_int_array(&mut env, &bounds, "StageGeometry.groupLayout"),
+        Err(error) => {
+            let _ = env.throw_new(
+                "java/lang/IllegalArgumentException",
+                format!("StageGeometry group arrays: {error}"),
             );
             std::ptr::null_mut()
         }

@@ -29,7 +29,23 @@ internal class SettingsBackdrop(
     private val mapping = Matrix()
     private val bounds = RectF()
     private val below = ArrayList<BorderlessDesktopWindow>()
-    private val sources = mutableSetOf<BorderlessDesktopWindow>()
+    private val sources = mutableMapOf<BorderlessDesktopWindow, RecordedLayer>()
+    private var recordedIcons: RecordedLayer? = null
+
+    private class RecordedLayer(view: View, transform: Matrix, private val index: Int) {
+        private val position = Matrix(transform)
+        private val width = view.width
+        private val height = view.height
+        private val opacity = view.alpha
+        private val z = view.z
+        private val background = view.background
+        private val backgroundAlpha = background?.alpha
+
+        fun matches(view: View, transform: Matrix, order: Int) =
+            index == order && position == transform && width == view.width && height == view.height &&
+                opacity == view.alpha && z == view.z && background === view.background &&
+                backgroundAlpha == view.background?.alpha
+    }
 
     init {
         surface.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -39,7 +55,8 @@ internal class SettingsBackdrop(
     }
 
     private fun releaseSources() {
-        sources.forEach { it.releaseBackdrop(windowId) }
+        recordedIcons = null
+        sources.keys.forEach { it.releaseBackdrop(windowId) }
         sources.clear()
     }
 
@@ -64,6 +81,7 @@ internal class SettingsBackdrop(
             releaseSources()
             blur?.let {
                 it.drawBelow = null
+                it.belowUnchanged = null
                 surface.removeView(it)
             }
             blur = null
@@ -92,10 +110,44 @@ internal class SettingsBackdrop(
         }
         if (!visible || blur != null) return
         blur = CroppedBlurView(surface.context).also {
-            if (imageLayer == null) it.drawBelow = ::drawWindows
+            if (imageLayer == null) {
+                it.drawBelow = ::drawWindows
+                it.belowUnchanged = ::belowUnchanged
+            }
             it.setupWith(imageLayer ?: wallpaper, 1f, false).setOverlayColor(Color.TRANSPARENT).setBlurRadius(pixels)
             attachLayer(it, image = false)
         }
+    }
+
+    // The recorded commands reference live nodes. Re-record only when composition changes.
+    private fun belowUnchanged(): Boolean {
+        val layer = blur ?: return false
+        if (icons.isShown) {
+            mapWindow(icons, layer)
+            if (recordedIcons?.matches(icons, mapping, 0) != true) return false
+        } else if (recordedIcons != null) return false
+        if (wallpaperOnly) return true
+        val owner = surface as? BorderlessDesktopWindow ?: (surface.parent?.parent as? BorderlessDesktopWindow) ?: return false
+        val ownerIndex = workspace.indexOfChild(owner)
+        if (ownerIndex < 0) return false
+        var count = 0
+        for (i in 0 until workspace.childCount) {
+            val frame = candidate(i, owner, ownerIndex, layer) ?: continue
+            if (sources[frame]?.matches(frame, mapping, i) != true) return false
+            count++
+        }
+        return count == sources.size
+    }
+
+    private fun candidate(i: Int, owner: BorderlessDesktopWindow, ownerIndex: Int, layer: View): BorderlessDesktopWindow? {
+        val frame = workspace.getChildAt(i) as? BorderlessDesktopWindow ?: return null
+        if (frame.visibility != View.VISIBLE || frame.alpha <= 0f) return null
+        if (frame.z > owner.z || frame.z == owner.z && i >= ownerIndex) return null
+        if (frame.hasWindowBlur || isSettings(frame.windowId)) return null
+        mapWindow(frame, layer)
+        bounds.set(0f, 0f, frame.width.toFloat(), frame.height.toFloat())
+        mapping.mapRect(bounds)
+        return frame.takeIf { bounds.intersects(0f, 0f, layer.width.toFloat(), layer.height.toFloat()) }
     }
 
     // Exclude all blur readers so a stacking change cannot create a RenderNode cycle.
@@ -105,9 +157,10 @@ internal class SettingsBackdrop(
         val owner = surface as? BorderlessDesktopWindow ?: (surface.parent?.parent as? BorderlessDesktopWindow) ?: return
         val ownerIndex = workspace.indexOfChild(owner)
         if (ownerIndex < 0 || owner.windowId != windowId) return
-        // The separate icon layer excludes settings itself, so it cannot feed back into its own blur.
+        recordedIcons = null
         if (icons.isShown) {
             mapWindow(icons, layer)
+            recordedIcons = RecordedLayer(icons, mapping, 0)
             val checkpoint = canvas.save()
             canvas.concat(mapping)
             iconLayer.setBounds(0, 0, icons.width, icons.height)
@@ -117,17 +170,11 @@ internal class SettingsBackdrop(
         if (wallpaperOnly) return
         below.clear()
         for (i in 0 until workspace.childCount) {
-            val frame = workspace.getChildAt(i) as? BorderlessDesktopWindow ?: continue
-            if (frame.visibility != View.VISIBLE || frame.alpha <= 0f) continue
-            if (frame.z > owner.z || frame.z == owner.z && i >= ownerIndex) continue
-            if (frame.hasWindowBlur || isSettings(frame.windowId)) continue
-            mapWindow(frame, layer)
-            bounds.set(0f, 0f, frame.width.toFloat(), frame.height.toFloat())
-            mapping.mapRect(bounds)
-            if (!bounds.intersects(0f, 0f, layer.width.toFloat(), layer.height.toFloat())) continue
+            val frame = candidate(i, owner, ownerIndex, layer) ?: continue
+            sources[frame] = RecordedLayer(frame, mapping, i)
             below.add(frame)
         }
-        val iterator = sources.iterator()
+        val iterator = sources.keys.iterator()
         while (iterator.hasNext()) {
             val previous = iterator.next()
             if (previous !in below) {
@@ -137,7 +184,6 @@ internal class SettingsBackdrop(
         }
         below.sortBy { it.z }
         for (frame in below) {
-            sources.add(frame)
             mapWindow(frame, layer)
             val save = canvas.save()
             canvas.concat(mapping)

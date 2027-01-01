@@ -76,21 +76,27 @@ internal class StageControls(private val host: StageActivity, private val area: 
         }, LinearLayout.LayoutParams(dp(size), dp(size)))
     }
 
-    private fun appIcon(app: DesktopApp, size: Int): ImageView {
-        val icon = ImageView(host).apply {
-            contentDescription = app.label
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
-            setImageDrawable(icons[app.instanceKey] ?: DefaultAppIconDrawable(app.label, app.glyph, app.packageName))
-        }
-        if (icons[app.instanceKey] == null) CoreIoDispatcher.execute {
-            val graphic = host.repository.loadCachedIcon(app.packageName)
-            if (graphic != null) {
-                icons.put(app.instanceKey, graphic)
-                icon.post { icon.setImageDrawable(graphic) }
+    private fun appIcon(app: DesktopApp, size: Int) = ImageView(host).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+        bindIcon(this, app)
+    }
+
+    private fun bindIcon(icon: ImageView, app: DesktopApp) {
+        val key = app.instanceKey
+        if (icon.tag == key) return
+        icon.tag = key
+        icon.contentDescription = app.label
+        val cached = icons[key]
+        icon.setImageDrawable(cached?.constantState?.newDrawable() ?: cached
+            ?: DefaultAppIconDrawable(app.label, app.glyph, app.packageName))
+        if (cached == null) CoreIoDispatcher.execute {
+            val graphic = host.repository.loadCachedIcon(app.packageName) ?: return@execute
+            icons.put(key, graphic)
+            host.runOnUiThread {
+                if (icon.tag == key) icon.setImageDrawable(graphic.constantState?.newDrawable() ?: graphic)
             }
         }
-        return icon
     }
 
     fun refresh() {
@@ -215,6 +221,7 @@ internal class StageControls(private val host: StageActivity, private val area: 
 
     private fun templates() {
         val menu = list("多任务平铺")
+        if (host.panes.size < 2) row(menu, "添加应用后选择分屏布局", R.drawable.ic_add_24) { picker() }
         fun apply(index: Int) {
             host.board.template = index
             host.board.splits.fill(Float.NaN)
@@ -223,8 +230,7 @@ internal class StageControls(private val host: StageActivity, private val area: 
         }
         row(menu, "自动布局", R.drawable.ic_view_grid_24, host.board.template < 0) { apply(-1) }
         StageGeometry.presets.forEachIndexed { index, name ->
-            val capacity = if (index < 2) 2 else if (index < 7) 3 else 4
-            if (capacity >= minOf(host.panes.size, 4)) {
+            if (host.board.capacity(index) == minOf(host.panes.size, 4)) {
                 row(menu, name, R.drawable.ic_view_grid_24, host.board.template == index) { apply(index) }
             }
         }
@@ -232,6 +238,23 @@ internal class StageControls(private val host: StageActivity, private val area: 
 
     fun windowMenu(pane: StagePane) {
         val menu = list(pane.app.label)
+        if (host.board.mode == StageMode.Stage) {
+            if (host.board.grouped(pane.app.instanceKey)) {
+                row(menu, "移出应用组", R.drawable.ic_swap_24) {
+                    host.board.separate(pane.app.instanceKey)
+                    host.choose(host.panes.indexOf(pane))
+                }
+            } else if (pane != host.focused) {
+                row(menu, "与主窗口分屏", R.drawable.ic_view_grid_24) { host.attachToPrimary(pane) }
+            } else if (host.panes.size > 1) {
+                row(menu, "添加到当前分屏", R.drawable.ic_view_grid_24) {
+                    val options = list("选择分屏应用")
+                    host.panes.filter { it !== pane }.forEach { other ->
+                        row(options, other.app.label, R.drawable.ic_add_24) { host.attachToPrimary(other) }
+                    }
+                }
+            }
+        }
         row(menu, if (host.maximized == pane) "退出全屏" else "全屏", R.drawable.ic_fullscreen_24) {
             host.maximize(if (host.maximized == pane) null else pane)
         }
@@ -296,6 +319,22 @@ internal class StageControls(private val host: StageActivity, private val area: 
 
     fun picker() {
         val body = sheet("添加应用")
+        val heading = body.getChildAt(0) as LinearLayout
+        val selected = linkedMapOf<String, DesktopApp>()
+        val running = host.panes.mapTo(mutableSetOf()) { it.app.instanceKey }
+        var multi = false
+        val select = BuiltinMaterialActions.text(host).apply { text = "多选" }
+        heading.addView(select, 1)
+        val confirm = BuiltinMaterialActions.tonal(host).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                dismiss()
+                selected.values.forEach { host.add(it, false) }
+                host.maximized = null
+                host.choose(host.panes.lastIndex)
+            }
+        }
+        heading.addView(confirm, 2)
         val field = MaterialSurfaceControls.inputField(host, "搜索应用")
         body.addView(field, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(12); marginEnd = dp(12) })
         val grid = GridView(host).apply {
@@ -314,14 +353,12 @@ internal class StageControls(private val host: StageActivity, private val area: 
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val app = getItem(position)
-                return LinearLayout(host).apply {
+                val cell = convertView as? LinearLayout ?: LinearLayout(host).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    contentDescription = "添加 " + app.label
                     setPadding(dp(4), dp(8), dp(4), dp(6))
                     addView(appIcon(app, 44))
                     addView(TextView(host).apply {
-                        text = app.label
                         textSize = 12f
                         gravity = Gravity.CENTER
                         maxLines = 1
@@ -329,6 +366,16 @@ internal class StageControls(private val host: StageActivity, private val area: 
                         setTextColor(Material3Tokens.OnSurface)
                     }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
                 }
+                val checked = app.instanceKey in selected
+                val open = app.instanceKey in running
+                bindIcon(cell.getChildAt(0) as ImageView, app)
+                (cell.getChildAt(1) as TextView).text = (if (checked) "✓ " else if (open) "● " else "") + app.label
+                cell.contentDescription = (if (checked) "已选择 " else if (open) "已打开 " else "添加 ") + app.label
+                cell.background = if (checked) GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Material3Tokens.PrimaryContainer)
+                } else null
+                return cell
             }
         }
         grid.adapter = adapter
@@ -338,10 +385,33 @@ internal class StageControls(private val host: StageActivity, private val area: 
             adapter.notifyDataSetChanged()
         }
         field.editText?.doAfterTextChanged { filter() }
+        fun updateSelection() {
+            select.text = if (multi) "取消" else "多选"
+            confirm.visibility = if (multi) View.VISIBLE else View.GONE
+            confirm.text = "添加 (${selected.size})"
+            confirm.isEnabled = selected.isNotEmpty()
+            adapter.notifyDataSetChanged()
+        }
+        select.setOnClickListener {
+            multi = !multi
+            selected.clear()
+            updateSelection()
+        }
         grid.setOnItemClickListener { _, _, index, _ ->
             val app = visible[index]
-            dismiss()
-            host.add(app)
+            if (!multi) {
+                dismiss()
+                host.add(app)
+            } else if (app.instanceKey !in running) {
+                if (selected.remove(app.instanceKey) == null) {
+                    if (running.size + selected.size >= host.board.mode.limit) {
+                        DesktopFeedback.show(body, "当前模式最多显示 ${host.board.mode.limit} 个应用")
+                        return@setOnItemClickListener
+                    }
+                    selected[app.instanceKey] = app
+                }
+                updateSelection()
+            }
         }
         loadApps { filter() }
     }

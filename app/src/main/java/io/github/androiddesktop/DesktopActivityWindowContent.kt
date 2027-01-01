@@ -782,7 +782,11 @@ private fun MainActivity.DesktopHost.bindWindowBackdrop(
         settingsPanels.containsKey(it)
     }
     val store = WindowAppearanceStore(frame.context)
-    val packageName = windowApps.getValue(frame.windowId).packageName
+    val packageName = when (panel) {
+        is AswRfbView -> aswPackage
+        is RemoteHostWindowView -> remoteHostPackage
+        else -> windowApps.getValue(frame.windowId).packageName
+    }
     val panelAlpha = panel.background?.alpha
     val frameAlpha = frame.background.alpha
     val update: (DesktopCustomization) -> Unit = { state ->
@@ -818,7 +822,8 @@ private fun MainActivity.DesktopHost.bindWindowBackdrop(
         when (panel) {
             is TabbedFileManagerPanel -> panel.setPageBackgroundAlpha(if (enabled) alpha else 255)
             is SelfOfficeWindowPanel -> panel.setWindowBackdrop(enabled)
-            is NekoAgentPanel -> panel.setWindowBackdrop(enabled, alpha, look?.image != null)
+            is NekoAgentPanel -> panel.setWindowBackdrop(enabled, alpha, look?.image)
+            is AswRfbView -> panel.showWindowBackdrop = enabled
             is TerminalPanel -> panel.updateAppearance(if (enabled) blurredTerminal else terminal)
             is IdePanel -> panel.setWindowBackdrop(enabled, if (enabled) blurredTerminal else TerminalAppearance())
         }
@@ -875,7 +880,7 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
             background.alpha = 0
         } else if (content is WirelessDebugGuidePanel) {
             bindWindowBackdrop(this, content)
-        } else if (content is FrameLayout && id !in embeddedSessions && id !in aswViews && id !in remoteHostViews) {
+        } else if (content is FrameLayout && id !in embeddedSessions) {
             bindWindowBackdrop(this, content.getChildAt(0), content)
         }
         mediaPanels[id]?.let { panel ->

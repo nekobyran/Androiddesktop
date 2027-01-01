@@ -11,11 +11,14 @@ internal object StageGeometry {
         focus: Int, scroll: Int, count: Int, fractions: FloatArray,
     ): IntArray
 
+    @JvmStatic external fun groupLayout(width: Int, height: Int, density: Float, focus: Int,
+        scroll: Int, groups: IntArray, split: FloatArray): IntArray
+
     val presets = listOf("左右双分", "上下双分", "左一右二", "左二右一", "上一下二", "上二下一",
         "三列并排", "四宫格", "上三下一", "上一下三", "左一右三", "左三右一")
 }
 
-internal enum class StageMode(val title: String, val summary: String, val limit: Int = 12) {
+internal enum class StageMode(val title: String, val summary: String, val limit: Int = Int.MAX_VALUE) {
     Stage("台前调度", "侧栏切换，主窗聚焦"),
     Tiles("多任务平铺", "分隔条调节比例，十二种布局", 4),
     Ribbon("连排分屏", "横向滑动，拖动分隔条调宽"),
@@ -33,7 +36,42 @@ internal class StageViewport {
     var overview = false
     val splits = FloatArray(5) { Float.NaN }
     val camera = FloatArray(3)
+    private val groups = mutableMapOf<String, Int>()
+    private val groupSplits = mutableMapOf<Int, Float>()
     private val widths = mutableMapOf<String, Float>()
+
+    fun sameGroup(a: String, b: String): Boolean = a == b || groups[a]?.let { it == groups[b] } == true
+    fun grouped(id: String) = groups[id]?.let { group -> groups.values.count { it == group } > 1 } == true
+
+    fun join(main: String, other: String): Boolean {
+        val key = groups.getOrPut(main) { (groups.values.maxOrNull() ?: 0) + 1 }
+        if (groups.values.count { it == key } >= 4) return false
+        groups[other] = key
+        groupSplits.remove(key)
+        return true
+    }
+
+    fun separate(id: String) {
+        val old = groups.remove(id) ?: return
+        groupSplits.remove(old)
+        if (groups.values.count { it == old } == 1) groups.entries.removeAll { it.value == old }
+    }
+
+    fun splitGroup(id: String, fraction: Float) {
+        groups[id]?.let { groupSplits[it] = fraction.coerceIn(0.2f, 0.8f) }
+    }
+
+    fun effectiveTemplate(count: Int, portrait: Boolean): Int {
+        if (template in StageGeometry.presets.indices && capacity(template) == count) return template
+        return when (count) {
+            2 -> if (portrait) 1 else 0
+            3 -> if (portrait) 4 else 2
+            4 -> 7
+            else -> -1
+        }
+    }
+
+    fun capacity(index: Int) = if (index < 2) 2 else if (index < 7) 3 else 4
     private val floating = mutableMapOf<String, FloatArray>()
     private val spatial = mutableMapOf<String, FloatArray>()
 
@@ -48,12 +86,15 @@ internal class StageViewport {
         select(mode)
         template = -1
         splits.fill(Float.NaN)
+        groups.clear()
+        groupSplits.clear()
         widths.clear()
         floating.clear()
         spatial.clear()
     }
 
     fun forget(id: String) {
+        separate(id)
         widths.remove(id)
         floating.remove(id)
         spatial.remove(id)
@@ -97,8 +138,53 @@ internal class StageViewport {
         camera[1] += (y - h / 2f - dy) / before - (y - h / 2f) / after
     }
 
+    fun saveState(ids: List<String>): String {
+        val json = org.json.JSONObject()
+        fun numbers(values: FloatArray) = org.json.JSONArray().apply {
+            for (value in values) put(if (value.isFinite()) value.toDouble() else org.json.JSONObject.NULL)
+        }
+        json.put("splits", numbers(splits)).put("camera", numbers(camera))
+            .put("scroll", scroll).put("overview", overview)
+        for (id in ids) {
+            val data = org.json.JSONObject()
+            groups[id]?.let { data.put("group", it); groupSplits[it]?.let { f -> data.put("split", f.toDouble()) } }
+            widths[id]?.let { data.put("width", it.toDouble()) }
+            floating[id]?.let { data.put("desktop", numbers(it)) }
+            spatial[id]?.let { data.put("spatial", numbers(it)) }
+            json.put(id, data)
+        }
+        return json.toString()
+    }
+
+    fun restoreState(ids: List<String>, saved: String?) {
+        if (saved.isNullOrEmpty()) return
+        val json = org.json.JSONObject(saved)
+        fun org.json.JSONArray.floats(n: Int) = FloatArray(n) { optDouble(it, Double.NaN).toFloat() }
+        json.getJSONArray("splits").floats(5).copyInto(splits)
+        json.getJSONArray("camera").floats(3).copyInto(camera)
+        scroll = json.optInt("scroll")
+        overview = json.optBoolean("overview")
+        for (id in ids) {
+            val data = json.optJSONObject(id) ?: continue
+            if (data.has("group")) {
+                val group = data.getInt("group")
+                groups[id] = group
+                if (data.has("split")) groupSplits[group] = data.getDouble("split").toFloat()
+            }
+            if (data.has("width")) widths[id] = data.getDouble("width").toFloat()
+            data.optJSONArray("desktop")?.let { floating[id] = it.floats(4) }
+            data.optJSONArray("spatial")?.let { spatial[id] = it.floats(4) }
+        }
+    }
+
     fun frames(ids: List<String>, focus: Int, w: Int, h: Int, density: Float): List<Rect> {
         val n = ids.size
+        if (mode == StageMode.Stage) {
+            val keys = IntArray(n) { groups[ids[it]] ?: (Int.MAX_VALUE - it) }
+            val result = StageGeometry.groupLayout(w, h, density, focus, scroll, keys,
+                FloatArray(n) { groupSplits[keys[it]] ?: Float.NaN })
+            return unpack(result)
+        }
         val parameters = when (mode) {
             StageMode.Tiles -> splits
             StageMode.Ribbon -> FloatArray(n) { widths[ids[it]] ?: Float.NaN }
@@ -113,7 +199,11 @@ internal class StageViewport {
         }
         val result = StageGeometry.layoutWithFractions(mode.ordinal, template, w, h, density,
             if (mode == StageMode.Infinite && overview) -1 else focus, scroll, n, parameters)
-        return List(n) { i ->
+        return unpack(result)
+    }
+
+    private fun unpack(result: IntArray): List<Rect> {
+        return List(result.size / 4) { i ->
             val offset = 4 * i
             Rect(result[offset], result[offset + 1], result[offset + 2], result[offset + 3])
         }

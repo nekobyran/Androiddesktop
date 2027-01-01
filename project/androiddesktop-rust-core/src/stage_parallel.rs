@@ -47,7 +47,7 @@ pub(super) fn layout(scene: &mut Scene, template: i32, values: &[f32]) {
         7..=11 => 4,
         _ => 0,
     };
-    let preset = if capacity >= n {
+    let preset = if capacity == n {
         template
     } else {
         default_preset(n as i32, h > w, 0)

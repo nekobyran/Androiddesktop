@@ -347,7 +347,7 @@ data class DesktopCustomization(
     val lockLandscape: Boolean = true,
     val highRefreshRate: Boolean = false,
     val workbenchEnabled: Boolean = true,
-    val dockEnabled: Boolean = true,
+    val dockEnabled: Boolean = false,
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val monochromeIcons: Boolean = false,
@@ -366,13 +366,13 @@ data class DesktopCustomization(
     val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val chromeLaunchStyle: DesktopChromeLaunchStyle = DesktopChromeLaunchStyle.Original,
 
-    val bottomBarEnabled: Boolean = false,
+    val bottomBarEnabled: Boolean = true,
     val bottomBarDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val bottomBarSizePercent: Int = 100,
     val bottomBarOpacityPercent: Int = 82,
     val bottomBarSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     /** 底栏布局模式：全宽 / 单岛 / 双岛 / 三岛。 */
-    val bottomBarLayoutStyle: DesktopBottomBarLayoutStyle = DesktopBottomBarLayoutStyle.FullWidth,
+    val bottomBarLayoutStyle: DesktopBottomBarLayoutStyle = DesktopBottomBarLayoutStyle.TripleIsland,
     /** 底栏与屏幕底边的默认间距（dp），比旧版更宽松。 */
     val bottomBarBottomGapDp: Int = 18,
     val bottomBarShowClock: Boolean = true,
@@ -561,7 +561,7 @@ class DesktopCustomizationStore(context: Context) {
         lockLandscape = prefs.getBoolean(PREF_LOCK_LANDSCAPE, DesktopCustomization.Default.lockLandscape),
         highRefreshRate = prefs.getBoolean(PREF_HIGH_REFRESH_RATE, DesktopCustomization.Default.highRefreshRate),
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
-        dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, true),
+        dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, DesktopCustomization.Default.dockEnabled),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         iconTheme = prefs.getString(PREF_ICON_THEME, "").orEmpty(),

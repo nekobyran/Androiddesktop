@@ -103,7 +103,7 @@ internal class CommandCenterButton(
         paint.color = when {
             android.R.attr.state_pressed in state || (isSelected && hovered) -> ColorUtils.setAlphaComponent(active, 204)
             hovered -> ColorUtils.setAlphaComponent(active, 128)
-            isSelected -> active
+            isSelected -> ColorUtils.setAlphaComponent(active, 222)
             else -> frosted
         }
         canvas.drawRoundRect(bounds, radius, radius, paint)

@@ -333,7 +333,8 @@ class DesktopSettingsPanel(
         val translucent = look.image != null || (style.blurEnabled && style.globalBlurAll && look.blur)
         val opacity = if (translucent) minOf(style.alpha(), 198) else style.alpha()
         setBackgroundColor(ColorUtils.setAlphaComponent(color, opacity))
-        navigation.backdrop = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, opacity)
+        navigation.backdrop = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow,
+            if (translucent) minOf(70, opacity) else opacity)
         navigationSide.setBackgroundColor(navigation.backdrop)
         onBackdrop(style)
     }
@@ -2452,12 +2453,23 @@ class DesktopSettingsPanel(
     }
 
     private fun buildStartMenuSettings(parent: LinearLayout) = with(parent) {
-        addView(choiceRow(ui("样式"), DesktopStartMenuStyle.entries, state.startMenuStyle, ::startMenuLabel, default = DesktopCustomization.Default.startMenuStyle) { update { copy(startMenuStyle = it) } })
+        if (state.bottomBarLayoutStyle == DesktopBottomBarLayoutStyle.TripleIsland) {
+            addView(infoRow(ui("磁贴"), ui("三段式底栏使用磁贴开始菜单。长按磁贴可调整大小、固定或分组。")))
+        } else {
+            addView(choiceRow(ui("样式"), DesktopStartMenuStyle.entries, state.startMenuStyle, ::startMenuLabel, default = DesktopCustomization.Default.startMenuStyle) { update { copy(startMenuStyle = it) } })
+        }
     }
 
     private fun buildBottomBarSettings(parent: LinearLayout) = with(parent) {
+        addView(actionRow(ui("三段式底栏与磁贴开始菜单"), ui("用三段底栏替换 Dock。左侧系统入口，中间运行应用，右侧系统托盘。点开始显示磁贴。"),
+            R.drawable.ic_view_grid_24) {
+            update { copy(bottomBarEnabled = true, dockEnabled = false, bottomBarDirection = DesktopBarDirection.Bottom,
+                bottomBarLayoutStyle = DesktopBottomBarLayoutStyle.TripleIsland,
+                bottomBarShowRunningApps = true, startMenuStyle = DesktopStartMenuStyle.Tiles) }
+            renderCategory(Category.BottomBar, animate = false)
+        })
 
-                addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.bottomBarSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.bottomBarSurfaceStyle) { style ->
+        addView(choiceRow(ui("材质"), DesktopSurfaceStyle.entries, state.bottomBarSurfaceStyle, ::surfaceLabel, default = DesktopCustomization.Default.bottomBarSurfaceStyle) { style ->
             update { copy(bottomBarSurfaceStyle = style) }
             renderCategory(Category.BottomBar, animate = false)
         })
@@ -2467,7 +2479,8 @@ class DesktopSettingsPanel(
         addView(toggleRow(context.getString(R.string.bottom_bar_show_system), context.getString(R.string.bottom_bar_show_system_description), state.bottomBarShowSystemInfo, default = DesktopCustomization.Default.bottomBarShowSystemInfo) { update { copy(bottomBarShowSystemInfo = it) } })
         addView(toggleRow(context.getString(R.string.bottom_bar_show_running), context.getString(R.string.bottom_bar_show_running_description), state.bottomBarShowRunningApps, default = DesktopCustomization.Default.bottomBarShowRunningApps) { update { copy(bottomBarShowRunningApps = it) } })
         addView(choiceRow(ui("布局模式"), DesktopBottomBarLayoutStyle.entries, state.bottomBarLayoutStyle, ::bottomBarLayoutLabel, default = DesktopCustomization.Default.bottomBarLayoutStyle) {
-            update { copy(bottomBarLayoutStyle = it) }
+            update { copy(bottomBarLayoutStyle = it,
+                startMenuStyle = if (it == DesktopBottomBarLayoutStyle.TripleIsland) DesktopStartMenuStyle.Tiles else startMenuStyle) }
         })
         addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.bottomBarDirection, ::directionLabel, default = DesktopCustomization.Default.bottomBarDirection) { update { copy(bottomBarDirection = it) } })
         addView(sliderRow(ui("大小"), state.bottomBarSizePercent, 75, 140, "%", default = DesktopCustomization.Default.bottomBarSizePercent) { update { copy(bottomBarSizePercent = it) } })
@@ -2910,7 +2923,7 @@ class DesktopSettingsPanel(
         DesktopBottomBarLayoutStyle.FullWidth -> ui("全宽底栏")
         DesktopBottomBarLayoutStyle.SingleIsland -> ui("单岛（悬浮）")
         DesktopBottomBarLayoutStyle.DoubleIsland -> ui("左右双岛")
-        DesktopBottomBarLayoutStyle.TripleIsland -> ui("三段式磁贴 · Command Center")
+        DesktopBottomBarLayoutStyle.TripleIsland -> ui("三段式 · Command Center")
     }
 
     private fun topBarLayoutLabel(value: DesktopTopBarLayoutStyle): String = when (value) {

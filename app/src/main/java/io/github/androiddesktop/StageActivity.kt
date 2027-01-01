@@ -127,11 +127,16 @@ class StageActivity : AppCompatActivity() {
         val saved = prefs.getString("apps", "").orEmpty().split('|').filter(String::isNotBlank)
         val selected = prefs.getInt("focus", 0)
         CoreIoDispatcher.execute {
-            val catalog = repository.loadCached().apps.associateBy { it.instanceKey }
+            val snapshot = repository.loadCached()
+            val catalog = (if (saved.isNotEmpty() && snapshot.apps.isEmpty())
+                repository.reconcileAll(snapshot.records).apps else snapshot.apps).associateBy { it.instanceKey }
             val apps = saved.mapNotNull { catalog[it] }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (panes.isEmpty()) apps.forEach { add(it, refresh = false) }
+                board.restoreState(panes.map { it.app.instanceKey }, prefs.getString("viewport", null))
+                val pinned = prefs.getStringSet("pinned", emptySet()).orEmpty()
+                panes.forEach { it.pinned = it.app.instanceKey in pinned }
                 restoring = false
                 focus = selected.coerceIn(0, maxOf(0, panes.lastIndex))
                 scene.doOnLayout {
@@ -147,6 +152,8 @@ class StageActivity : AppCompatActivity() {
         if (restoring) return
         prefs.edit().putInt("mode", board.mode.ordinal).putInt("template", board.template)
             .putString("apps", panes.joinToString("|") { it.app.instanceKey })
+            .putString("viewport", board.saveState(panes.map { it.app.instanceKey }))
+            .putStringSet("pinned", panes.filter { it.pinned }.mapTo(mutableSetOf()) { it.app.instanceKey })
             .putInt("focus", focus).apply()
     }
 
@@ -200,6 +207,16 @@ class StageActivity : AppCompatActivity() {
         save()
     }
 
+    internal fun attachToPrimary(pane: StagePane) {
+        val main = focused ?: return
+        if (pane == main || board.sameGroup(main.app.instanceKey, pane.app.instanceKey)) return
+        if (!board.join(main.app.instanceKey, pane.app.instanceKey)) {
+            DesktopFeedback.show(root, "每组最多四个窗口")
+            return
+        }
+        choose(focus)
+    }
+
     internal fun changeMode(next: StageMode) {
         maximized = null
         board.select(next)
@@ -234,7 +251,11 @@ class StageActivity : AppCompatActivity() {
                 return@forEachIndexed
             }
             pane.visibility = View.VISIBLE
-            val side = i != focus && (mode == StageMode.Stage || mode == StageMode.Classic || mode == StageMode.Panorama)
+            val side = when (mode) {
+                StageMode.Stage -> !board.sameGroup(pane.app.instanceKey, focused?.app?.instanceKey.orEmpty())
+                StageMode.Classic, StageMode.Panorama -> i != focus
+                else -> false
+            }
             if (!interactive) pane.configure(mode, side, i == focus, front)
             pane.bounds.set(target)
             val tilted = mode == StageMode.Stage && side
