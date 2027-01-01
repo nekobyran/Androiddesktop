@@ -45,7 +45,7 @@ internal object SettingsSearch {
         Category.Appearance to listOf(
             "跟随系统", "配色方案", "Material 莫奈取色", "当前颜色源",
             "音色斑点", "鲜艳", "内容", "具有表现力的", "保真", "水果沙拉", "单色", "中性", "彩虹",
-            "全局外观", "背景不透明度", "背景模糊", "全局窗口模糊", "仅模糊壁纸",
+            "全局背景与模糊", "启动动画背景", "终端背景", "终端背景不透明度", "模拟透明背景", "背景不透明度", "背景模糊", "全局窗口模糊", "仅模糊壁纸",
             "自有应用背景", "设置应用", "窗口背景", "管理共用壁纸", "模糊窗口背景", "窗口模糊半径", "弹窗背景模糊",
             "壁纸模糊半径", "概览壁纸模糊", "顶栏模糊半径", "Dock 模糊半径", "启动台模糊半径",
             "模糊拉伸触发框", "标题栏模糊半径", "应用窗口标题栏高斯模糊",
@@ -162,7 +162,7 @@ internal object SettingsSearch {
             "文件打开方式",
         ),
         Category.Terminal to listOf(
-            "背景不透明度", "终端字号", "模拟透明背景",
+            "终端字号",
         ),
         Category.Plugins to listOf("内置插件", "第三方插件", "安装插件", "安装与管理插件", "桌面卡片", "领航工作台"),
         Category.Diagnostics to listOf(
@@ -215,6 +215,7 @@ internal object SettingsSearch {
         "字体微调" to "font hinting 网格",
         "界面字重" to "font weight 粗细 medium",
         "背景不透明度" to "透明度 opacity transparency shell background",
+        "全局背景与模糊" to "全局外观 全局模糊 透明度与模糊 背景设置",
         "背景模糊" to "background blur 高斯 毛玻璃",
         "三段式底栏与磁贴开始菜单" to "三岛 磁贴 Metrology Command Center windhawk taskbar tiles",
         "设置应用" to "每个应用 自有应用 终端 背景 壁纸 terminal appearance",

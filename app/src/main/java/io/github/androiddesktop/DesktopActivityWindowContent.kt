@@ -264,7 +264,13 @@ private fun MainActivity.DesktopHost.buildColumnView(
             val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, window.id) {
                 settingsPanels.containsKey(it) || fileManagerPanels.containsKey(it) || embeddedSessions[it]?.isStarting() == true
             }
-            panel.installBackdrop(backdrop, customization.surfaces)
+            val appearance = WindowAppearanceStore(surface.context)
+            panel.installBackdrop(customization.surfaces) { style ->
+                val look = appearance.resolve(window.app.packageName)
+                val blur = style.blurEnabled && style.globalBlurAll && look.blur && look.radiusDp > 0
+                backdrop.apply(look.image, blur, look.radiusDp, style.wallpaperOnly)
+                io.github.androiddesktop.files.FileWindowStyle(style, look.image != null || blur)
+            }
             fileManagerPanels[window.id] = panel
             surface.addView(
                 panel,

@@ -16,15 +16,14 @@ import io.github.androiddesktop.MotionTokens
 import io.github.androiddesktop.PanelAppearance
 
 /** 工具区保留壁纸色，正文提高底色覆盖率以便阅读。 */
-internal class FileWindowStyle(val appearance: PanelAppearance) {
-    val blurred = appearance.blurEnabled
+internal class FileWindowStyle(appearance: PanelAppearance, val translucent: Boolean) {
     private val base = if (ColorUtils.calculateLuminance(Material3Tokens.Surface) < .5) Color.BLACK else Color.WHITE
     private val tint = ColorUtils.blendARGB(base, Material3Tokens.Primary, if (base == Color.BLACK) .09f else .04f)
     private val strength = appearance.backgroundOpacity.coerceIn(0, 100)
-    val outer = if (blurred) ColorUtils.setAlphaComponent(tint, 80 + strength / 2) else Material3Tokens.SurfaceContainerLow
-    val sidebar = if (blurred) ColorUtils.setAlphaComponent(tint, 42) else Color.TRANSPARENT
-    val content = if (blurred) ColorUtils.setAlphaComponent(tint, 134 + strength / 2) else Material3Tokens.Surface
-    val preview = if (blurred) ColorUtils.setAlphaComponent(tint, 110 + strength / 2) else Material3Tokens.SurfaceContainerLow
+    val outer = if (translucent) ColorUtils.setAlphaComponent(tint, 80 + strength / 2) else Material3Tokens.SurfaceContainerLow
+    val sidebar = if (translucent) ColorUtils.setAlphaComponent(tint, 42) else Color.TRANSPARENT
+    val content = if (translucent) ColorUtils.setAlphaComponent(tint, 134 + strength / 2) else Material3Tokens.Surface
+    val preview = if (translucent) ColorUtils.setAlphaComponent(tint, 110 + strength / 2) else Material3Tokens.SurfaceContainerLow
 
     fun panel(color: Int) = GradientDrawable().apply {
         setColor(color)

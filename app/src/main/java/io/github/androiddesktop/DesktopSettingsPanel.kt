@@ -93,7 +93,7 @@ class DesktopSettingsPanel(
         Region(4125, "语言与地区", "系统语言、地区与时间格式"),
         MobileApps(4122, "自有应用", "移动模式中的应用"),
         FileApplications(4119, "默认应用", "文件类型与打开方式"),
-        Terminal(4121, "终端", "字号与背景透明度"),
+        Terminal(4121, "终端", "终端字号"),
         Plugins(4127, "插件", "内置桌面功能与第三方插件"),
         Diagnostics(4126, "系统状态与诊断", "模块、会话日志与资源采样"),
         Updates(4120, "关于", "设备、系统版本、更新与重置");
@@ -451,7 +451,7 @@ class DesktopSettingsPanel(
             }
         }, default = DesktopThemeMode.System) { mode -> update { copy(themeMode = mode) } })
         addView(actionRow(ui("壁纸"), ui("设置桌面背景与轮换方式"), R.drawable.ic_wallpaper_24) { openPage("Wallpaper") })
-        addView(actionRow(ui("主题"), ui("浅色、深色与配色方案"), R.drawable.ic_palette_24) { openPage("Appearance") })
+        addView(actionRow(ui("外观"), ui("全局背景与模糊、主题与配色"), R.drawable.ic_palette_24) { openPage("Appearance") })
     }
 
     private fun addCornerActions(parent: LinearLayout) {
@@ -908,6 +908,7 @@ class DesktopSettingsPanel(
     }
 
     private fun buildAppearancePage(parent: LinearLayout) = with(parent) {
+        addSurfaceControls(this)
         addView(NyxuriThemePreview(context, state.themeMode) { mode ->
             update { copy(themeMode = mode) }
             renderCategory(Category.Appearance, false)
@@ -941,11 +942,6 @@ class DesktopSettingsPanel(
         addView(sectionHeader(ui("应用窗口")))
         addView(sliderRow(ui("窗口圆角"), state.windowRadiusDp, 0, 40, " dp", default = 16,
             zeroLabel = ui("关闭")) { update { copy(windowRadiusDp = it) } })
-        addView(choiceRow(ui("启动动画背景"), listOf(true, false), state.launchBackgroundBlur,
-            { ui(if (it) "全局模糊" else "纯色") }, default = true) { blur ->
-            update { copy(launchBackgroundBlur = blur) }
-        })
-        addSurfaceControls(this)
         addView(sectionHeader(ui("Super 键外观")))
         addView(preferenceRow().apply {
             addView(SuperKeyChoices(context, state.superKeyStyle) { style ->
@@ -1085,7 +1081,7 @@ class DesktopSettingsPanel(
             update { copy(surfaces = surfaces.transform()) }
             preview(state.surfaces)
         }
-        addView(sectionHeader(ui("全局外观")))
+        addView(sectionHeader(ui("全局背景与模糊")))
         addView(sliderRow(ui("背景不透明度"), style.backgroundOpacity, 0, 100, " %", defaults.backgroundOpacity,
             preview = { applyBackdrop(state.surfaces.copy(backgroundOpacity = it)) }
         ) { commit { copy(backgroundOpacity = it) } })
@@ -1102,12 +1098,24 @@ class DesktopSettingsPanel(
                 commit { copy(wallpaperOnly = enabled) }
             })
         }
+        addView(choiceRow(ui("启动动画背景"), listOf(true, false), state.launchBackgroundBlur,
+            { ui(if (it) "全局模糊" else "纯色") }, default = true) { blur ->
+            update { copy(launchBackgroundBlur = blur) }
+        })
         addWindowAppearance(parent, state, mobileBuiltinApps(), appearanceApp,
             select = { key -> appearanceApp = key },
             pick = onPickWallpaper,
             changed = { onCustomizationChanged(state) },
         )
         addBlurControls(parent, state)
+        addView(sectionHeader(ui("终端背景")))
+        addView(sliderRow(ui("终端背景不透明度"), state.terminalBackgroundOpacity, 0, 100, "%", default = DesktopCustomization.Default.terminalBackgroundOpacity) {
+            update { copy(terminalBackgroundOpacity = it) }
+        })
+        addView(toggleRow(ui("模拟透明背景"), ui("开启后终端背景透出桌面壁纸"), state.terminalTransparentBackground, default = DesktopCustomization.Default.terminalTransparentBackground) {
+            update { copy(terminalTransparentBackground = it) }
+        })
+        addView(actionRow(ui("桌面壁纸"), ui("图片、视频与轮换"), R.drawable.ic_wallpaper_24) { openPage("Wallpaper") })
         addStudioSettings(parent, "Global")
         addView(sectionHeader(ui("形状与表面")))
         addView(sliderRow(ui("前景层对比度"), style.contrast, 5, 100, "%", defaults.contrast, step = 5,
@@ -2382,14 +2390,9 @@ class DesktopSettingsPanel(
 
     /** 需求 18：终端外观设置（由 F 的 TerminalAppearance 消费）。 */
     private fun buildTerminalAppearancePage(parent: LinearLayout) = with(parent) {
-        addView(sliderRow(ui("背景不透明度"), state.terminalBackgroundOpacity, 0, 100, "%", default = DesktopCustomization.Default.terminalBackgroundOpacity) {
-            update { copy(terminalBackgroundOpacity = it) }
-        })
+        addView(actionRow(ui("终端背景"), ui("在外观中设置透明度和背景"), R.drawable.ic_wallpaper_24) { openPage("Appearance") })
         addView(sliderRow(ui("终端字号"), state.terminalFontSizeSp, 8, 28, " sp", default = DesktopCustomization.Default.terminalFontSizeSp) {
             update { copy(terminalFontSizeSp = it) }
-        })
-        addView(toggleRow(ui("模拟透明背景"), ui("开启后终端背景透出桌面壁纸"), state.terminalTransparentBackground, default = DesktopCustomization.Default.terminalTransparentBackground) {
-            update { copy(terminalTransparentBackground = it) }
         })
     }
 

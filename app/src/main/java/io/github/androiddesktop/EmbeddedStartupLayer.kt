@@ -13,7 +13,7 @@ internal class EmbeddedStartupLayer(context: Context) : FrameLayout(context) {
             host.desktopItemLayer, host.windowLayer, windowId) { id ->
             host.settingsPanels.containsKey(id) || host.fileManagerPanels.containsKey(id) || host.embeddedSessions[id]?.isStarting() == true
         }
-        setBlurred(host.customization.launchBackgroundBlur)
+        setBlurred(host.customization.useStartupBlur)
     }
 
     fun setBlurred(value: Boolean) {

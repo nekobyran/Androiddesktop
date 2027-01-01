@@ -1259,8 +1259,8 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 }
                 if (isNiriManagerInitialized) syncFocusRing(niriManager.snapshot())
             }
-            if (previous.launchBackgroundBlur != updated.launchBackgroundBlur) {
-                embeddedSessions.values.forEach { it.updateStartupBlur(updated.launchBackgroundBlur) }
+            if (previous.useStartupBlur != updated.useStartupBlur) {
+                embeddedSessions.values.forEach { it.updateStartupBlur(updated.useStartupBlur) }
             }
             if (titleBarEffectsChanged) {
                 columnViews.values.forEach { view ->

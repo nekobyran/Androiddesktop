@@ -90,22 +90,26 @@ class TabbedFileManagerPanel(
             panel.dispose()
         }
     }
-    private var backdrop: io.github.androiddesktop.SettingsBackdrop? = null
+    private var backdrop: ((io.github.androiddesktop.PanelAppearance) -> FileWindowStyle)? = null
     private var windowStyle: FileWindowStyle? = null
 
-    internal fun installBackdrop(effect: io.github.androiddesktop.SettingsBackdrop, style: io.github.androiddesktop.PanelAppearance) {
-        backdrop = effect
+    internal fun installBackdrop(
+        style: io.github.androiddesktop.PanelAppearance,
+        apply: (io.github.androiddesktop.PanelAppearance) -> FileWindowStyle,
+    ) {
+        backdrop = apply
         applyBackdrop(style)
     }
 
     internal fun applyBackdrop(style: io.github.androiddesktop.PanelAppearance) {
-        val effect = backdrop ?: return
-        second?.applyBackdrop(style)
-        val colors = FileWindowStyle(style)
+        backdrop?.invoke(style)?.let(::applyWindowStyle)
+    }
+
+    private fun applyWindowStyle(colors: FileWindowStyle) {
         windowStyle = colors
-        effect.apply(null, colors.blurred, 22, style.wallpaperOnly)
+        second?.applyWindowStyle(colors)
         setBackgroundColor(colors.outer)
-        tabRow.translucent = colors.blurred
+        tabRow.translucent = colors.translucent
         tabRow.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         strip.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         slots.forEach { applyStyle(it.page, colors) }
@@ -165,7 +169,7 @@ class TabbedFileManagerPanel(
         second = panel
         panel.contentDescription = "文件右栏"
         panel.applyBuiltinMode(displayMode)
-        backdrop?.let { effect -> windowStyle?.let { panel.installBackdrop(effect, it.appearance) } }
+        windowStyle?.let(panel::applyWindowStyle)
         addView(divider, LayoutParams(dp(1).coerceAtLeast(1), -1))
         addView(panel, LayoutParams(0, -1, 1f))
         return panel
@@ -302,6 +306,7 @@ class TabbedFileManagerPanel(
 
     init {
         orientation = HORIZONTAL
+        isBaselineAligned = false
         updateTabVisibility()
         primary.addView(tabRow, LayoutParams(-1, tabRow.rowHeight))
         primary.addView(host, LayoutParams(-1, 0, 1f))
