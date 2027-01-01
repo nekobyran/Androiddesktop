@@ -72,6 +72,8 @@ internal class DesktopDropdownField(context: Context) : LinearLayout(context) {
     private var inset = false
     private var menuVisible = false
     internal lateinit var onItemSelected: (Int) -> Unit
+    internal var choices: (() -> List<String>)? = null
+    internal val selectedLabel get() = valueView.text.toString()
     private var rotationMotion: ValueAnimator? = null
 
     init {

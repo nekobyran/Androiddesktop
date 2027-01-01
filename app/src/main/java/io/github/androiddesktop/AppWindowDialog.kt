@@ -39,6 +39,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
     private var choose: DialogInterface.OnClickListener? = null
     private var shown: (() -> Unit)? = null
     private var closed: (() -> Unit)? = null
+    private var cancelled: (() -> Unit)? = null
     private var mobile: Dialog? = null
     private var desktop: DesktopMaterialDialogHandle? = null
 
@@ -48,6 +49,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
     override fun setMessage(value: CharSequence) = apply { message = value }
     override fun setView(view: View) = apply { content = view }
     fun setOnShowListener(listener: () -> Unit) { shown = listener }
+    fun setOnCancelListener(listener: () -> Unit) = apply { cancelled = listener }
     fun setOnDismissListener(listener: () -> Unit) { closed = listener }
     override fun setPositiveButton(label: CharSequence, click: DialogInterface.OnClickListener?) = apply {
         actions[DialogInterface.BUTTON_POSITIVE] = Action(label, click)
@@ -89,6 +91,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
             val dialog = if (platform) platformDialog() else materialDialog()
             mobile = dialog
             dialog.setOnShowListener { shown?.invoke() }
+            dialog.setOnCancelListener { cancelled?.invoke() }
             dialog.setOnDismissListener { closed?.invoke() }
             dialog.show()
         } else {
@@ -122,7 +125,10 @@ internal class AppWindowDialog(private val context: Context, private val platfor
 
     private fun spec(): DesktopMaterialDialogSpec {
         fun action(id: Int) = actions[id]?.let { button ->
-            DesktopMaterialDialogAction(id.toString(), button.label) { button.click?.onClick(this, id) }
+            DesktopMaterialDialogAction(id.toString(), button.label) {
+                cancelled = null
+                button.click?.onClick(this, id)
+            }
         }
         val labels = items.orEmpty()
         val radio = checked?.let { selected ->
@@ -141,7 +147,10 @@ internal class AppWindowDialog(private val context: Context, private val platfor
             message = message,
             content = radio ?: content,
             items = if (radio != null) emptyList() else labels.mapIndexed { index, label ->
-                DesktopMaterialDialogItem(label, { choose?.onClick(this, index) })
+                DesktopMaterialDialogItem(label, {
+                    cancelled = null
+                    choose?.onClick(this, index)
+                })
             },
             preferredHeightDp = when {
                 content != null -> 480
@@ -155,6 +164,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
                 if (code == KeyEvent.KEYCODE_ESCAPE && event.action == KeyEvent.ACTION_UP) handle.dismiss()
                 code == KeyEvent.KEYCODE_ESCAPE
             },
+            onDismissRequested = { cancelled?.invoke() },
             onDismiss = { closed?.invoke() },
         )
     }
@@ -167,7 +177,10 @@ internal class AppWindowDialog(private val context: Context, private val platfor
         else -> requireNotNull(desktop).actionButton(which.toString())
     }
 
-    override fun dismiss() { mobile?.dismiss() ?: desktop?.dismiss() }
+    override fun dismiss() {
+        cancelled = null
+        mobile?.dismiss() ?: desktop?.dismiss()
+    }
     override fun cancel() { mobile?.cancel() ?: desktop?.dismiss() }
 }
 

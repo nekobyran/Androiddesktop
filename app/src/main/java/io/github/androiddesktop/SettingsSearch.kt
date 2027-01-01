@@ -295,7 +295,7 @@ internal object SettingsSearch {
         R.string.bottom_bar_show_clock, R.string.bottom_bar_show_system, R.string.bottom_bar_show_running,
     )
 
-    private fun labels(context: Context, page: Category): List<String> {
+    internal fun labels(context: Context, page: Category): List<String> {
         val fixed = rows.getValue(page)
         return when (page) {
             Category.Account, Category.Window -> fixed + DesktopCorner.entries.map { it.label }

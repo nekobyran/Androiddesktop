@@ -148,6 +148,8 @@ internal open class PreferenceRow(
         setPadding(dp(20), 0, dp(20), 0)
         val field = DesktopDropdownField(context).apply {
             setHint(name)
+            contentDescription = name
+            choices = { values.map(labeler) }
             setValue(labeler(current))
             setInset(true)
             if (description.isNotEmpty()) {
@@ -181,6 +183,8 @@ internal open class PreferenceRow(
     private var enabledMotion: android.animation.ValueAnimator? = null
     private val surface = SettingsRowSurface(context, ink)
     private var toggle: SettingsSwitch? = null
+    internal val hasSwitch get() = toggle != null
+    internal val settingLabel get() = actionTitle?.text?.toString()
 
     init {
         minimumHeight = dp(56)

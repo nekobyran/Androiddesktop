@@ -169,6 +169,7 @@ class DesktopSettingsPanel(
     // listener before rendering, so it cannot describe the page that is still visible.
     private var renderedCategory = Category.Account
     private var renderedPage: ScrollView? = null
+    internal fun currentSettingsContent() = renderedPage?.takeIf { renderedCategory == selectedCategory && it.isShown }
     private val contentHost = FrameLayout(context)
     private val pageBody = SettingsPageHost(context)
     private val searchReveal = SettingsReveal()
@@ -691,6 +692,7 @@ class DesktopSettingsPanel(
 
     private fun visibleCategories(): List<Category> =
         Category.entries.filter { it != Category.MobileApps || state.displayMode == DesktopDisplayMode.Android }
+    internal fun mobileAppsVisible() = Category.MobileApps in visibleCategories()
 
     private fun navItems(categories: List<Category>): List<DesktopNavList.Item> =
         categories.map { DesktopNavList.Item(it.menuId, ui(it.label), categoryIcon(it), ui(it.subtitle), it.group) }
