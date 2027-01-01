@@ -257,9 +257,53 @@ class DesktopTopBarRuntimeTest {
 
     @Test
     fun expandedIslandNavigation() = withIslandDesktop { activity, _, controller ->
-        onMain { check(readField<View>(controller, "clockView").performClick()) }
+        val island = readField<DesktopLiveIsland>(controller, "liveIsland")
+        val bar = readField<View>(activity, "finderBar")
+        await("island ready") { onMainValue {
+            bar.translationY == 0f && island.view.width > 0 && activity.hasWindowFocus()
+        } }
+        fun tapIsland(fraction: Float) {
+            val xy = IntArray(2)
+            onMain {
+                island.view.getLocationOnScreen(xy)
+                xy[0] += (island.view.width * fraction).roundToInt()
+                xy[1] += island.view.height / 2
+            }
+            val start = SystemClock.uptimeMillis()
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val event = android.view.MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                    xy[0].toFloat(), xy[1].toFloat(), 0)
+                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                try {
+                    instrumentation.sendPointerSync(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+        var previous: View? = null
+        for (edge in listOf(0.015f, 0.985f)) {
+            tapIsland(edge)
+            await("expanded from $edge") { onMainValue {
+                val current = readField<View?>(controller, "dateTimeDashView")
+                current !== previous && current?.isShown == true && controller.hasOpenTopBarPanel()
+            } }
+            onMain {
+                previous = readField(controller, "dateTimeDashView")
+                controller.dismissTopBarPanel()
+            }
+            await("island closed") { onMainValue { !controller.hasOpenTopBarPanel() } }
+        }
+        onMain {
+            island.showBrightness(120)
+            island.showBrightness(130)
+        }
+        await("brightness visible") { onMainValue { readField<View?>(island, "levelValue")?.isShown == true } }
+        tapIsland(0.5f)
         await("expanded island") { onMainValue {
-            readField<View?>(controller, "dateTimeDashView")?.let { it.isShown && it.width > 0 } == true
+            readField<View?>(controller, "dateTimeDashView")?.let {
+                it !== previous && it.isShown && it.width > 0 && controller.hasOpenTopBarPanel()
+            } == true
         } }
         val dash = readField<ViewGroup>(controller, "dateTimeDashView")
         val tabs = readField<ViewGroup>(dash, "tabBar")
