@@ -315,9 +315,10 @@ class BrowserTabTransferTest {
     }
     private fun dragTab(shell: WebView, index: Int, dx: Float, dy: Float) {
         val gesture = tabGesture(shell, index)
-        val input = if (dy == 0f) InputDevice.SOURCE_MOUSE else InputDevice.SOURCE_TOUCHSCREEN
+        val input = InputDevice.SOURCE_TOUCHSCREEN
         sendGesture(shell, gesture, MotionEvent.ACTION_DOWN, 0f, 0f, input)
         await("tab press") { js(shell, "browserDrag !== null") == "true" }
+        if (dy == 0f) SystemClock.sleep(380L)
         sendGesture(shell, gesture, MotionEvent.ACTION_MOVE, dx, dy, input)
         await("tab motion") { js(shell, "browserDrag?.dragging === true") == "true" }
         sendGesture(shell, gesture, MotionEvent.ACTION_UP, dx, dy, input)

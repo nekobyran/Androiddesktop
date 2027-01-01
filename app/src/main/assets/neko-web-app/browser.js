@@ -185,6 +185,7 @@ function startTabDrag(event, item, id) {
   const rect = item.getBoundingClientRect();
   browserDrag = { id, item, pointerId: event.pointerId, x: event.clientX, y: event.clientY, rect,
     started: event.timeStamp, mouse: event.pointerType === "mouse", dragging: false, frame: 0, outside: false,
+    scrollStart: item.parentElement.scrollLeft, scrolling: false,
     slots: Array.from($("browser-tabs").children, node => ({ node, rect: node.getBoundingClientRect() })) };
   item.setPointerCapture(event.pointerId);
   item.addEventListener("pointermove", moveTabDrag);
@@ -203,8 +204,17 @@ function moveTabDrag(event) {
   const drag = browserDrag;
   if (!drag || event.pointerId !== drag.pointerId) return;
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-  if (!drag.dragging && Math.hypot(dx, dy) > 7 && (drag.mouse || event.timeStamp - drag.started >= 350 || Math.abs(dy) > 12)) drag.dragging = true;
-  if (!drag.dragging) return;
+  if (!drag.dragging && !drag.scrolling) {
+    if (Math.hypot(dx, dy) <= 7) return;
+    const strip = drag.item.parentElement;
+    drag.scrolling = !drag.mouse && event.timeStamp - drag.started < 350 &&
+      Math.abs(dx) > Math.abs(dy) && strip.scrollWidth > strip.clientWidth + 1;
+    drag.dragging = !drag.scrolling;
+  }
+  if (drag.scrolling) {
+    drag.item.parentElement.scrollLeft = drag.scrollStart - dx;
+    return;
+  }
   event.preventDefault();
   drag.item.classList.add("dragging");
   const horizontal = Math.abs(dx) > Math.abs(dy);
@@ -247,6 +257,7 @@ function clearTabDrag(settleImmediately = false) {
 function endTabDrag(event) {
   const drag = clearTabDrag(true);
   if (!drag) return;
+  if (drag.scrolling) return;
   if (!drag.dragging) return void browserRequest("browser.tab.select", { id: drag.id });
   const params = dragParams(event, drag);
   params.toIndex = drag.toIndex;

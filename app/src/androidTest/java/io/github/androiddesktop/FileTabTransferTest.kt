@@ -139,7 +139,9 @@ class FileTabTransferTest {
             lateinit var controller: AndroidFileManagerController
             lateinit var strip: TabLayout
             lateinit var original: List<View>
-            var x = 0f; var y = 0f; var dx = 0f
+            var x = 0f
+            var y = 0f
+            var dx = 0f
             scenario.onActivity { activity ->
                 controller = AndroidFileManagerController(activity)
                 panel = TabbedFileManagerPanel(activity, controller, activity, onDetachTab = {}, onCloseWindow = {}, onMessage = {}, onOpenFile = { _, _, _ -> })
@@ -155,17 +157,32 @@ class FileTabTransferTest {
                 original = (0 until strip.tabCount).map { requireNotNull(strip.getTabAt(it)?.customView) }
                 assertTrue(original[0].performClick())
                 assertEquals(0, strip.selectedTabPosition)
-                val chip = original[1]
-                val origin = IntArray(2).also(chip::getLocationOnScreen)
-                x = origin[0] + chip.width / 3f; y = origin[1] + chip.height / 2f
-                dx = -(chip.parent as View).width.toFloat()
             }
-            var down = SystemClock.uptimeMillis()
+            instrumentation.waitForIdleSync()
+            var down = 0L
             fun inject(action: Int, offset: Float) {
-                if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
-                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x + offset, y, 0)
-                event.source = InputDevice.SOURCE_TOUCHSCREEN
-                instrumentation.sendPointerSync(event); event.recycle()
+                scenario.onActivity { activity ->
+                    val root = activity.window.decorView
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        val chip = original[1]
+                        val origin = IntArray(2).also(chip::getLocationOnScreen)
+                        val target = IntArray(2).also(original[0]::getLocationOnScreen)
+                        x = origin[0] + chip.width / 2f
+                        y = origin[1] + chip.height / 2f
+                        dx = target[0] + original[0].width / 2f - x
+                        down = SystemClock.uptimeMillis()
+                    }
+                    val location = IntArray(2).also(root::getLocationOnScreen)
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x + offset, y, 0)
+                    try {
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        // 保留 rawX/rawY 的屏幕坐标，仅将分发坐标转换到根视图。
+                        event.offsetLocation(-location[0].toFloat(), -location[1].toFloat())
+                        root.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
             }
             inject(MotionEvent.ACTION_DOWN, 0f)
             SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 60)

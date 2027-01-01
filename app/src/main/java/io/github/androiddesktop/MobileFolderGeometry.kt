@@ -38,8 +38,16 @@ internal fun packMobileGrid(
             placed[item.id] = item
             return true
         }
-        if (pinBin && bin != null && !reserve(bin)) return null
+        fun placeBin(): Boolean {
+            if (bin == null) return true
+            val (x, y) = packing.place(bin.col, bin.row, bin.span) ?: return false
+            placed[bin.id] = bin.copy(col = x, row = y)
+            return true
+        }
+        // Only a manually positioned multi-cell folder can displace the bin.
+        if (pinDrag && dragged != null && !dragged.span.large && bin != null && !reserve(bin)) return null
         if (pinDrag && dragged != null && !reserve(dragged)) return null
+        if (pinBin && bin != null && bin.id !in placed && !placeBin()) return null
         for (item in large) {
             if (item.id in placed) continue
             val slot = if (compact) {
@@ -50,6 +58,7 @@ internal fun packMobileGrid(
             val (x, y) = slot ?: return null
             placed[item.id] = item.copy(col = x, row = y)
         }
+        if (!pinBin && !placeBin()) return null
         // A displaced icon must not take an unaffected neighbour's original cell.
         for (item in singles) {
             if (item.id !in placed) reserve(item)
@@ -62,17 +71,18 @@ internal fun packMobileGrid(
         return items.map { placed.getValue(it.id) }
     }
 
-    fun arrange(pinBin: Boolean): List<MobilePlacement>? {
-        if (dragged != null) {
-            attempt(pinBin, pinDrag = true, compact = false)?.let { return it }
-            if (large.isNotEmpty()) attempt(pinBin, pinDrag = true, compact = true)?.let { return it }
-        }
-        return attempt(pinBin, pinDrag = false, compact = false)
-            ?: attempt(pinBin, pinDrag = false, compact = true)
+    fun arrange(pinDrag: Boolean): List<MobilePlacement>? {
+        attempt(pinBin = true, pinDrag = pinDrag, compact = false)?.let { return it }
+        if (large.isEmpty()) return null
+        attempt(pinBin = true, pinDrag = pinDrag, compact = true)?.let { return it }
+        if (bin == null || (pinDrag && dragged?.span?.large != true)) return null
+        // A bin placed at the nearest cell may block the only remaining rectangle.
+        return attempt(pinBin = false, pinDrag = pinDrag, compact = false)
+            ?: attempt(pinBin = false, pinDrag = pinDrag, compact = true)
     }
 
-    if (bin != null) arrange(pinBin = true)?.let { return it }
-    return arrange(pinBin = false)
+    if (dragged != null) arrange(pinDrag = true)?.let { return it }
+    return arrange(pinDrag = false)
 }
 
 /** Reserve the complete folder rectangle before assigning displaced icons to the nearest free cell. */

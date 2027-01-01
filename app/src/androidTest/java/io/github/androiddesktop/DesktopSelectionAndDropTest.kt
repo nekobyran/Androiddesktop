@@ -54,6 +54,25 @@ class DesktopSelectionAndDropTest {
         assertEquals(displaced.copy(col = 2), packed.single { it.id == displaced.id })
     }
 
+    @Test fun mobileGridPrioritizesExpandedFolderOverRecycleBinAndIcon() {
+        val folder = MobilePlacement("folder", 0, 0, FolderSpan())
+        val bin = MobilePlacement(RecycleBinStore.ICON_ID, 1, 0, FolderSpan())
+        val icon = MobilePlacement("icon", 2, 0, FolderSpan())
+        val stationary = MobilePlacement("stationary", 5, 5, FolderSpan())
+        val expanded = folder.copy(span = FolderSpan(4, 4))
+        val items = listOf(bin, icon, stationary, expanded)
+        val packed = requireNotNull(packMobileGrid(6, 6, items, priority = folder.id))
+        assertEquals(expanded, packed.single { it.id == folder.id })
+        assertEquals(stationary, packed.single { it.id == stationary.id })
+        for (original in listOf(bin, icon)) {
+            val moved = packed.single { it.id == original.id }
+            assertEquals(original.span, moved.span)
+            assertTrue(moved.col in 0..5 && moved.row in 0..5)
+            assertTrue(moved.col >= 4 || moved.row >= 4)
+        }
+        assertEquals(19, packed.flatMap { it.cells().toList() }.toSet().size)
+    }
+
     @Test fun mobileGridAcceptsExactFitAndRejectsOneExtraIcon() {
         val folder = MobilePlacement("folder", 0, 0, FolderSpan(2, 2))
         val icons = List(2) { row -> MobilePlacement("icon$row", 2, row, FolderSpan()) }
