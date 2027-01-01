@@ -332,6 +332,7 @@ internal object SettingsSearch {
                 matches += rank to SettingsHit(page)
             }
             for (label in labels(context, page).distinct()) {
+                if (mode == DesktopDisplayMode.Desktop && page == Category.Window && label == "应用窗口顶栏") continue
                 val title = normalized(label)
                 val translated = normalized(otherLanguage[label] ?: DesktopText.english(context, label))
                 val keys = "$title $translated " + synonyms[label].orEmpty()
