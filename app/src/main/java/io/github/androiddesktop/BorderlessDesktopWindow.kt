@@ -53,6 +53,7 @@ class BorderlessDesktopWindow(
     private val minWidthPx get() = dp(280)
     private val minHeightPx get() = dp(170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var appRadiusDp = 16
     private val contentHost = WindowEffectContent(context)
     private var backdropNode: android.graphics.RenderNode? = null
     private val backdropReaders = mutableSetOf<Int>()
@@ -389,8 +390,6 @@ class BorderlessDesktopWindow(
             dp(DesktopShape.RADIUS_DP), Material3Tokens.OutlineVariant, 1,
         )
     }
-
-    private var appRadiusDp = 16
 
     internal fun setWindowCorners(radiusDp: Int) {
         if (dialogStyle) return
