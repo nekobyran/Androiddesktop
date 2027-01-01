@@ -309,7 +309,6 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
 
     fun overBar(x: Float, y: Float) = host.customization.activeDockEnabled &&
         host.isDockGlassInitialized && host.dockGlass.isShown &&
-        (!host.customization.mobileDockActive || hit(state.dockViewport, x, y)) &&
         hit(host.dockGlass, x, y)
 
     fun external(
@@ -395,7 +394,7 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
             launcher.shift(-half)
             state.dockRunningDivider.shift(line)
             state.dockMinimizedRow.shift(half)
-            if (!host.customization.mobileDockActive) (host.dockGlass as DockMagnifyingSurface).previewSlot(half)
+            (host.dockGlass as DockMagnifyingSurface).previewSlot(half)
         }
         private var frame: ValueAnimator? = null
         private var goal = IntArray(items.size + 2)

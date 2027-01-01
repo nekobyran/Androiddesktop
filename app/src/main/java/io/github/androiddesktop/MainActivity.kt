@@ -1074,6 +1074,14 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     if (browserPanels[focusedId]?.handleBack() == true) return
                     if (settingsPanels[focusedId]?.handleBack() == true) return
                     if (customization.displayMode == DesktopDisplayMode.Android && focusedId in mobileHostedWasFullscreen) {
+                        val embedded = embeddedSessions[focusedId]
+                        if (embedded != null) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (embedded.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0))) {
+                                embedded.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0))
+                                return
+                            }
+                        }
                         if (columnViews[focusedId]?.consumeBuiltinBack() == true) return
                         removeColumn(focusedId)
                         return

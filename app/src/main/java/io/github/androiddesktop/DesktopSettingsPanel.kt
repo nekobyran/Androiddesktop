@@ -1261,7 +1261,7 @@ class DesktopSettingsPanel(
             update { store.load(mode) }
             renderCategory(Category.Desktop, animate = false)
         })
-        if (state.displayMode == DesktopDisplayMode.Android) {
+        if (state.displayMode == DesktopDisplayMode.Android && !state.pseudoWindowEnabled) {
             addView(choiceRow(ui("Android 应用启动方式"), AndroidAppLaunchStyle.entries, state.androidLaunchStyle, ::androidLaunchStyleLabel, default = DesktopCustomization.Default.androidLaunchStyle) {
                 update { copy(androidLaunchStyle = it) }
             })
@@ -2112,10 +2112,20 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDockPage(parent: LinearLayout) = with(parent) {
-        addView(toggleRow(ui("移动模式显示 Dock"), ui("在移动桌面和内置应用底部显示固定应用、运行窗口和导航键"), state.mobileDockEnabled,
-            default = DesktopCustomization.Default.mobileDockEnabled) {
-            update { copy(mobileDockEnabled = it) }
-        })
+        if (state.displayMode == DesktopDisplayMode.Android) {
+            addView(toggleRow(ui("移动模式显示 Dock"), ui("使用与桌面模式相同的 Dock 布局和操作"), state.mobileDockEnabled,
+                default = DesktopCustomization.Default.mobileDockEnabled) {
+                update { copy(mobileDockEnabled = it) }
+            })
+            addView(toggleRow(ui("伪窗口"), ui("由已授权的核心在移动桌面内全屏显示应用，替代直接启动"), state.pseudoWindowEnabled, default = false) { enabled ->
+                update { copy(pseudoWindowEnabled = enabled, navigationTakeoverEnabled = enabled && navigationTakeoverEnabled) }
+                renderCategory(Category.Dock, animate = false)
+            })
+            addView(toggleRow(ui("接管底栏"), if (state.pseudoWindowEnabled) ui("桌面只显示三个导航键，应用内同步 Dock 快捷项") else ui("需先开启伪窗口"),
+                state.navigationTakeoverEnabled, default = false) { enabled ->
+                update { copy(navigationTakeoverEnabled = enabled && pseudoWindowEnabled) }
+            }.apply { isEnabled = state.pseudoWindowEnabled })
+        }
         addView(toggleRow(ui("智能隐藏 Dock"), ui("窗口工作时减少 Dock 遮挡"), state.autoHideDock, default = DesktopCustomization.Default.autoHideDock) { update { copy(autoHideDock = it) } })
         buildDockSettings(this)
     }
@@ -2126,7 +2136,7 @@ class DesktopSettingsPanel(
             renderCategory(Category.Dock, animate = false)
         })
         if (state.dockSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "Dock")
-        addView(choiceRow(ui("桌面模式方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
+        addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
         addView(sliderRow(ui("大小"), state.dockSizePercent, 70, 150, "%", default = DesktopCustomization.Default.dockSizePercent) { update { copy(dockSizePercent = it) } })
         val opacityRow = sliderRow(ui("透明度"), state.dockOpacityPercent, 12, 100, "%", default = DesktopCustomization.Default.dockOpacityPercent) { update { copy(dockOpacityPercent = it) } }.apply {
             visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE

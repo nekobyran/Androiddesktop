@@ -350,6 +350,8 @@ data class DesktopCustomization(
     val workbenchEnabled: Boolean = true,
     val dockEnabled: Boolean = false,
     val mobileDockEnabled: Boolean = true,
+    val pseudoWindowEnabled: Boolean = false,
+    val navigationTakeoverEnabled: Boolean = false,
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val monochromeIcons: Boolean = false,
@@ -575,6 +577,8 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, DesktopCustomization.Default.dockEnabled),
         mobileDockEnabled = prefs.getBoolean(PREF_MOBILE_DOCK_ENABLED, DesktopCustomization.Default.mobileDockEnabled),
+        pseudoWindowEnabled = prefs.getBoolean(PREF_PSEUDO_WINDOW, false),
+        navigationTakeoverEnabled = prefs.getBoolean(PREF_PSEUDO_WINDOW, false) && prefs.getBoolean(PREF_NAVIGATION_TAKEOVER, false),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
         contentOnlyIcons = prefs.getBoolean(PREF_CONTENT_ONLY_ICONS, false),
@@ -819,6 +823,8 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_DOCK_ENABLED, value.dockEnabled)
             .putBoolean(PREF_MOBILE_DOCK_ENABLED, value.mobileDockEnabled)
+            .putBoolean(PREF_PSEUDO_WINDOW, value.pseudoWindowEnabled)
+            .putBoolean(PREF_NAVIGATION_TAKEOVER, value.pseudoWindowEnabled && value.navigationTakeoverEnabled)
             .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
             .putBoolean(PREF_MONOCHROME_ICONS, value.monochromeIcons)
             .putBoolean(PREF_CONTENT_ONLY_ICONS, value.contentOnlyIcons)
@@ -1174,6 +1180,8 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
         const val PREF_DOCK_ENABLED = "dock_enabled"
         const val PREF_MOBILE_DOCK_ENABLED = "mobile_dock_enabled"
+        const val PREF_PSEUDO_WINDOW = "mobile_pseudo_window"
+        const val PREF_NAVIGATION_TAKEOVER = "mobile_navigation_takeover"
         const val PREF_DESKTOP_CARDS_ENABLED = "desktop_cards_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
         const val PREF_CONTENT_ONLY_ICONS = "content_only_icons"

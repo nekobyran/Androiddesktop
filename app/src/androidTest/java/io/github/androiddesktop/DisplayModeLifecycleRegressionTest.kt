@@ -33,6 +33,7 @@ class DisplayModeLifecycleRegressionTest {
     fun mobileDockPinsSurviveRecreationAndHomeRetainsTheApp() = withDesktop(DesktopDisplayMode.Android) {
         val store = DesktopCustomizationStore(context)
         store.save(store.load().copy(mobileDockEnabled = true, dockEnabled = false,
+            pseudoWindowEnabled = true, navigationTakeoverEnabled = true,
             monochromeIcons = true, contentOnlyIcons = true,
             dockDirection = DesktopBarDirection.Left, dockMinimizeAnimationEnabled = false))
         val pins = context.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
@@ -63,8 +64,12 @@ class DisplayModeLifecycleRegressionTest {
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
                     assertTrue(host.dockHolder.isShown)
-                    assertEquals(DesktopBarDirection.Bottom, host.customization.activeDockDirection)
-                    assertTrue(host.dockHolder.findViewWithTag<View>("mobile-dock-pin").isShown)
+                    assertEquals(DesktopBarDirection.Left, host.customization.activeDockDirection)
+                    assertEquals(host.customization.dockSizePercent / 100f, host.customization.dockScale, 0f)
+                    assertFalse(host.customization.copy(pseudoWindowEnabled = false).takeOverNavigation)
+                    assertFalse(host.customization.copy(navigationTakeoverEnabled = false).takeOverNavigation)
+                    assertTrue(host.desktopWindowModeActive())
+                    assertNull(host.dockHolder.findViewWithTag<View>("mobile-dock-back"))
                     val glyph = requireNotNull(host.dockLauncherIcon?.drawable)
                     val raster = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
                     val originalBounds = glyph.copyBounds()
@@ -81,31 +86,37 @@ class DisplayModeLifecycleRegressionTest {
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
                     assertTrue(MonochromeIconTint.contentOnlyEnabled)
-                    val dock = host.dockHolder
+                    val dock = requireNotNull(host.barsState.navigation).bar
+                    assertEquals(host.rootLayer.height, dock.bottom)
+                    assertEquals(3, (0 until dock.childCount).count { dock.getChildAt(it).visibility == View.VISIBLE })
                     val back = dock.findViewWithTag<View>("mobile-dock-back")
                     val home = dock.findViewWithTag<View>("mobile-dock-home")
                     val recent = dock.findViewWithTag<View>("mobile-dock-recents")
                     assertTrue(back.isShown && home.isShown && recent.isShown)
                     assertTrue(back.width > 0 && back.right <= home.left && home.right <= recent.left)
-                    assertTrue(host.desktopItemLayer.paddingBottom >= host.dockGlass.height)
+                    assertTrue(host.desktopItemLayer.paddingBottom >= host.navigationHeight())
                     val app = host.settingsApp()
                     val pin = host.pinnedDockViews.getValue(app.instanceKey)
                     assertTrue(pin.isShown)
                     val mandatory = androidx.core.view.ViewCompat.getRootWindowInsets(dock)!!
                         .getInsets(androidx.core.view.WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
-                    assertTrue(dock.height - host.dockGlass.bottom >= mandatory)
+                    assertTrue(dock.paddingBottom >= mandatory)
                 }
                 tap { it.pinnedDockViews.getValue(it.settingsApp().instanceKey) }
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
-                    assertTrue(host.dockHolder.isShown)
                     assertTrue(host.windowApps.values.any { it.instanceKey == host.settingsApp().instanceKey })
+                    val nav = requireNotNull(host.barsState.navigation).bar
+                    assertTrue(nav.isShown)
+                    assertTrue(nav.findViewWithTag<View>("mobile-nav-" + host.settingsApp().instanceKey).isShown)
                 }
-                tap { it.dockHolder.findViewWithTag<View>("mobile-dock-home") }
+                tap { requireNotNull(it.barsState.navigation).bar.findViewWithTag<View>("mobile-dock-home") }
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
                     val id = host.windowApps.entries.first { it.value.instanceKey == host.settingsApp().instanceKey }.key
                     assertTrue(id in host.minimizedWindowIds)
+                    val nav = requireNotNull(host.barsState.navigation).bar
+                    assertNull(nav.findViewWithTag<View>("mobile-nav-" + host.settingsApp().instanceKey))
                 }
                 tap { it.pinnedDockViews.getValue(it.settingsApp().instanceKey) }
                 scenario.onActivity { activity ->
@@ -116,6 +127,46 @@ class DisplayModeLifecycleRegressionTest {
             }
         } finally {
             assertTrue(pins.edit().putString("pinned_identities_v2", original).commit())
+        }
+    }
+
+    @Test
+    fun mobileCoreShowsExternalTaskAboveEdgeBar() = withDesktop(DesktopDisplayMode.Android) {
+        check(context.packageName.endsWith(".browserqa"))
+        val store = DesktopCustomizationStore(context)
+        store.save(store.load().copy(mobileDockEnabled = true, pseudoWindowEnabled = true,
+            navigationTakeoverEnabled = true, dockMinimizeAnimationEnabled = false))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            awaitAuthorizedCore()
+            var id = -1
+            scenario.onActivity { activity ->
+                val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                val app = DesktopApp("Android Settings", EXTERNAL_SETTINGS, "S", "Hosted app test")
+                host.openAppFromChrome(app)
+                id = host.windowApps.entries.single { it.value.packageName == EXTERNAL_SETTINGS }.key
+                assertTrue(id in host.mobileHostedWasFullscreen)
+                assertTrue(host.embeddedSessions.containsKey(id))
+            }
+            try {
+                val window = awaitFocusedFrame(scenario, id, EXTERNAL_SETTINGS)
+                assertTrue(window.displayId > 0)
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    val nav = requireNotNull(host.barsState.navigation).bar
+                    val session = host.embeddedSessions.getValue(id)
+                    val position = IntArray(2)
+                    session.getLocationInWindow(position)
+                    val end = position[1] + session.height
+                    nav.getLocationInWindow(position)
+                    assertTrue(session.isShown && session.height > 0 && end <= position[1])
+                    assertTrue(nav.isShown && nav.bottom == host.rootLayer.height)
+                    assertTrue(nav.findViewWithTag<View>("mobile-nav-" + host.windowApps.getValue(id).instanceKey).isShown)
+                    nav.findViewWithTag<View>("mobile-dock-home").performClick()
+                    assertTrue(id in host.minimizedWindowIds)
+                }
+            } finally {
+                closeWindows(scenario, listOf(id))
+            }
         }
     }
 

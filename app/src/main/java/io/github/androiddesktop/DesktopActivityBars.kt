@@ -35,6 +35,7 @@ private val DesktopCustomization.effectiveStartMenuStyle: DesktopStartMenuStyle
 private const val START_MENU_PINNED_WIDTH_DP = 480
 
 internal class DesktopActivityBarsState {
+    var navigation: MobileNavigation? = null
     val recordings = mutableMapOf<Int, DesktopCapturePanel.RecordingStatus>()
     var chromeSuppressedByShell = false
     var startMenuBackdrop: StartMenuAttachedBackdrop? = null
@@ -320,7 +321,7 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
         with(hostActivity) {
             chromeSuppressedByShell = suppressed
             applyDesktopChromeSuppression()
-            if (customization.mobileDockActive) applySystemBarVisibility(customization)
+            if (customization.takeOverNavigation) applySystemBarVisibility(customization)
         }
     }
 }
@@ -328,8 +329,11 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
 internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
     with(barsState) {
         with(hostActivity) {
-            val suppressed = chromeSuppressedByShell || compactPickerExpanded ||
-                (fullscreenFront && !customization.mobileDockActive)
+            navigation?.let {
+                it.bar.visibility = if (chromeSuppressedByShell) View.GONE else View.VISIBLE
+                it.refresh()
+            }
+            val suppressed = chromeSuppressedByShell || compactPickerExpanded || fullscreenFront
             chromeSuppressed = suppressed
             if (suppressed) {
                 bottomBarInfo?.dismiss()

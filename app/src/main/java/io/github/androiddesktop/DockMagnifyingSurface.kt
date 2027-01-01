@@ -73,10 +73,9 @@ internal class DockMagnifyingSurface(
     }
 
     private var slides: Map<View, DockSlide> = emptyMap()
-    private var fixedBar = false
     private var minimized: View? = null
 
-    fun arrive(items: List<DockMagnificationItem>, offsets: Map<View, DockSlide>, mobile: Boolean, previews: View) {
+    fun arrive(items: List<DockMagnificationItem>, offsets: Map<View, DockSlide>, previews: View) {
         val prior = movingItems
         val previousSprings = springs
         val oldSlides = slides.mapKeys { it.key.dockMotionKey() }
@@ -89,7 +88,6 @@ internal class DockMagnifyingSurface(
         minimized = previews
         animator?.cancel()
         slides = offsets
-        fixedBar = mobile
         val rest = FloatArray(items.size * 4) { if (it % 4 == 0) 1f else 0f }
         move(items, rest, items.firstOrNull()?.icon?.width?.toFloat() ?: 0f, 85L)
         if (animator?.isRunning != true) return
@@ -201,7 +199,7 @@ internal class DockMagnifyingSurface(
         for (i in items.indices) growth += (frame[i * 4] - 1f) * cell
         val host = parent as View
         val room = if (vertical) minOf(top, host.height - bottom) else minOf(left, host.width - right)
-        spread = if (fixedBar) 0f else minOf(growth / 2f, room.coerceAtLeast(0).toFloat())
+        spread = minOf(growth / 2f, room.coerceAtLeast(0).toFloat())
         if (dt == 0f) {
             anchor.position = -spread
             anchor.velocity = 0f

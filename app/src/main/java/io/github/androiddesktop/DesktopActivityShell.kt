@@ -59,7 +59,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                     val safe = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
                     )
-                    val safeBottom = if (customization.mobileDockActive) {
+                    val safeBottom = if (customization.takeOverNavigation) {
                         maxOf(safe.bottom, insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom)
                     } else safe.bottom
                     if (
@@ -683,12 +683,13 @@ internal fun MainActivity.DesktopHost.applyDesktopSafeInsets() {
         }
         applyWindowWorkspaceChromeInsets()
 
+        barsState.navigation?.insets()
         if (isDockHolderInitialized) {
             dockHolder.setPadding(
                 desktopSafeInsets.left,
                 desktopSafeInsets.top,
                 desktopSafeInsets.right,
-                desktopSafeInsets.bottom,
+                desktopSafeInsets.bottom + navigationHeight(),
             )
         }
         bottomBar?.setPadding(
@@ -762,7 +763,8 @@ internal fun MainActivity.DesktopHost.measureDesktopChromeInsets(layer: View, in
     with(hostActivity) {
         val bars = buildList {
             finderBar?.let { add(it to DesktopBarDirection.Top) }
-            if (customization.activeDockEnabled && isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock || customization.mobileDockActive)) {
+            barsState.navigation?.let { add(it.bar to DesktopBarDirection.Bottom) }
+            if (customization.activeDockEnabled && isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock)) {
                 add(dockGlass to customization.activeDockDirection)
             }
             (bottomBar as? ViewGroup)?.let { holder ->
@@ -806,6 +808,8 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         dockPreviewPopup = null
         finderBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
         if (isDockHolderInitialized && dockHolder.parent === rootLayer) rootLayer.removeView(dockHolder)
+        barsState.navigation?.let { rootLayer.removeView(it.bar) }
+        barsState.navigation = null
         bottomBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
         startMenuPanel?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
         finderClockView?.removeCallbacks(finderClockTicker)
@@ -839,6 +843,9 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         }
 
         dockHolder = buildDock()
+        if (customization.takeOverNavigation) {
+            barsState.navigation = MobileNavigation(this@rebuildDesktopChrome).also { rootLayer.addView(it.bar) }
+        }
         if (customization.activeDockEnabled) {
             rootLayer.addView(
                 dockHolder,
@@ -1023,7 +1030,7 @@ internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCus
                 return@apply
             }
             if (value.displayMode == DesktopDisplayMode.Android) {
-                if (value.mobileDockActive && !barsState.chromeSuppressedByShell) {
+                if (value.takeOverNavigation && !barsState.chromeSuppressedByShell) {
                     systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     show(WindowInsetsCompat.Type.statusBars())
                     hide(WindowInsetsCompat.Type.navigationBars())
@@ -1166,6 +1173,11 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             ) {
                 applyWorkspaceResources(niriManager.snapshot())
             }
+            if (!displayModeChanged && previous.mobileCoreWindows != updated.mobileCoreWindows) {
+                updateMobileHostedWindows(updated.displayMode == DesktopDisplayMode.Android)
+                if (updated.mobileCoreWindows) rootLayer.post { requestDesktopModeAuthorization() }
+                else updateCoreStatusUi(true, getString(R.string.android_desktop_core_not_required), "ANDROID")
+            }
             if (displayModeChanged) {
                 shortcuts = shortcutStore.load()
                 eightbitlab.com.blurview.StudioProfile.switchMode(hostActivity)
@@ -1182,9 +1194,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                     desktopItemHost.switchProfile(desktopItemProfile(updated.displayMode))
                     if (updated.displayMode == DesktopDisplayMode.Desktop) seedOnboardingDesktopIfPending()
                 }
-                if (updated.displayMode == DesktopDisplayMode.Desktop && requestDesktopAuthorization) {
+                if ((updated.displayMode == DesktopDisplayMode.Desktop || updated.mobileCoreWindows) && requestDesktopAuthorization) {
                     rootLayer.post { requestDesktopModeAuthorization() }
-                } else if (updated.displayMode == DesktopDisplayMode.Android) {
+                } else if (updated.displayMode == DesktopDisplayMode.Android && !updated.mobileCoreWindows) {
                     toggleWirelessGuide(false, refresh = false)
                     updateCoreStatusUi(true, getString(R.string.android_desktop_core_not_required), "ANDROID")
                 }

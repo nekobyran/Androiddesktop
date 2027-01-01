@@ -79,7 +79,7 @@ internal fun MainActivity.DesktopHost.openAppFromChrome(app: DesktopApp, launchA
         // fall through to the external path, where no such package exists to start.
         val builtIn = isHostedToolApp(app)
         val displayMode = if (desktopWindowModeActive()) DesktopDisplayMode.Desktop else customization.displayMode
-                val strategy = DesktopCoreNative.desktopAppLaunchStrategy(
+        val strategy = DesktopCoreNative.desktopAppLaunchStrategy(
             displayMode.ordinal,
             customization.androidLaunchStyle.ordinal,
             builtIn,
@@ -218,7 +218,7 @@ private fun MainActivity.DesktopHost.resolveAndroidLauncherIntent(packageName: S
     }
 }
 
-internal fun MainActivity.DesktopHost.desktopWindowModeActive(): Boolean = with(hostActivity) { customization.displayMode == DesktopDisplayMode.Desktop || DebugWindowRouteOverride.route != null }
+internal fun MainActivity.DesktopHost.desktopWindowModeActive(): Boolean = with(hostActivity) { customization.displayMode == DesktopDisplayMode.Desktop || customization.mobileCoreWindows || DebugWindowRouteOverride.route != null }
 
 /** 自由窗口在两种显示模式下都允许四边/四角拖动改尺寸；规则布局窗口由自身状态拒绝。 */
 internal fun MainActivity.DesktopHost.edgeResizeAllowed(): Boolean = true

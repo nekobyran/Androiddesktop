@@ -311,6 +311,9 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
             }
         }
         group = 1
+        if (customization.displayMode == DesktopDisplayMode.Android) {
+            action("固定应用", R.drawable.ic_add_24) { chooseMobileDockApps() }
+        }
         action("新建收纳", R.drawable.ic_folder_add_24) { editGroup(null) }
         for ((name, label) in listOf(START to "开始菜单", BIN to "回收站")) {
             val shortcut = DesktopApp(label, name, "", label)
