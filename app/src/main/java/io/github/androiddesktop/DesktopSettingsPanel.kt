@@ -2331,7 +2331,7 @@ class DesktopSettingsPanel(
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(56)
                 addView(MaterialCardView(context).apply {
-                    radius = dp(2).toFloat()
+                    radius = dp(22).toFloat()
                     cardElevation = 0f
                     setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
                     addView(ImageView(context).apply {
@@ -2389,7 +2389,7 @@ class DesktopSettingsPanel(
                 clipToOutline = true
                 outlineProvider = object : android.view.ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: android.graphics.Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(2).toFloat())
+                        outline.setRoundRect(0, 0, view.width, view.height, minOf(view.width, view.height) / 2f)
                     }
                 }
             }, LayoutParams(dp(48), dp(48)))
@@ -2618,7 +2618,7 @@ class DesktopSettingsPanel(
         candidates.forEachIndexed { index, id ->
             val selected = id in selectedIds
             val card = MaterialCardView(context).apply {
-                radius = dp(2).toFloat()
+                radius = dp(18).toFloat()
                 strokeWidth = dp(if (selected) 3 else 1)
                 strokeColor = if (selected) {
                     themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)

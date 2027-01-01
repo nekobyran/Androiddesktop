@@ -310,7 +310,7 @@ data class DesktopCustomization(
     val dockIdleDelayMs: Int = 600,
     val dockPreviewWidthDp: Int = 200,
     val dockPreviewHeightDp: Int = 124,
-    val dockPreviewRadiusDp: Int = 2,
+    val dockPreviewRadiusDp: Int = 20,
     val dockPreviewAnimationMs: Int = 180,
     val dockMinimizeToDock: Boolean = true,
     val dockMinimizeAnimationEnabled: Boolean = true,

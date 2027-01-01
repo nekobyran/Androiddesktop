@@ -364,7 +364,9 @@ class AgentEngine(private val bus: ShellCommandBus) {
                 "安装运行环境时调用 agent_install（按 ASL→OpenCode→ASW→可信 PCL2 的顺序，依赖自动补齐），" +
                 "用 agent_status 查询聚合状态；OpenCode 用 opencode_status/opencode_install/opencode_verify，" +
                 "Windows 兼容层用 asw_status/asw_install/asw_install_pcl2/open_pcl2。" +
-                "用户要求创建或修改 Agent 插件时，必须实际调用 agent_plugin_install 并传入完整 package 对象，不要只回复 JSON 文本；" +
+                "你能创建并应用 hegimi 自身插件和浏览器插件。用户要求创建或修改时，必须实际调用 agent_plugin_install 并传入完整 package 对象。" +
+                "浏览器设置只需 id 和 browser，无需脚本。严禁向插件提供网页账号、密码、Cookie、令牌等凭证。" +
+                "已停用的插件更新后保持停用，只有用户要求启用时才调用 agent_plugin_toggle。" +
                 "theme 只能使用 schema 列出的扁平颜色键和 #RGB/#RRGGBB/#RRGGBBAA 值，tools 每项必须是 {name,description,parameters} 对象。" +
                 "安装失败时按错误修正字段并重试；成功后以该工具返回为真实状态，仅当用户要求确认能力生效时再调用插件工具或 agent_plugin_list 验证。" +
                 "只有工具返回真实验证通过才能说安装成功，不要因为已开始安装就宣称成功。" +

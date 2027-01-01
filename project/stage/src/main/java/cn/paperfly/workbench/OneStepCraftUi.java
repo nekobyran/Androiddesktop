@@ -151,7 +151,7 @@ final class OneStepCraftUi {
     }
 
     static Drawable panelSurface(Context c, Theme theme) {
-        float r = dp(c, 2);
+        float r = dp(c, 22);
         int stroke = Math.max(1, dp(c, 0.9f));
         if (theme == Theme.WALNUT) {
             // Warm toasted caramel-walnut wood surface: wood grain stays unmistakable while white copy pops cleanly.
@@ -266,7 +266,7 @@ final class OneStepCraftUi {
             stroke = 0x24FFFFFF;
         }
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, fills);
-        fill.setCornerRadius(dp(c, radiusDp > 0 ? 2 : 0));
+        fill.setCornerRadius(dp(c, radiusDp));
         fill.setStroke(Math.max(1, dp(c, 0.75f)), stroke);
         return fill;
     }
@@ -325,7 +325,7 @@ final class OneStepCraftUi {
             stroke = 0x28FFFFFF;
         }
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, fills);
-        fill.setCornerRadius(dp(c, radiusDp > 0 ? 2 : 0));
+        fill.setCornerRadius(dp(c, radiusDp));
         fill.setStroke(Math.max(1, dp(c, 0.65f)), stroke);
         return fill;
     }

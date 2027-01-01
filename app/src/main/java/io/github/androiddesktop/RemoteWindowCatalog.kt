@@ -213,7 +213,7 @@ internal class RemoteWindowCatalog(context: Context, open: (Window) -> Unit) : L
             card.layoutParams = RecyclerView.LayoutParams(-1, -2).apply {
                 setMargins(dp(6), dp(6), dp(6), dp(6))
             }
-            card.radius = dp(2).toFloat()
+            card.radius = dp(16).toFloat()
             card.cardElevation = 0f
             card.isFocusable = true
             card.setCardBackgroundColor(M3.SurfaceContainer)

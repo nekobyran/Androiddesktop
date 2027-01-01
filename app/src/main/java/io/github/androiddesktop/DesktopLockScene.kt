@@ -320,7 +320,7 @@ internal class DesktopLockScene(
                 left.visibility = if (sides) VISIBLE else GONE
                 right.visibility = left.visibility
                 compact = dp(minOf(213 * .85f, ph, pw)).toFloat()
-                panelRadius = dp(2f).toFloat()
+                panelRadius = dp(24f).toFloat()
                 panel.layoutParams = LayoutParams(dp(pw), dp(ph), Gravity.CENTER)
                 content.setPadding(dp(17), dp(17), dp(17), dp(17))
                 symbol.layoutParams = LayoutParams((compact * .56f).roundToInt(), (compact * .56f).roundToInt(), Gravity.CENTER)

@@ -71,8 +71,8 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
         base = requireNotNull(panel.color).defaultColor
         bordered = appearance.borders
         val scale = appearance.roundness / 100f
-        val inner = DesktopShape.RADIUS_DP * density * scale
-        val outer = if (shortEdge > 64 * density) inner else shortEdge / 2f * scale
+        val outer = minOf(shortEdge / 2f, DesktopShape.RADIUS_DP * density) * scale
+        val inner = minOf(outer, 4f * density * scale)
         targetTop = if (first) outer else inner
         targetBottom = if (last) outer else inner
         state.cornerRadius = maxOf(targetTop, targetBottom)

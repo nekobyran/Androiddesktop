@@ -73,7 +73,7 @@ internal fun ViewGroup.ideChoice(label: String) = BuiltinMaterialActions.filterC
 internal fun View.ideSearch(label: String, change: (String) -> Unit) = TextInputLayout(context).apply {
     hint = label
     boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-    val radius = ideDp(2).toFloat()
+    val radius = ideDp(20).toFloat()
     setBoxCornerRadii(radius, radius, radius, radius)
     setStartIconDrawable(R.drawable.ic_search_24)
     endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT

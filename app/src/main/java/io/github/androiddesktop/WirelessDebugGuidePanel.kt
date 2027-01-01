@@ -277,7 +277,7 @@ class WirelessDebugGuidePanel(
         pairingCodeLayout.apply {
             hint = "6 位配对码"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat())
+            setBoxCornerRadii(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
             addView(pairingCodeInput.apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setSingleLine(true)
@@ -288,7 +288,7 @@ class WirelessDebugGuidePanel(
         pairingPortLayout.apply {
             hint = "端口（可选）"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat())
+            setBoxCornerRadii(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
             addView(pairingPortInput.apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setSingleLine(true)

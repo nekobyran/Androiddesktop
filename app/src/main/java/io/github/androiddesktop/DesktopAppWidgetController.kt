@@ -308,7 +308,7 @@ class DesktopAppWidgetController(
 
     private fun createCard(frame: Presentation): Card {
         val root = MaterialCardView(activity).apply {
-            radius = dp(2).toFloat()
+            radius = dp(16).toFloat()
             strokeWidth = dp(1)
             strokeColor = Material3Tokens.OutlineVariant
             setCardBackgroundColor(Material3Tokens.SurfaceContainerHigh)

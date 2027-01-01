@@ -40,8 +40,8 @@ class DesktopSelectionController(
                 val origin = IntArray(2); view.getLocationOnScreen(origin)
                 val rect = RectF((origin[0] - base[0]).toFloat(), (origin[1] - base[1]).toFloat(),
                     (origin[0] - base[0] + view.width).toFloat(), (origin[1] - base[1] + view.height).toFloat())
-                canvas.drawRoundRect(rect, 2f, 2f, fill)
-                canvas.drawRoundRect(rect, 2f, 2f, stroke)
+                canvas.drawRoundRect(rect, 10f, 10f, fill)
+                canvas.drawRoundRect(rect, 10f, 10f, stroke)
             }
         }
         override fun setAlpha(alpha: Int) = Unit

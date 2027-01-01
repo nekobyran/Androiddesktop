@@ -18,7 +18,7 @@
 <resources>
     <dimen name="files_ui_icon_size_m3">40dp</dimen>
     <dimen name="files_ui_root_icon_size_m3">24dp</dimen>
-    <dimen name="files_ui_list_item_thumbnail_corner_radius">2dp</dimen>
+    <dimen name="files_ui_list_item_thumbnail_corner_radius">8dp</dimen>
     <dimen name="files_ui_grid_width_m3">144dp</dimen>
     <dimen name="files_ui_list_header_cell_radius">999dp</dimen>
     <dimen name="files_ui_list_item_height_m3">56dp</dimen>
@@ -37,13 +37,13 @@
     <dimen name="files_ui_breadcrumb_item_max_width">275dp</dimen>
     <dimen name="files_ui_grid_item_thumbnail_width">128dp</dimen>
     <dimen name="files_ui_grid_item_thumbnail_height">128dp</dimen>
-    <dimen name="files_ui_grid_item_thumbnail_radius">2dp</dimen>
+    <dimen name="files_ui_grid_item_thumbnail_radius">20dp</dimen>
     <dimen name="files_ui_grid_item_icon_width">112dp</dimen>
     <dimen name="files_ui_grid_item_icon_height">112dp</dimen>
     <dimen name="files_ui_grid_item_nameplate_width">142dp</dimen>
     <dimen name="files_ui_grid_item_nameplate_padding">4dp</dimen>
-    <dimen name="files_ui_grid_item_nameplate_radius">2dp</dimen>
-    <dimen name="files_ui_grid_item_nameplate_inner_radius">2dp</dimen>
+    <dimen name="files_ui_grid_item_nameplate_radius">8dp</dimen>
+    <dimen name="files_ui_grid_item_nameplate_inner_radius">4dp</dimen>
     <dimen name="files_ui_drawer_item_height">56dp</dimen>
     <dimen name="files_ui_drawer_item_text_margin_start">12dp</dimen>
     <dimen name="files_ui_doc_header_height_m3">48dp</dimen>

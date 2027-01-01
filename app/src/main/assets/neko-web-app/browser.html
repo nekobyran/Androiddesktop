@@ -13,6 +13,7 @@
   <script src="shell.js" defer></script>
   <script src="browser-items.js" defer></script>
   <script src="browser.js" defer></script>
+  <script src="browser-plugins.js" defer></script>
   <script src="browser-chrome.js" defer></script>
 </head>
 <body class="browser">
@@ -38,6 +39,10 @@
       <button data-browser-command="browser.downloads" class="narrow-downloads">下载</button>
     </nav>
     <div id="browser-menu" class="browser-menu popup" hidden aria-label="浏览器菜单">
+      <button data-browser-command="browser.settings">浏览器设置</button>
+      <button data-browser-command="browser.passwords">网站密码簿</button>
+      <button data-browser-command="browser.cookies">导入 Cookie</button>
+      <hr>
       <button data-browser-command="browser.tab.new" data-keys="Ctrl+T">新建标签页</button>
       <button data-browser-command="browser.window.new" data-keys="Ctrl+N">新建窗口</button>
       <button class="compact-reload" data-browser-command="web.reload">刷新</button>
@@ -76,6 +81,7 @@
       <form id="browser-home-form" class="home-search"><input id="browser-home-input" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false"><button type="submit" aria-label="搜索" title="搜索"></button></form>
       <div class="quick-links"><button data-url="https://www.bing.com">Bing</button><button data-url="https://github.com">GitHub</button><button data-url="https://www.wikipedia.org">Wikipedia</button></div>
       <nav class="library-links" aria-label="浏览数据">
+        <button data-browser-command="browser.settings">浏览器设置</button>
         <button data-browser-command="browser.bookmarks">收藏夹</button>
         <button data-browser-command="browser.history">历史记录</button>
         <button data-browser-command="browser.downloads">下载</button>

@@ -14,10 +14,10 @@ import android.view.View
 import com.example.liquidglass.GlassMaterial
 import com.example.liquidglass.LiquidGlassView
 
-/** 连续面板保留最小圆角。独立控件按布局后的短边绘制。 */
+/** 公用外轮廓。内层按实际内缩量减小半径。 */
 internal object DesktopShape {
-    const val RADIUS_DP = 2
-    const val ATTACHED_RADIUS_DP = RADIUS_DP
+    const val RADIUS_DP = cn.paperfly.workbench.WindowSurface.PANEL_DP
+    const val ATTACHED_RADIUS_DP = 12
 
     fun px(context: Context, valueDp: Int = RADIUS_DP): Int =
         (valueDp * context.resources.displayMetrics.density).toInt()

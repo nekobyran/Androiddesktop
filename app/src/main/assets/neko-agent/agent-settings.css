@@ -3,7 +3,7 @@ dialog.settings-dialog {
   height: min(748px, calc(100% - 36px));
   max-height: calc(100% - 36px);
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: 24px;
   background: var(--surface);
 }
 .settings-dialog .dialog-header {
@@ -107,14 +107,14 @@ dialog.settings-dialog {
 .context-ring-track { stroke: var(--border); }
 .context-ring-use { stroke: var(--accent); }
 .composer-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 3px 5px; }
-.composer-attachment { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 3px 0 8px; border: 1px solid var(--border); border-radius: 2px; }
+.composer-attachment { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 3px 0 8px; border: 1px solid var(--border); border-radius: 999px; }
 .composer-attachment span { max-width: min(202px, 40vw); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-attachment .icon-button { width: 24px; height: 25px; }
 .composer-attachment svg { width: 14px; height: 14px; }
 .message-user .message-viewed-images { margin-top: 7px; }
 
 @media (max-width: 620px) {
-  dialog.settings-dialog { width: calc(100% - 14px); height: calc(100% - 14px); max-height: calc(100% - 14px); border-radius: 2px; }
+  dialog.settings-dialog { width: calc(100% - 14px); height: calc(100% - 14px); max-height: calc(100% - 14px); border-radius: 24px; }
   .settings-dialog .dialog-header { height: 48px; padding: 0 12px 0 16px; }
   .settings-dialog .dialog-content { height: calc(100% - 48px); }
   .settings-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -132,7 +132,7 @@ dialog.settings-dialog {
 }
 
 @media (max-height: 430px) and (min-width: 621px) {
-  dialog.settings-dialog { height: calc(100% - 18px); max-height: calc(100% - 18px); border-radius: 2px; }
+  dialog.settings-dialog { height: calc(100% - 18px); max-height: calc(100% - 18px); border-radius: 24px; }
   .settings-dialog .dialog-header { height: 44px; }
   .settings-dialog .dialog-content { height: calc(100% - 44px); }
   .settings-nav { gap: 10px; padding-block: 10px; }
@@ -161,12 +161,12 @@ dialog.settings-dialog {
 .provider-connections .settings-row-label, .model-group .settings-row-label { overflow-wrap: anywhere; flex: 1 1 120px; }
 .provider-connections .small, .model-group .small { padding-inline: 12px; font-size: 12px; white-space: nowrap; }
 .provider-quiet { border-color: transparent; color: var(--muted); }
-.provider-form:not(:empty) { margin-bottom: 22px; padding: 18px; border-radius: 2px; border: 1px solid var(--border); background: var(--panel); }
+.provider-form:not(:empty) { margin-bottom: 22px; padding: 18px; border-radius: 24px; border: 1px solid var(--border); background: var(--panel); }
 .provider-fields input[readonly] { color: var(--muted); }
 .openai-methods {
   padding: 0 14px;
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--accent) 4%, transparent);
 }
 .openai-methods > .settings-row:first-child { border-top: 0; }
@@ -179,19 +179,19 @@ dialog.settings-dialog {
 .provider-empty strong { color: var(--text); font-size: 14px; }
 .provider-empty p { margin: 4px 0 0; }
 .model-group { margin: 0 0 22px; }
-.model-group .provider-heading { flex-wrap: nowrap; padding: 11px 12px; background: var(--panel); border-radius: 2px; border-bottom: 0; }
+.model-group .provider-heading { flex-wrap: nowrap; padding: 11px 12px; background: var(--panel); border-radius: 24px; border-bottom: 0; }
 .model-group .model-setting { padding-inline: 12px; min-height: 58px; flex-wrap: nowrap; }
 .model-setting .settings-row-label { min-width: 0; flex: 1; }
 .model-setting .settings-switch { flex: none; }
 .model-current:disabled { opacity: 1; border-color: transparent; color: var(--accent); }
 .model-control[aria-expanded="true"] { background: var(--active); color: var(--accent); }
-.model-picker { position: fixed; z-index: 18; display: flex; flex-direction: column; width: min(380px, calc(100vw - 16px)); padding: 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 2px; box-shadow: 0 12px 36px #0006; overflow: hidden; }
+.model-picker { position: fixed; z-index: 18; display: flex; flex-direction: column; width: min(380px, calc(100vw - 16px)); padding: 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 24px; box-shadow: 0 12px 36px #0006; overflow: hidden; }
 .model-picker .provider-search { flex: none; background: var(--surface); }
 .picker-list { flex: 1 1 auto; min-height: 0; margin-block: 6px; overflow: auto; max-height: min(420px, 52vh); padding-inline: 2px; overscroll-behavior: contain; }
 .picker-list h4 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 10px 10px 6px; font-size: 12px; font-weight: 620; color: var(--muted); }
 .picker-list h4 small { margin-inline-start: auto; }
 .picker-list .provider-mark { width: 22px; height: 22px; border-radius: 999px; font-size: 12px; }
-.picker-choice { width: 100%; min-height: 42px; display: flex; align-items: center; text-align: start; gap: 10px; border-radius: 2px; padding: 8px 12px; }
+.picker-choice { width: 100%; min-height: 42px; display: flex; align-items: center; text-align: start; gap: 10px; border-radius: 12px; padding: 8px 12px; }
 .picker-label { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
 .picker-label strong { font-size: 13px; font-weight: 550; }
 .picker-label small { font-size: 11px; color: var(--muted); }
@@ -255,7 +255,7 @@ dialog.settings-dialog {
   outline: none;
   font-size: 14px;
 }
-.skill-center .skill-item { min-height: 58px; gap: 10px; border-radius: 2px; }
+.skill-center .skill-item { min-height: 58px; gap: 10px; border-radius: 24px; }
 .skill-center .skill-item:hover { background: var(--hover); }
 .skill-center .skill-item > .muted { width: 34px; font-size: 11px; }
 .skill-center .skill-entry { gap: 10px; }
@@ -273,7 +273,7 @@ dialog.settings-dialog {
 }
 dialog.skill-details[open] {
   max-height: min(900px, 92dvh);
-  border-radius: 2px;
+  border-radius: 24px;
   padding: 24px;
   font-size: 14px;
   overflow-wrap: anywhere;
@@ -298,11 +298,12 @@ dialog.skill-details::backdrop { background: rgb(0 0 0 / 16%); }
   padding: 5px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: 24px;
   box-shadow: 0 4px 16px #0002;
 }
 .skill-details .skill-options button { border: none; text-align: left; }
 .skill-details .skill-instructions {
+  border-radius: 2px;
   white-space: normal;
   min-height: 90px;
   overscroll-behavior: contain;
@@ -318,7 +319,7 @@ dialog.skill-details::backdrop { background: rgb(0 0 0 / 16%); }
 .skill-details .skill-instructions li::marker { font-weight: 700; }
 .skill-details .skill-instructions > :first-child { margin-top: 0; }
 .skill-details .skill-instructions blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--border); }
-.skill-details .skill-instructions :not(pre) > code { background: var(--active); border-radius: 2px; padding: 2px 6px; font-size: .91em; }
+.skill-details .skill-instructions :not(pre) > code { background: var(--active); border-radius: 6px; padding: 2px 6px; font-size: .91em; }
 .skill-details .skill-instructions pre { overflow: auto; padding: 12px; background: var(--hover); border-radius: 2px; }
 .skill-details .skill-reference { color: var(--accent); }
 @container (max-width: 680px) {
@@ -335,7 +336,7 @@ dialog.skill-details::backdrop { background: rgb(0 0 0 / 16%); }
   dialog.skill-details[open] { padding: 14px; max-height: 96dvh; }
   .skill-details > h2 { margin-top: 8px; font-size: 14px; }
   .skill-details > p { font-size: 11px; }
-  .skill-details .skill-instructions { margin: 12px 0; padding: 12px; }
+  .skill-details .skill-instructions { margin: 12px 0; padding: 12px; border-radius: 10px; }
 }
 .skill-center .skill-item > :not(.skill-entry) { flex: none; }
 .skill-center .skill-item .small { padding-inline: 8px; font-size: 12px; }
@@ -359,7 +360,7 @@ dialog.skill-details::backdrop { background: rgb(0 0 0 / 16%); }
   min-height: 32px;
   margin-top: auto;
   padding: 5px 9px;
-  border-radius: 2px;
+  border-radius: 999px;
   font-size: 11px;
   color: var(--muted);
   text-align: left;

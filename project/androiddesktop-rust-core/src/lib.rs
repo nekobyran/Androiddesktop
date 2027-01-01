@@ -13,6 +13,7 @@ mod android_bitmap;
 #[cfg(target_os = "android")]
 mod wallpaper_mask;
 mod archives;
+mod browser_cookie_import;
 mod browser_library;
 mod desktop_core_jni;
 pub use desktop_core_jni::*;

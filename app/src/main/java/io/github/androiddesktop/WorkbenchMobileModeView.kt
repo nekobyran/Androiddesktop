@@ -341,7 +341,7 @@ class WorkbenchMobileModeView(context: Context) : FrameLayout(context) {
             windows.forEach { window ->
                 val frame = FrameLayout(context).apply {
                     clipToOutline = true
-                    outlineProvider = roundOutline(dp(2))
+                    outlineProvider = roundOutline(dp(14))
                     isClickable = true
                     isFocusable = true
                     accessibilityDelegate = object : View.AccessibilityDelegate() {

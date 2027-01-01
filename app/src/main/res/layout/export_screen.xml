@@ -14,7 +14,7 @@
         android:layout_width="320dp"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
-        app:cardCornerRadius="2dp"
+        app:cardCornerRadius="28dp"
         app:cardBackgroundColor="@color/surfaceContainerHigh"
         app:strokeColor="@color/outlineVariant"
         app:strokeWidth="1dp"

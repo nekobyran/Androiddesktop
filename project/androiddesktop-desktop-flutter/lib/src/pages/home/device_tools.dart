@@ -116,7 +116,7 @@ class _DeviceToolsDialogState extends State<DeviceToolsDialog> {
         : scheme.onSecondaryContainer;
     return Material(
       color: background,
-      borderRadius: BorderRadius.circular(2),
+      borderRadius: BorderRadius.circular(12),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
         child: Row(

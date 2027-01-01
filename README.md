@@ -10,6 +10,33 @@ Androiddesktop 是开发中�?Android 桌面工作区。Kotlin 处理 Android �
 
 hegimi 设置可搜索模型、账号、个性化和扩展。已连接服务可一键获取模型，逐模型设置上下文窗口和图片输入。聊天输入区显示本轮上下文用量，标明服务提供的估算或缺失值。选择的图片由文件管理器打开，随后作为所选模型的图片输入�?
 
+## 浏览器设置和插件
+
+从主页或菜单打开「浏览器设置」。停用下载插件会阻止新请求，交给 Android 的已有下载仍会继续。主页支持本地图片和静音视频，可设置裁剪、遮罩、标题和快捷入口。Android 12 及以上可调背景模糊。
+
+在已打开的 HTTPS 网站选择「导入 Cookie」，选取自己的 UTF-8 Netscape cookies.txt 或 JSON 数组文件，最大 2 MiB。检查域名与有效数量后点「一键导入」，刷新网页生效。仅导入当前主机的 Secure 记录。不要把 Cookie 文件发给聊天助手或插件。JSON 记录至少包含 domain、name、value 和 secure。
+
+打开「网站密码簿」并验证系统锁屏。在当前网站选择「保存本站账号」，手动录入账号和密码。再次访问时选中账号，点「填入本站」。只支持当前 HTTPS 来源下唯一的可见登录密码框，不自动提交。切换端口或子域名需要单独保存。可从「管理所有网站」更新或删除记录。
+
+在 hegimi 中可要求它创建并应用一个浏览器插件，例如「给主页加一个名为 Android 的快捷入口，打开 https://developer.android.com，并将该站文字设为 125%」。安装沿用现有授权流程。浏览器清单的最小示例如下。
+
+```json
+{
+  "id": "android-docs",
+  "name": "Android 文档",
+  "browser": {
+    "shortcutTitle": "Android",
+    "shortcutUrl": "https://developer.android.com",
+    "siteOrigin": "https://developer.android.com",
+    "textZoom": 125
+  }
+}
+```
+
+可另加 homeTitle 更改主页标题。站点文字大小范围为 75% 到 200%，手动设置优先。停用插件会撤销规则。插件面板脚本仍在沙箱内运行，不获得页面脚本权限。
+
+架构参考 [DuckDuckGo Android](https://github.com/duckduckgo/Android) 的功能拆分和 [Mozilla 扩展清单](https://github.com/mozilla/gecko-dev/blob/master/toolkit/components/extensions/schemas/manifest.json) 的声明式校验。设置复用项目的 Material 3 分组、开关和下拉控件。文件格式参考 [curl Cookie 文档](https://curl.se/docs/http-cookies.html)。
+
 ## 当前结论
 
 - 0.3.75 修复�?DOC 正文编码�?PPT 幻灯片文本提取。Android 15 文件管理器已验证压缩�?Unicode DOC 正文，以及旧 PPT 的当前版本、两页正文和翻页控件�?[0.3.75 正式构建](https://github.com/nekobyran/Androiddesktop/releases/tag/v0.3.75) · [逐项验收](docs/NEKO-acceptance.md)

@@ -770,7 +770,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
         val size = dockMinimizedPreviewSize()
         val thumbHeight = size.height
         val thumbWidth = size.width
-        val radius = dp(2)
+        val radius = minOf(dp(customization.dockPreviewRadiusDp), thumbHeight / 2, thumbWidth / 2)
         val holder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -799,7 +799,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
                 setImageBitmap(dockSharedIconBitmap(app, badgeSize))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(2).toFloat()
+                    cornerRadius = badgeSize / 2f
                     setColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 235))
                     setStroke(dp(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 140))
                 }

@@ -19,7 +19,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = rootProject.extra["desktopVersionCode"] as Int
-        versionName = "1.3.7"
+        versionName = "1.4.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -170,7 +170,7 @@ abstract class GenerateFileTabResources : DefaultTask() {
             theme.getValue("TabViewItem$name").textContent.trim().split(",")[component]
         val add = bar.named("TabBarAddNewTabButton")
         val sizes = linkedMapOf(
-            "radius" to "2",
+            "radius" to "16",
             "control_radius" to "999",
             "top" to bar.named("HorizontalTabView").getAttribute("Margin").split(",")[1],
             "add" to add.getAttribute("Width"),
@@ -355,7 +355,7 @@ androidComponents {
             styles.set(layout.projectDirectory.dir("src/chromium"))
             newTabLayout.set(layout.projectDirectory.dir("src/chromiumLayout"))
             icons.from(fileTree("src/main/res/drawable") {
-                include("ic_browser_*_24.xml", "ic_public_24.xml", "ic_download_24.xml",
+                include("ic_browser_*_24.xml", "ic_settings_24.xml", "ic_lock_24.xml", "ic_public_24.xml", "ic_download_24.xml",
                     "ic_search_24.xml", "ic_expand_more_24.xml", "ic_schedule_24.xml", "ic_book_24.xml",
                     "ic_send_24.xml", "ic_apps_24.xml", "ic_code_24.xml", "ic_language_24.xml",
                     "ic_open_24.xml", "ic_view_grid_24.xml", "ic_folder_24.xml", "ic_copy_24.xml",

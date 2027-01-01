@@ -258,7 +258,7 @@ class VoyageWorkbenchView(
         }
         showEmptyState(host)
         return BlurView(context).apply {
-            clipRounded(this, 2)
+            clipRounded(this, 24)
             setupWith(blurTarget)
                 .setBlurRadius(28f)
                 .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 220))
@@ -301,7 +301,7 @@ class VoyageWorkbenchView(
         )
 
         val card = BlurView(context).apply {
-            clipRounded(this, 2)
+            clipRounded(this, 16)
             setupWith(blurTarget)
                 .setBlurRadius(24f)
                 .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.PrimaryContainer, 108))
@@ -368,7 +368,7 @@ class VoyageWorkbenchView(
             alpha = 0f
             scaleX = 0.985f
             scaleY = 0.985f
-            clipRounded(this, 2)
+            clipRounded(this, 24)
             setupWith(blurTarget)
                 .setBlurRadius(30f)
                 .setOverlayColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainer, 204))
