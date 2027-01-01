@@ -110,7 +110,12 @@ class NekoAgentPanel(
     }
     private val codexFiles = HegimiCodexFiles(context, bus)
     private val memory = HegimiMemoryPlugin(context)
-    private val systemPrompt by lazy { context.assets.open("neko-agent/hegimi.md").bufferedReader().use { it.readText() } }
+    private val promptTemplate by lazy { context.assets.open("neko-agent/hegimi.md").bufferedReader().use { it.readText() } }
+    private val systemPrompt: String get() {
+        val hint = if (contributions.enabled("official-terminal")) HegimiUnifiedExec.environmentHint(linuxEnvironment)
+            else "本轮终端插件已停用，请使用已授权的专用工具。"
+        return "$promptTemplate\n\n$hint"
+    }
     private val historyPlugin = HegimiHistoryPlugin(context)
     private var sharedBrowserInstance: String? = null
     private val fileTools = HegimiFileTools(context, codexFiles, workspace) { event ->
@@ -141,7 +146,7 @@ class NekoAgentPanel(
         Triple(HegimiWaitTools.ID, "等待与延迟", "延迟操作或等待会话任务完成"),
         Triple("official-quota", "模型额度", "查询当前模型连接的可用额度"),
         Triple(HegimiReplyPlugin.ID, "回复排版", "阅读表格、复制代码或把回复中的列表转为计划草稿"),
-        Triple(HegimiOperationOverlay.ID, "窗口操作提示", "蓝色描边、虚拟鼠标和取消按钮。停用后不允许可见窗口自动操作"),
+        Triple(HegimiOperationOverlay.ID, "窗口操作提示", "窗口内侧蓝光、虚拟鼠标和接管胶囊。停用后不允许可见窗口自动操作"),
         Triple("official-preferences", "对话偏好与快捷键", "外观、消息行为、快捷键和输入建议"),
         Triple(HegimiHistoryPlugin.ID, "上下文精简", "本地提取较早对话要点，保留原始消息并支持恢复"),
         Triple("official-chat-layout", "双形态对话工作台", "桌面停靠会话栏和快捷键，手机触控抽屉、单页工作区与项目管理"),
