@@ -266,7 +266,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                         !record.packageName.startsWith(internalToolPackagePrefix) ||
                         mobileBuiltinVisibility.isVisible(record.packageName)
                 },
-                mobileDrag = { customization.displayMode == DesktopDisplayMode.Android },
+                mobileDrag = { !desktopWindowModeActive() },
                 onAddMobileWidget = { showMobileWidgetPicker() },
                 onOpenDesktopFolder = ::openDesktopFolder,
                 onOpenTrash = ::openDesktopTrash,

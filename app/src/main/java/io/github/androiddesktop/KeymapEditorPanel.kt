@@ -1,198 +1,222 @@
 package io.github.androiddesktop
 
 import android.content.Context
-import android.graphics.Color
-import android.view.Gravity
+import android.text.InputType
+import android.view.KeyEvent
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import java.util.UUID
+import kotlin.math.roundToInt
 
-/**
- * 需求 17（新增）：按应用配置键位映射的编辑面板。
- *
- * 打开后可以：选择应用 → 添加/删除控件（开火键、摇杆、方向键、滑火、视角区）→
- * 调整大小与透明度 → 保存。保存后重新打开该应用的窗口即可看到覆盖层。
- * 位置可在运行时的覆盖层里长按拖动（编辑态），这里提供预设位置，避免首次配置无从下手。
- */
 object KeymapEditorPanel {
+    private val kinds = linkedMapOf(
+        "TAP" to "点击", "JOYSTICK" to "移动", "SWIPE_FIRE" to "开火",
+        "REPEAT" to "按住连点", "MULTI" to "多次点击", "MACRO" to "一键宏",
+        "DPAD" to "方向", "MOUSE_LOOK" to "视角",
+    )
+
+    private fun preset(type: String, x: Float, y: Float) = KeymapControl(
+        UUID.randomUUID().toString(), type, kinds.getValue(type), x, y,
+        if (type == "JOYSTICK" || type == "DPAD") 0.22f else 0.11f,
+    )
+
+    fun defaultControls() = listOf(preset("JOYSTICK", 0.18f, 0.76f), preset("SWIPE_FIRE", 0.84f, 0.74f))
 
     fun show(context: Context, apps: List<DesktopApp>, onSaved: () -> Unit = {}) {
-        val candidates = apps.filter { it.packageName.isNotBlank() }
-        if (candidates.isEmpty()) {
-            val anchor = (context as? android.app.Activity)?.window?.decorView
-            if (anchor != null) DesktopFeedback.show(anchor, "没有可配置的应用")
-            return
-        }
-        val names = candidates.map { it.label }.toTypedArray()
-        AppWindowDialog(context, platform = true)
-            .setTitle("键位映射 · 选择应用")
-            .setItems(names) { _, which -> showProfileEditor(context, candidates[which], onSaved) }
-            .setNegativeButton("取消", null)
-            .show()
+        AppWindowDialog(context).setTitle("虚拟按键")
+            .setItems(apps.map { it.label }.toTypedArray()) { _, i -> showFor(context, apps[i], 0 to 0, onSaved) }
+            .setNegativeButton("取消", null).show()
     }
 
-    private fun showProfileEditor(context: Context, app: DesktopApp, onSaved: () -> Unit) {
-        var profile = KeymapStore.load(context, app.packageName)
-            ?: KeymapProfile(app.packageName, defaultControls())
-
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 8))
-        }
-        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(context).apply { addView(list) }
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        fun render() {
-            list.removeAllViews()
-            profile.controls.forEach { control ->
-                list.addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(context, 4), 0, dp(context, 4))
-                    addView(TextView(context).apply {
-                        text = "${control.type} · ${control.label.ifBlank { "按键" }}"
-                        setTextColor(Material3Tokens.OnSurface)
-                        textSize = 13f
-                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                    addView(smallButton(context, "位置") { showPositionDialog(context, control) { updated ->
-                        profile = profile.copy(controls = profile.controls.map { if (it.id == control.id) updated else it })
-                        render()
-                    } })
-                    addView(smallButton(context, "删除") {
-                        profile = profile.copy(controls = profile.controls.filterNot { it.id == control.id })
-                        render()
-                    })
-                })
-            }
-        }
-        render()
-
-        val actions = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, dp(context, 8), 0, 0)
-        }
-        actions.addView(smallButton(context, "+ 开火键") {
-            profile = profile.copy(controls = profile.controls + preset(KeymapControl.TYPE_TAP, "开火", 0.82f, 0.74f))
-            render()
-        })
-        actions.addView(smallButton(context, "+ 摇杆") {
-            profile = profile.copy(controls = profile.controls + preset(KeymapControl.TYPE_JOYSTICK, "移动", 0.2f, 0.74f))
-            render()
-        })
-        actions.addView(smallButton(context, "+ 方向键") {
-            profile = profile.copy(controls = profile.controls + preset(KeymapControl.TYPE_DPAD, "方向", 0.2f, 0.74f))
-            render()
-        })
-        root.addView(android.widget.HorizontalScrollView(context).apply {
-            addView(actions)
-        })
-
-        AppWindowDialog(context, platform = true)
-            .setTitle("键位映射 · ${app.label}")
-            .setView(root)
-            .setPositiveButton("保存") { _, _ ->
-                if (profile.controls.isEmpty()) KeymapStore.delete(context, app.packageName)
-                else KeymapStore.save(context, profile)
-                onSaved()
-            }
-            .setNeutralButton("清空") { _, _ ->
-                KeymapStore.delete(context, app.packageName)
-                onSaved()
-            }
-            .setNegativeButton("取消", null)
-            .show()
+    fun showFor(context: Context, app: DesktopApp, size: Pair<Int, Int>, onSaved: () -> Unit,
+                place: ((KeymapProfile) -> Unit)? = null) {
+        val profile = KeymapStore.load(context, app.packageName) ?: KeymapProfile(app.packageName, defaultControls())
+        Editor(context, app, size, onSaved, place, profile).show()
     }
 
-    private fun showPositionDialog(
-        context: Context,
-        control: KeymapControl,
-        onDone: (KeymapControl) -> Unit,
+    private class Editor(
+        val context: Context,
+        val app: DesktopApp,
+        val size: Pair<Int, Int>,
+        val saved: () -> Unit,
+        val place: ((KeymapProfile) -> Unit)?,
+        var draft: KeymapProfile,
     ) {
-        val percent = { value: Float -> "${(value * 100).toInt()}%" }
-        val label = TextView(context).apply {
-            text = "位置 X ${percent(control.xRatio)} · Y ${percent(control.yRatio)}"
-            setTextColor(Material3Tokens.OnSurface)
-        }
-        val xBar = android.widget.SeekBar(context).apply {
-            max = 100
-            progress = (control.xRatio * 100).toInt()
-            setOnSeekBarChangeListener(simpleSeek {
-                label.text = "位置 X ${percent(it / 100f)} · Y ${percent(control.yRatio)}"
-            })
-        }
-        val yBar = android.widget.SeekBar(context).apply {
-            max = 100
-            progress = (control.yRatio * 100).toInt()
-            setOnSeekBarChangeListener(simpleSeek {
-                label.text = "位置 X ${percent(control.xRatio)} · Y ${percent(it / 100f)}"
-            })
-        }
-        val sizeBar = android.widget.SeekBar(context).apply {
-            max = 30
-            progress = ((control.sizeRatio - 0.04f) * 100).toInt().coerceIn(0, 30)
-            setOnSeekBarChangeListener(simpleSeek {})
-        }
-        val box = LinearLayout(context).apply {
+        private val drafts = mutableMapOf<Boolean, KeymapProfile>()
+        private fun column() = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(context, 16), dp(context, 8), dp(context, 16), dp(context, 8))
-            addView(label)
-            addView(xBar)
-            addView(yBar)
-            addView(TextView(context).apply {
-                text = "大小"
-                setTextColor(Material3Tokens.OnSurface)
-            })
-            addView(sizeBar)
+            val p = (12 * resources.displayMetrics.density).roundToInt()
+            setPadding(p, p, p, p)
         }
-        AppWindowDialog(context, platform = true)
-            .setTitle("调整位置")
-            .setView(box)
-            .setPositiveButton("确定") { _, _ ->
-                onDone(
-                    control.copy(
-                        xRatio = (xBar.progress / 100f).coerceIn(0f, 1f),
-                        yRatio = (yBar.progress / 100f).coerceIn(0f, 1f),
-                        sizeRatio = (0.04f + sizeBar.progress / 100f).coerceIn(0.04f, 0.34f),
-                    ),
-                )
+        private fun LinearLayout.label(value: String) = TextView(context).also {
+            it.text = value
+            it.setTextColor(Material3Tokens.OnSurface)
+            it.textSize = 14f
+            addView(it)
+        }
+        private fun LinearLayout.action(title: String, invoke: () -> Unit) {
+            addView(BuiltinMaterialActions.tonal(context).apply {
+                text = title
+                setOnClickListener { invoke() }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        private fun LinearLayout.field(title: String, value: String, number: Boolean = true): EditText {
+            label(title)
+            return EditText(context).also {
+                it.hint = title
+                if (number) it.inputType = InputType.TYPE_CLASS_NUMBER
+                it.setText(value)
+                addView(it, LinearLayout.LayoutParams(-1, -2))
             }
+        }
+        private fun LinearLayout.toggle(title: String, value: Boolean, change: (Boolean) -> Unit) {
+            addView(MaterialSwitch(context).apply {
+                text = title
+                isChecked = value
+                setOnCheckedChangeListener { _, checked -> change(checked) }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        private fun dialog(title: String, body: View) = AppWindowDialog(context)
+            .setTitle(title).setView(ScrollView(context).apply { addView(body) })
             .setNegativeButton("取消", null)
-            .show()
-    }
 
-    private fun preset(type: String, label: String, x: Float, y: Float) = KeymapControl(
-        id = UUID.randomUUID().toString(),
-        type = type,
-        label = label,
-        xRatio = x,
-        yRatio = y,
-        sizeRatio = if (type == KeymapControl.TYPE_JOYSTICK || type == KeymapControl.TYPE_DPAD) 0.22f else 0.11f,
-    )
-
-    /** 首次配置的默认布局：左手移动、右手开火，符合大多数横屏游戏习惯。 */
-    fun defaultControls(): List<KeymapControl> = listOf(
-        preset(KeymapControl.TYPE_JOYSTICK, "移动", 0.18f, 0.76f),
-        preset(KeymapControl.TYPE_TAP, "开火", 0.84f, 0.74f),
-    )
-
-    private fun smallButton(context: Context, text: String, onClick: () -> Unit): MaterialButton =
-        BuiltinMaterialActions.tonal(context).apply {
-            this.text = text
-            setOnClickListener { onClick() }
+        private val body = column()
+        private val window = dialog("虚拟按键 · " + app.label, body)
+        fun show() {
+            render()
+            window.show()
         }
 
-    private fun simpleSeek(onChange: (Int) -> Unit) = object : android.widget.SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) = onChange(progress)
-        override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
-        override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
-    }
+        private fun render() {
+            body.removeAllViews()
+            body.toggle("启用虚拟按键", draft.enabled) { draft = draft.copy(enabled = it) }
+            body.toggle("共用方案", draft.shared) { shared ->
+                drafts[draft.shared] = draft
+                val other = drafts[shared] ?: KeymapStore.loadScope(context, app.packageName, shared)
+                draft = (other ?: draft).copy(shared = shared, enabled = draft.enabled)
+                render()
+            }
+            body.label(if (draft.shared) "修改会同步到选用共用方案的应用。" else "仅用于 " + app.label)
+            if (draft.controls.any { it.type == "MACRO" }) {
+                body.label("启用后锁定 ${draft.width} × ${draft.height}，关闭虚拟按键后恢复。")
+            }
+            draft.controls.forEachIndexed { index, key ->
+                val loc = if (key.outside) "窗外" else "窗内"
+                body.action("${key.label} · $loc · ${(100 * key.xRatio).roundToInt()}%, ${(100 * key.yRatio).roundToInt()}%") {
+                    edit(key, index)
+                }
+            }
+            body.action("添加按键") {
+                AppWindowDialog(context).setTitle("选择按键类型").setItems(kinds.values.toTypedArray()) { _, index ->
+                    val n = draft.controls.size
+                    edit(preset(kinds.keys.elementAt(index), 0.2f + (n % 4) * 0.2f, 0.3f + (n / 4 % 3) * 0.2f), -1)
+                }.setNegativeButton("取消", null).show()
+            }
+            if (place != null && draft.controls.isNotEmpty()) body.action("在画面上拖动定位") {
+                window.dismiss()
+                place.invoke(draft)
+            }
+            body.action("保存") {
+                KeymapStore.save(context, draft)
+                window.dismiss()
+                saved()
+            }
+        }
 
-    private fun dp(context: Context, value: Int): Int =
-        (value * context.resources.displayMetrics.density).toInt()
+        private fun edit(key: KeymapControl, index: Int) {
+            val form = column()
+            val editor = dialog(kinds[key.type] ?: key.label, form)
+            val name = form.field("按键名称", key.label, false)
+            var outside = key.outside
+            form.toggle("显示在窗口外", outside) { outside = it }
+            form.label("位置按应用画面的百分比计算。窗外按钮也在这个位置触发。")
+            val x = form.field("横向位置 %", (key.xRatio * 100).roundToInt().toString())
+            val y = form.field("纵向位置 %", (key.yRatio * 100).roundToInt().toString())
+            val scale = form.field("大小 % · 4 至 40", (key.sizeRatio * 100).roundToInt().toString())
+            val opacity = form.field("不透明度 % · 10 至 100", (key.opacity * 100).roundToInt().toString())
+            var code = key.keyCode
+            val binding = BuiltinMaterialActions.outlined(context)
+            fun refreshBinding() {
+                binding.text = if (code == 0) "绑定实体键" else KeyEvent.keyCodeToString(code).removePrefix("KEYCODE_")
+            }
+            refreshBinding()
+            binding.setOnClickListener {
+                binding.isFocusableInTouchMode = true
+                binding.requestFocus()
+                binding.text = "请按下实体键"
+                binding.setOnKeyListener { _, incoming, event ->
+                    if (incoming == KeyEvent.KEYCODE_BACK) false else {
+                        if (event.action == KeyEvent.ACTION_UP) {
+                            code = incoming
+                            refreshBinding()
+                            binding.setOnKeyListener(null)
+                        }
+                        true
+                    }
+                }
+            }
+            form.addView(binding)
+            form.action("解除实体键") {
+                code = 0
+                binding.setOnKeyListener(null)
+                refreshBinding()
+            }
+            val interval = if (key.type in listOf("REPEAT", "MULTI"))
+                form.field("间隔毫秒", key.intervalMs.toString()) else null
+            val count = if (key.type == "MULTI") form.field("点击次数", key.count.toString()) else null
+            val macro = key.type == "MACRO"
+            val w = if (macro) form.field("绑定宽度 px", (draft.width.takeIf { it > 0 } ?: size.first).toString()) else null
+            val h = if (macro) form.field("绑定高度 px", (draft.height.takeIf { it > 0 } ?: size.second).toString()) else null
+            val script = if (macro) {
+                form.label("同一方案共用分辨率。每行一条命令，坐标用像素，时间用毫秒。\ntap x y\nwait 毫秒\nswipe x1 y1 x2 y2 毫秒\ndown x y\nmove x y\nup")
+                form.field("宏命令", key.commands, false).apply {
+                    minLines = 4
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                }
+            } else null
+            val error = form.label("").apply { setTextColor(Material3Tokens.Error) }
+            form.action("确定") {
+                fun EditText.value() = text.toString().toIntOrNull() ?: -1
+                val width = w?.value() ?: draft.width
+                val height = h?.value() ?: draft.height
+                val steps = script?.text?.toString().orEmpty()
+                val issue = when {
+                    x.value() !in 0..100 || y.value() !in 0..100 -> "位置须在 0 至 100 之间"
+                    scale.value() !in 4..40 || opacity.value() !in 10..100 -> "请按标注范围设置大小和不透明度"
+                    interval != null && interval.value() < 1 -> "间隔至少为 1 毫秒"
+                    count != null && count.value() < 1 -> "请填写点击次数"
+                    code != 0 && draft.controls.withIndex().any { it.index != index && it.value.keyCode == code } -> "这个实体键已绑定"
+                    macro && (width !in 160..4096 || height !in 160..4096) -> "请绑定 160 至 4096 像素的宽和高"
+                    macro -> KeymapMacroEngine.validate(steps, width, height) ?:
+                        draft.controls.withIndex().filter { it.index != index && it.value.type == "MACRO" }
+                            .firstNotNullOfOrNull { item -> KeymapMacroEngine.validate(item.value.commands, width, height)
+                                ?.let { item.value.label + " · " + it } }
+                    else -> null
+                }
+                if (issue != null) {
+                    error.text = issue
+                    return@action
+                }
+                val update = key.copy(label = name.text.toString().ifBlank { kinds.getValue(key.type) },
+                    outside = outside, keyCode = code, xRatio = x.value() / 100f, yRatio = y.value() / 100f,
+                    sizeRatio = scale.value() / 100f, opacity = opacity.value() / 100f,
+                    commands = steps, intervalMs = interval?.value() ?: key.intervalMs, count = count?.value() ?: key.count)
+                val items = draft.controls.toMutableList()
+                if (index < 0) items.add(update) else items[index] = update
+                draft = draft.copy(controls = items, width = width, height = height)
+                editor.dismiss()
+                render()
+            }
+            if (index >= 0) form.action("删除此键") {
+                draft = draft.copy(controls = draft.controls.filterNot { it.id == key.id })
+                editor.dismiss()
+                render()
+            }
+            editor.show()
+        }
+    }
 }

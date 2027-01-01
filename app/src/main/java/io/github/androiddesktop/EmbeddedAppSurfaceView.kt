@@ -4,7 +4,6 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -24,7 +23,6 @@ import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import org.json.JSONObject
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -77,20 +75,42 @@ class EmbeddedAppSurfaceView(
 
     private var needsLargerViewport = false
     private var portraitLauncher = false
-    private val portraitTile get() = portraitLauncher && compactViewport && !output.sameLayer
-    private fun fixedPortraitLauncher(): Boolean {
-        if (output.sameLayer || targetUserId != android.os.Process.myUid() / 100_000) return false
-        val pm = context.packageManager
-        return when (pm.getLaunchIntentForPackage(targetPackage)?.resolveActivityInfo(pm, 0)?.screenOrientation) {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
-            ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT -> true
-            else -> false
-        }
+    private val resolution = EmbeddedDisplayResolution()
+
+    internal fun keymapResolution(): Pair<Int, Int> =
+        sessionInfo?.let { it.width to it.height } ?: (0 to 0)
+
+    /** 输出子视图在本容器内的像素边界，首次布局前为空。 */
+    internal fun keymapViewport(out: android.graphics.Rect) {
+        output.view.getHitRect(out)
     }
+
+    internal fun setKeymapResolution(width: Int, height: Int) {
+        if (resolution.set(width, height)) applyResolutionChange()
+    }
+
+    internal fun setWindowAdaptation(
+        enabled: Boolean,
+        freeform: Boolean,
+        orientation: WindowAppOrientation,
+    ) {
+        if (resolution.adapt(enabled, freeform, orientation)) applyResolutionChange()
+    }
+
+    private fun applyResolutionChange() {
+        gridRevision++
+        requestLayout()
+        sessionInfo?.let(::updateOutputBufferSize)
+        val size = requestedSize()
+        if (size[0] > 0 && size[1] > 0) scheduleTrustedResize(size[0], size[1])
+    }
+
+    private val portraitTile get() = resolution.legacyLayout && portraitLauncher && compactViewport && !output.sameLayer
+
     // An app can draw its old page for several seconds during a configuration
     // change. On three-row grids use a usable layout from the outset instead
     // of assuming the first nonblack buffer belongs to the new configuration.
-    private val compactViewport get() = outerWidth >= outerHeight && outerHeight in 1 until COMPACT_HEIGHT &&
+    private val compactViewport get() = !resolution.locked && outerWidth >= outerHeight && outerHeight in 1 until COMPACT_HEIGHT &&
         (needsLargerViewport || (outerHeight < SMALL_TILE_HEIGHT && !output.sameLayer))
     private fun fittedDensity(width: Int, height: Int): Int {
         val shortEdge = minOf(width, height)
@@ -254,6 +274,8 @@ class EmbeddedAppSurfaceView(
             }
             existing != null -> {
                 updateOutputBufferSize(existing)
+                val size = requestedSize()
+                scheduleTrustedResize(size[0], size[1])
                 if (!outputAttached && !frozen && !renderingSuspended &&
                     (foregroundRequested || !launchAccepted)
                 ) startDecoder(existing, "reused display after output recreation")
@@ -278,7 +300,7 @@ class EmbeddedAppSurfaceView(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val w = measuredWidth - paddingLeft - paddingRight
         val h = measuredHeight - paddingTop - paddingBottom
-        if (portraitLauncher && !output.sameLayer && w > h && h in 1 until COMPACT_HEIGHT &&
+        if (resolution.legacyLayout && portraitLauncher && !output.sameLayer && w > h && h in 1 until COMPACT_HEIGHT &&
             (needsLargerViewport || h < SMALL_TILE_HEIGHT)
         ) {
             // Use the same centered fit as Android's rotated display, without
@@ -398,8 +420,7 @@ class EmbeddedAppSurfaceView(
         }
         if (!hostIsBackground()) return false
 
-        val requestedWidth = alignEven(width.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-        val requestedHeight = alignEven(height.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        val (requestedWidth, requestedHeight) = resolution.target(width, height)
         if (requestedWidth <= 0 || requestedHeight <= 0) return false
         val requestedFps = (display?.refreshRate ?: DEFAULT_FPS.toFloat())
             .roundToInt()
@@ -712,11 +733,11 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun createWindowDisplay(viewWidth: Int, viewHeight: Int) {
-        val requestedWidth = alignEven(viewWidth.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-        val requestedHeight = alignEven(viewHeight.coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+        val (requestedWidth, requestedHeight) = resolution.target(viewWidth, viewHeight)
         val requestedFps = (sharedFrameBudgetFps.takeIf { it > 0 }
             ?: display?.refreshRate?.roundToInt() ?: DEFAULT_FPS).coerceIn(15, MAX_FPS)
 
+        val detectPortrait = resolution.legacyLayout && !output.sameLayer
         val compact = compactViewport
         CoreIoDispatcher.executeWindowStart {
             val coreStatus = ensureShellCore()
@@ -759,7 +780,8 @@ class EmbeddedAppSurfaceView(
                 return@executeWindowStart
             }
 
-            val portrait = fixedPortraitLauncher()
+            val portrait = detectPortrait &&
+                WindowAppOrientation.detect(context, targetPackage, targetUserId) == WindowAppOrientation.Portrait
             val swap = portrait && compact && requestedWidth > requestedHeight
             val createStart = SystemClock.elapsedRealtimeNanos()
             val created = runCatching {
@@ -843,34 +865,15 @@ class EmbeddedAppSurfaceView(
         if (renderingSuspended || resizeRunnable != null || resizeInFlight) return
         val info = sessionInfo ?: return
         if (released || !launchAccepted || !foregroundRequested) return
-        // Clamp + even alignment is deterministic hot logic; native owns it with a local fallback.
-        val plan = DesktopCoreNative.resizePlan(
-            info.width,
-            info.height,
-            viewWidth,
-            viewHeight,
-            MIN_DISPLAY_EDGE,
-            MAX_DISPLAY_EDGE,
-            evenOnly = true,
-        )
-        val requestedWidth = plan[0]
-        val requestedHeight = plan[1]
-        if (!requiresDisplayResize(info, requestedWidth, requestedHeight)) return
+        val (requestedWidth, requestedHeight) = resolution.plan(info, viewWidth, viewHeight)
+        if (!resolution.requiresResize(info, requestedWidth, requestedHeight)) return
         if (resizeRequestNanos == 0L) resizeRequestNanos = SystemClock.elapsedRealtimeNanos()
         val task = Runnable {
             resizeRunnable = null
             if (released || renderingSuspended || sessionInfo?.displayId != info.displayId) return@Runnable
             gridResizeAfter = 0L
             val latest = requestedSize()
-            val latestPlan = DesktopCoreNative.resizePlan(
-                info.width,
-                info.height,
-                latest[0],
-                latest[1],
-                MIN_DISPLAY_EDGE,
-                MAX_DISPLAY_EDGE,
-                evenOnly = true,
-            )
+            val latestPlan = resolution.plan(info, latest[0], latest[1])
             resizeTrustedSession(latestPlan[0], latestPlan[1])
         }
         val wait = gridResizeAfter - SystemClock.uptimeMillis()
@@ -888,7 +891,7 @@ class EmbeddedAppSurfaceView(
         val previous = sessionInfo ?: return
         if (released || resizeInFlight || !foregroundRequested || renderingSuspended ||
             !launchAccepted || !output.isReady) return
-        if (!requiresDisplayResize(previous, requestedWidth, requestedHeight)) return
+        if (!resolution.requiresResize(previous, requestedWidth, requestedHeight)) return
         resumeIdleOutput()
         resizeInFlight = true
         performTrustedResize(previous, requestedWidth, requestedHeight)
@@ -974,10 +977,9 @@ class EmbeddedAppSurfaceView(
                     )
                     val requested = requestedSize()
                     if (requested[0] > 0 && requested[1] > 0) {
-                        val latestWidth = alignEven(requested[0].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-                        val latestHeight = alignEven(requested[1].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+                        val (latestWidth, latestHeight) = resolution.target(requested[0], requested[1])
                         if ((latestWidth != requestedWidth || latestHeight != requestedHeight) &&
-                            requiresDisplayResize(previous, latestWidth, latestHeight)
+                            resolution.requiresResize(previous, latestWidth, latestHeight)
                         ) {
                             scheduleTrustedResize(latestWidth, latestHeight)
                         }
@@ -1056,16 +1058,6 @@ class EmbeddedAppSurfaceView(
         needsLargerViewport = true
         val size = requestedSize()
         scheduleTrustedResize(size[0], size[1])
-    }
-
-    private fun requiresDisplayResize(
-        info: PrivilegedCoreClient.TrustedDisplayInfo,
-        requestedWidth: Int,
-        requestedHeight: Int,
-    ): Boolean {
-        val widthDelta = abs(requestedWidth - info.width).toFloat() / info.width.coerceAtLeast(1)
-        val heightDelta = abs(requestedHeight - info.height).toFloat() / info.height.coerceAtLeast(1)
-        return maxOf(widthDelta, heightDelta) >= DISPLAY_RESIZE_RATIO_THRESHOLD
     }
 
     private fun displayLabel(info: PrivilegedCoreClient.TrustedDisplayInfo): String =
@@ -2280,7 +2272,7 @@ class EmbeddedAppSurfaceView(
 
     private fun updateOutputBufferSize(info: PrivilegedCoreClient.TrustedDisplayInfo) {
         if (decoder != null) return
-        if (output.sameLayer || (info.codec == "surface" && compactViewport)) {
+        if (output.sameLayer || (info.codec == "surface" && (resolution.fixedBuffer || compactViewport))) {
             output.setBufferSize(info.width, info.height)
         } else {
             output.setBufferSize(0, 0)
@@ -2349,10 +2341,9 @@ class EmbeddedAppSurfaceView(
         if (shouldRender) {
             restoreFailed = false
             val requested = requestedSize()
-            val requestedWidth = alignEven(requested[0].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
-            val requestedHeight = alignEven(requested[1].coerceIn(MIN_DISPLAY_EDGE, MAX_DISPLAY_EDGE))
+            val (requestedWidth, requestedHeight) = resolution.target(requested[0], requested[1])
             val resize = requested[0] > 0 && requested[1] > 0 &&
-                requiresDisplayResize(info, requestedWidth, requestedHeight)
+                resolution.requiresResize(info, requestedWidth, requestedHeight)
             if (info.codec == "surface" && !resize) {
                 // No visibility IPC is required before attaching the real surface.
                 renderingSuspended = false
@@ -2391,7 +2382,8 @@ class EmbeddedAppSurfaceView(
                     showLaunchPlaceholder()
                     if (!outputAttached && output.isReady) startDecoder(resumedInfo, "foreground restore")
                     else if (outputAttached) verifyFirstFrame(resumedInfo, 0)
-                    scheduleTrustedResize(requested[0], requested[1])
+                    val latest = requestedSize()
+                    scheduleTrustedResize(latest[0], latest[1])
                 }
             }
             return
@@ -2890,7 +2882,6 @@ class EmbeddedAppSurfaceView(
         super.onDetachedFromWindow()
     }
 
-    private fun alignEven(value: Int): Int = value and -2
     private fun applyLaunchSurfaceColors() {
         setBackgroundColor(Material3Tokens.SurfaceContainerLowest)
         // The SurfaceView owns a separate compositor layer. An opaque View background paints
@@ -2934,23 +2925,16 @@ class EmbeddedAppSurfaceView(
     private fun requestedSize(): IntArray {
         val width = outerWidth.takeIf { it > 0 } ?: lastViewWidth
         val height = outerHeight.takeIf { it > 0 } ?: lastViewHeight
-        if (compactViewport) {
-            val scale = minOf(COMPACT_LOGICAL_HEIGHT.toFloat() / height, MAX_DISPLAY_EDGE.toFloat() / width)
-            val w = (width * scale).roundToInt()
-            val h = (height * scale).roundToInt()
-            return if (portraitTile) intArrayOf(h, w) else intArrayOf(w, h)
-        }
-        return intArrayOf(width, height)
+        return resolution.requestedSize(width, height, compactViewport, portraitTile)
     }
+
     private fun nanosToMs(nanos: Long): Double = nanos / 1_000_000.0
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private companion object {
         const val SMALL_TILE_HEIGHT = 224
         const val COMPACT_HEIGHT = 320
-        const val COMPACT_LOGICAL_HEIGHT = 360
-        const val MIN_DISPLAY_EDGE = 160
-        const val MAX_DISPLAY_EDGE = 4096
+        const val MAX_DISPLAY_EDGE = EmbeddedDisplayResolution.MAX_EDGE
         const val DEFAULT_FPS = 60
         const val MIN_FPS = 30
         const val MAX_FPS = 120
@@ -2961,8 +2945,6 @@ class EmbeddedAppSurfaceView(
         const val MAX_FIRST_FRAME_DECODER_RECOVERY_ATTEMPTS = 1
         const val MAX_FIRST_FRAME_RELAUNCH_ATTEMPTS = 1
         const val FIRST_FRAME_DECODER_RESTART_DELAY_MS = 120L
-        /** Sub-6% edge changes remain a SurfaceView scale; repeated drag changes compare to the committed size. */
-        const val DISPLAY_RESIZE_RATIO_THRESHOLD = 0.06f
         /** Upper bound for the resize snapshot overlay; a static app may never render a new notice. */
         const val RESIZE_SNAPSHOT_MAX_MS = 1_000L
         /** Preview thumbnails stay at or below this edge; full-resolution captures bypass it. */

@@ -10,6 +10,8 @@ import android.view.MotionEvent
 import android.view.Window
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,6 +23,161 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(AndroidJUnit4::class)
 class RemoteInputEventsTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test
+    fun keymapTwoFingersReachOwnWindow() {
+        val context = instrumentation.targetContext
+        assertEquals("io.github.androiddesktop.fitkeys", context.packageName)
+        // Mirror the app's authenticated ADB transport on devices without direct local-socket access.
+        val automation = instrumentation.uiAutomation
+        CoreLocalTransport.setStreamBroker(object : CoreLocalTransport.StreamBroker {
+            override fun isActive() = true
+            override fun connect(name: String, readTimeoutMs: Int): CoreLocalTransport.Connection {
+                require(name == CoreLocalTransport.CONTROL_SOCKET)
+                val pipes = automation.executeShellCommandRw(
+                    "/system/bin/env CLASSPATH=${context.applicationInfo.sourceDir} app_process /system/bin " +
+                        "io.github.androiddesktop.ShellCoreMain --relay $name"
+                )
+                val input = android.os.ParcelFileDescriptor.AutoCloseInputStream(pipes[0])
+                val output = android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipes[1])
+                val duplex = object : CoreLocalTransport.Duplex {
+                    private var closed = false
+                    override fun getInputStream() = input
+                    override fun getOutputStream() = output
+                    override fun available() = input.available()
+                    override fun isClosed() = closed
+                    override fun close() {
+                        closed = true
+                        try { output.close() } finally { input.close() }
+                    }
+                }
+                val connection = CoreLocalTransport.connectDuplex(duplex, readTimeoutMs)
+                val ready = ByteArray(4)
+                java.io.DataInputStream(connection.inputStream).readFully(ready)
+                check(ready.decodeToString() == "ADRL")
+                return connection
+            }
+        })
+        try {
+            verifyTwoFingerWindow(context)
+        } finally {
+            CoreLocalTransport.setStreamBroker(null)
+        }
+    }
+
+    private fun verifyTwoFingerWindow(context: android.content.Context) {
+        val client = PrivilegedCoreClient(context)
+        val ping = client.ping()
+        assertTrue(ping.response, ping.success)
+        val created = client.createTrustedDisplay(width = 800, height = 600, densityDpi = 160, fps = 60)
+        val display = requireNotNull(created.info) { "未创建测试虚拟屏" }
+        val events = CopyOnWriteArrayList<MotionEvent>()
+        val error = AtomicReference<String?>()
+        val sender = KeymapTouchSender(context, { display.displayId }) { error.set(it) }
+        var detach: (() -> Unit)? = null
+        try {
+            // The probe launches only its own activity. The device can provide a public
+            // presentation display without granting the optional trusted-display flag.
+            assertTrue("create=${created.success} mirror=${display.mirror} id=${display.displayId}",
+                created.success && !display.mirror && display.displayId > 0)
+            android.util.Log.i("KeymapProbe", "own display=${display.displayId} trusted=${display.trusted}")
+            assertTrue("测试窗口启动失败", client.launch(display.displayId, context.packageName).success)
+            val activity = awaitValue("测试屏上的 MainActivity 已布局并可见") {
+                var ready: MainActivity? = null
+                instrumentation.runOnMainSync {
+                    ready = ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<MainActivity>()
+                        .firstOrNull {
+                            val decor = it.window.decorView
+                            decor.display?.displayId == display.displayId && decor.isShown &&
+                                decor.isLaidOut
+                        }
+                }
+                ready
+            }
+            instrumentation.runOnMainSync {
+                val window = activity.window
+                val original = window.callback
+                val capture = object : Window.Callback by original {
+                    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        if (!event.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)) {
+                            return original.dispatchTouchEvent(event)
+                        }
+                        if (window.decorView.display?.displayId != display.displayId) {
+                            error.set("回调窗口已离开测试屏")
+                            return original.dispatchTouchEvent(event)
+                        }
+                        events.add(MotionEvent.obtain(event))
+                        return true
+                    }
+                }
+                detach = {
+                    if (window.callback === capture) window.callback = original
+                    if (window.decorView.display?.displayId == display.displayId) activity.finish()
+                }
+                window.callback = capture
+            }
+
+            fun send(id: Int, action: Int, x: Int, y: Int, expected: Int): MotionEvent {
+                val next = events.size
+                instrumentation.runOnMainSync { sender.send(id, action, x, y) }
+                val event = awaitValue("触摸事件 $expected") {
+                    error.get()?.let { throw AssertionError("虚拟按键注入失败 $it") }
+                    events.getOrNull(next)
+                }
+                assertEquals(expected, event.actionMasked)
+                assertEquals(events.first().downTime, event.downTime)
+                if (next > 0) assertTrue(event.eventTime >= events[next - 1].eventTime)
+                return event
+            }
+
+            fun MotionEvent.checkFinger(index: Int, id: Int, px: Int, py: Int) {
+                assertEquals(id, getPointerId(index))
+                assertEquals(MotionEvent.TOOL_TYPE_FINGER, getToolType(index))
+                assertEquals(px.toFloat(), getX(index) + (rawX - x), 0.5f)
+                assertEquals(py.toFloat(), getY(index) + (rawY - y), 0.5f)
+            }
+
+            val down = send(41, MotionEvent.ACTION_DOWN, 200, 200, MotionEvent.ACTION_DOWN)
+            assertEquals(1, down.pointerCount)
+            val first = down.getPointerId(0)
+            down.checkFinger(0, first, 200, 200)
+            val both = send(73, MotionEvent.ACTION_DOWN, 500, 300, MotionEvent.ACTION_POINTER_DOWN)
+            assertEquals(2, both.pointerCount)
+            assertEquals(1, both.actionIndex)
+            val second = both.getPointerId(1)
+            assertTrue(first != second)
+            both.checkFinger(0, first, 200, 200)
+            both.checkFinger(1, second, 500, 300)
+            val move = send(41, MotionEvent.ACTION_MOVE, 240, 230, MotionEvent.ACTION_MOVE)
+            assertEquals(2, move.pointerCount)
+            move.checkFinger(0, first, 240, 230)
+            move.checkFinger(1, second, 500, 300)
+            val moveBoth = send(73, MotionEvent.ACTION_MOVE, 460, 340, MotionEvent.ACTION_MOVE)
+            assertEquals(2, moveBoth.pointerCount)
+            moveBoth.checkFinger(0, first, 240, 230)
+            moveBoth.checkFinger(1, second, 460, 340)
+            val lift = send(41, MotionEvent.ACTION_UP, 240, 230, MotionEvent.ACTION_POINTER_UP)
+            assertEquals(2, lift.pointerCount)
+            assertEquals(0, lift.actionIndex)
+            lift.checkFinger(0, first, 240, 230)
+            lift.checkFinger(1, second, 460, 340)
+            val up = send(73, MotionEvent.ACTION_UP, 460, 340, MotionEvent.ACTION_UP)
+            assertEquals(1, up.pointerCount)
+            up.checkFinger(0, second, 460, 340)
+        } finally {
+            try {
+                instrumentation.runOnMainSync {
+                    sender.close()
+                    detach?.invoke()
+                }
+            } finally {
+                events.forEach { it.recycle() }
+                assertTrue("释放测试虚拟屏失败", client.releaseTrustedDisplay(display.displayId).success)
+            }
+        }
+    }
 
     @Test
     fun pointerButtonsScrollKeyboardAndReleaseReachActivity() {

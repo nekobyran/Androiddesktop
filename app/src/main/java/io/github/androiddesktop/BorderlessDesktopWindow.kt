@@ -50,8 +50,12 @@ class BorderlessDesktopWindow(
     private val handleHalfWidth get() = dp(56)
     private val handleHitHeight get() = dp(32)
     private val canResize get() = freeformEnabled && !fullscreen && !mobileFullscreenActive && edgeResizeAllowed()
-    private val minWidthPx get() = dp(280)
-    private val minHeightPx get() = dp(170)
+    internal var fitMediaWindow = false
+    internal var refitMedia: (() -> Unit)? = null
+    internal var onFloatingChanged: ((Boolean) -> Unit)? = null
+    internal val canFitMedia get() = freeformEnabled && !fullscreen && !mobileFullscreenActive
+    private val minWidthPx get() = dp(if (fitMediaWindow) 48 else 280)
+    private val minHeightPx get() = dp(if (fitMediaWindow) 48 else 170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     internal var updateBackdrop: ((DesktopCustomization) -> Unit)? = null
     internal var hasWindowBlur = false
@@ -129,6 +133,15 @@ class BorderlessDesktopWindow(
     internal var tiledMove: NiriTileDrag? = null
     private var tiledPress = false
     private var ignoreHandle = false
+    private var heldAnchor: View? = null
+    private val openHeldMenu = Runnable {
+        val anchor = heldAnchor ?: return@Runnable
+        if (!handleMoved && !ignoreHandle) {
+            ignoreHandle = true
+            anchor.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            showActionMenu(anchor)
+        }
+    }
     private var resizeEdges = 0
     private var pendingResizeEdges = 0
     private var resizeDownRawX = 0f
@@ -587,6 +600,7 @@ class BorderlessDesktopWindow(
         if (freeformEnabled == value) return
         pendingResizeEdges = 0
         freeformEnabled = value
+        onFloatingChanged?.invoke(value)
         resizeEdges = 0
         invalidate()
         updateHandleDescription()
@@ -753,6 +767,8 @@ class BorderlessDesktopWindow(
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(openHeldMenu)
+        heldAnchor = null
         tiledMove?.detach(this)
         dismissActionMenu()
         resizeHud.animate().cancel()
@@ -760,6 +776,10 @@ class BorderlessDesktopWindow(
     }
 
     private fun handleTouch(view: View, event: MotionEvent): Boolean {
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) {
+            removeCallbacks(openHeldMenu)
+            heldAnchor = null
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 dismissActionMenu()
@@ -774,6 +794,8 @@ class BorderlessDesktopWindow(
                 handleMoved = false
                 tiledPress = !freeformEnabled && !fullscreen
                 ignoreHandle = false
+                heldAnchor = view
+                postDelayed(openHeldMenu, android.view.ViewConfiguration.getLongPressTimeout().toLong())
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
@@ -783,10 +805,11 @@ class BorderlessDesktopWindow(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (fullscreen || ignoreHandle) return true
+                if (ignoreHandle) return true
                 val dx = event.rawX - handleDownRawX
                 val dy = event.rawY - handleDownRawY
                 if (!handleMoved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) handleMoved = true
+                if (fullscreen) return true
                 if (handleMoved && tiledPress) {
                     ignoreHandle = tiledMove?.move(this, event.rawX, event.rawY, dx, dy) != true
                 } else if (handleMoved && freeformEnabled) {
