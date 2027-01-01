@@ -208,6 +208,7 @@ data class PanelAppearance(
     val backgroundOpacity: Int = 100,
     val blurEnabled: Boolean = true,
     val wallpaperOnly: Boolean = true,
+    val globalBlurAll: Boolean = true,
 ) {
     fun alpha(localPercent: Int = 100): Int =
         (255 * localPercent.coerceIn(0, 100) * backgroundOpacity.coerceIn(0, 100) + 5000) / 10000
@@ -347,7 +348,7 @@ data class DesktopCustomization(
     val lockLandscape: Boolean = true,
     val highRefreshRate: Boolean = false,
     val workbenchEnabled: Boolean = true,
-    val dockEnabled: Boolean = true,
+    val dockEnabled: Boolean = false,
     val mobileDockEnabled: Boolean = true,
     val mobileFileSplit: Boolean = false,
     val desktopCardsEnabled: Boolean = true,
@@ -373,13 +374,13 @@ data class DesktopCustomization(
     val windowTransitionStyle: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.OvershootScale,
     val chromeLaunchStyle: DesktopChromeLaunchStyle = DesktopChromeLaunchStyle.Original,
 
-    val bottomBarEnabled: Boolean = false,
+    val bottomBarEnabled: Boolean = true,
     val bottomBarDirection: DesktopBarDirection = DesktopBarDirection.Bottom,
     val bottomBarSizePercent: Int = 100,
     val bottomBarOpacityPercent: Int = 82,
     val bottomBarSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Gaussian,
     /** 底栏布局模式：全宽 / 单岛 / 双岛 / 三岛。 */
-    val bottomBarLayoutStyle: DesktopBottomBarLayoutStyle = DesktopBottomBarLayoutStyle.FullWidth,
+    val bottomBarLayoutStyle: DesktopBottomBarLayoutStyle = DesktopBottomBarLayoutStyle.TripleIsland,
     /** 底栏与屏幕底边的默认间距（dp），比旧版更宽松。 */
     val bottomBarBottomGapDp: Int = 18,
     val bottomBarShowClock: Boolean = true,
@@ -469,8 +470,9 @@ class DesktopCustomizationStore private constructor(context: Context, private va
                 prefs.getBoolean("surface_borders", borders),
                 prefs.getInt("surface_border_opacity", borderOpacity),
                 prefs.getInt("surface_background_opacity", backgroundOpacity).coerceIn(0, 100),
-                prefs.getBoolean("surface_blur_enabled", blurEnabled),
-                prefs.getBoolean("surface_wallpaper_only", wallpaperOnly),
+                global.getBoolean("surface_blur_enabled", blurEnabled),
+                global.getBoolean("surface_wallpaper_only", wallpaperOnly),
+                global.getBoolean("surface_global_blur_all", globalBlurAll),
             )
         },
 
@@ -576,7 +578,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         lockLandscape = prefs.getBoolean(PREF_LOCK_LANDSCAPE, DesktopCustomization.Default.lockLandscape),
         highRefreshRate = prefs.getBoolean(PREF_HIGH_REFRESH_RATE, DesktopCustomization.Default.highRefreshRate),
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
-        dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, true),
+        dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, DesktopCustomization.Default.dockEnabled),
         mobileDockEnabled = prefs.getBoolean(PREF_MOBILE_DOCK_ENABLED, DesktopCustomization.Default.mobileDockEnabled),
         mobileFileSplit = prefs.getBoolean(PREF_MOBILE_FILE_SPLIT, DesktopCustomization.Default.mobileFileSplit),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
@@ -676,6 +678,11 @@ class DesktopCustomizationStore private constructor(context: Context, private va
     fun save(value: DesktopCustomization) {
         DesktopCustomizationStore(appContext, value.displayMode).writeProfile(value)
         global.edit()
+            .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(value.wallpaperUris))
+            .remove(LEGACY_PREF_WALLPAPER_URI)
+            .putBoolean("surface_blur_enabled", value.surfaces.blurEnabled)
+            .putBoolean("surface_wallpaper_only", value.surfaces.wallpaperOnly)
+            .putBoolean("surface_global_blur_all", value.surfaces.globalBlurAll)
             .putString(PREF_DESKTOP_DISPLAY_MODE, value.displayMode.name)
             .putString(PREF_INTERFACE_LANGUAGE, value.interfaceLanguage.code)
             .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
@@ -718,16 +725,12 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             .putBoolean("surface_borders", value.surfaces.borders)
             .putInt("surface_border_opacity", value.surfaces.borderOpacity)
             .putInt("surface_background_opacity", value.surfaces.backgroundOpacity)
-            .putBoolean("surface_blur_enabled", value.surfaces.blurEnabled)
-            .putBoolean("surface_wallpaper_only", value.surfaces.wallpaperOnly)
 
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
             .putString(PREF_COLOR_SCHEME, value.colorScheme.id)
             .putInt(PREF_CUSTOM_COLOR_SEED, value.customColorSeedArgb)
             .putInt(PREF_WALLPAPER_COLOR_SEED, value.wallpaperColorSeedArgb)
             .putString(PREF_WALLPAPER_MODE, value.wallpaperMode.name)
-            .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(value.wallpaperUris))
-            .remove(LEGACY_PREF_WALLPAPER_URI)
             .putString(PREF_WALLPAPER_URL, value.wallpaperUrl)
 
             .putInt(PREF_WALLPAPER_REFRESH, value.wallpaperRefreshMinutes)
@@ -889,18 +892,18 @@ class DesktopCustomizationStore private constructor(context: Context, private va
     }
 
     private fun wallpaperUrisValue(): List<String> {
-        val stored = prefs.getString(PREF_WALLPAPER_URIS, null)
-        if (stored != null) return decodeWallpaperUris(stored)
-
-        val legacy = prefs.getString(LEGACY_PREF_WALLPAPER_URI, null)?.trim().orEmpty()
-        val migrated = if (legacy.isEmpty()) emptyList() else listOf(legacy)
-        check(
-            prefs.edit()
-                .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(migrated))
-                .remove(LEGACY_PREF_WALLPAPER_URI)
-                .commit()
-        ) { "Failed to migrate local wallpaper selection" }
-        return migrated
+        val stored = global.getString(PREF_WALLPAPER_URIS, null)
+        if (global.getBoolean("shared_gallery_migrated", false)) return stored?.let(::decodeWallpaperUris).orEmpty()
+        val images = linkedSetOf<String>()
+        for (source in listOf(global) + DesktopDisplayMode.entries.map {
+            appContext.getSharedPreferences("$PREFS_NAME.${it.name}", Context.MODE_PRIVATE)
+        }) {
+            source.getString(PREF_WALLPAPER_URIS, null)?.let { images.addAll(decodeWallpaperUris(it)) }
+            source.getString(LEGACY_PREF_WALLPAPER_URI, null)?.trim()?.takeIf(String::isNotEmpty)?.let(images::add)
+        }
+        global.edit().putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(images.toList()))
+            .putBoolean("shared_gallery_migrated", true).apply()
+        return images.toList()
     }
 
         private fun decodeWallpaperUris(encoded: String): List<String> =

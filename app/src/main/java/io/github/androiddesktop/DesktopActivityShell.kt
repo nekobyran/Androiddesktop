@@ -37,6 +37,7 @@ internal class DesktopActivityShellState {
     lateinit var wallpaperBlurTarget: BlurTarget
     var wallpaperThemeRecreatePosted = false
     var wallpaperPickerGeneration = 0
+    var windowAppearanceRevision = -1L
 }
 
 /** 调试目标只消费一次：启动后自动打开一次，后续点击桌面图标不再被它抢前台。 */
@@ -830,6 +831,8 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         startMenuTileNotifyRunnable?.let { startMenuPanel?.removeCallbacks(it) }
         startMenuTileNotifyRunnable = null
         startMenuPanel = null
+        barsState.startSurface = null
+        barsState.startMenuBody = null
         startMenuTiles = null
         startMenuTileSignature = ""
         finderClockView = null
@@ -1165,9 +1168,15 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             if (wallpaperChanged) ShellSession.record(ShellEvent.Wallpaper)
             if (iconThemeChanged) applyIconTheme()
             if (isRootLayerInitialized) (rootLayer as? DesktopPointerRoot)?.configure(updated.cursor)
-            if (previous.surfaces != updated.surfaces || colorSchemeChanged) {
+            val revision = WindowAppearanceStore(hostActivity).revision()
+            val backdropChanged = previous.surfaces != updated.surfaces || colorSchemeChanged || revision != windowAppearanceRevision
+            windowAppearanceRevision = revision
+            if (backdropChanged) {
                 fileManagerPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
                 settingsPanels.values.forEach { it.applyBackdrop(updated.surfaces) }
+            }
+            if (backdropChanged || previous.terminalAppearance() != updated.terminalAppearance()) {
+                columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.updateBackdrop?.invoke(updated) }
             }
             if (previous.dockMinimizeLiveRefresh != updated.dockMinimizeLiveRefresh) scheduleDockPreviewRefresh()
             if (isNiriManagerInitialized && (previous.unfocusedWindowFps != updated.unfocusedWindowFps ||

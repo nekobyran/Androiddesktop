@@ -123,15 +123,8 @@ internal fun DesktopSettingsPanel.addResizeTriggerSettings(parent: LinearLayout,
         WindowResizeTrigger.MAX_DP, " dp", defaults.widthDp) { width ->
         update { copy(resizeTrigger = resizeTrigger.copy(widthDp = width)) }
     })
-    val blurRow = toggleRow(ui("模糊拉伸触发框"), ui("柔化触发框的内边缘，不模糊应用内容。"),
-        initial.blur, defaults.blur) { enabled ->
-        update { copy(resizeTrigger = resizeTrigger.copy(blur = enabled)) }
-    }
-    blurRow.visibility = if (initial.visible) View.VISIBLE else View.GONE
     parent.addView(toggleRow(ui("显示拉伸触发框"), ui("标出自由窗口四边和四角的拉伸区域。隐藏后仍可拖动。"),
         initial.visible, defaults.visible) { enabled ->
         update { copy(resizeTrigger = resizeTrigger.copy(visible = enabled)) }
-        animateSettingsRowVisibility(blurRow, enabled)
     })
-    parent.addView(blurRow)
 }

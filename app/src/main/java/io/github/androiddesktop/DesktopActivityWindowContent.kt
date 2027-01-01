@@ -230,7 +230,10 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 context = this,
                 store = customizationStore,
                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
-                onBackdrop = backdrop::apply,
+                onBackdrop = { style ->
+                    val look = WindowAppearanceStore(surface.context).resolve(targetPackage)
+                    backdrop.apply(look.image, style.blurEnabled && style.globalBlurAll && look.blur, look.radiusDp, style.wallpaperOnly)
+                },
                 onCursorPreview = { (rootLayer as? DesktopPointerRoot)?.configure(it) },
                 onPickWallpaper = { pickDesktopWallpaper() },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
@@ -457,8 +460,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
             )
             terminalPanels[window.id] = panel
             surface.addView(panel, FrameLayout.LayoutParams(-1, -1))
-            // 需求 18：进入终端窗口时就按当前外观决定底板是否透明。
-            panel.applyWindowChrome(surface)
+            // The managed frame applies the terminal tint once both background layers exist.
         } else if (isAgentApp(window.app)) {
             HegimiDesktopSettings.attach(this@buildColumnView)
             // 需求 19：NEKO AGENT 智能体应用（工具链复用终端命令总线）。
@@ -714,6 +716,7 @@ internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMat
                 setBackgroundColor(Material3Tokens.Surface)
             }
             setContent(content)
+            bindWindowBackdrop(this, content, dialog = true)
             if (followsFilePicker) setDialogChromeVisible(!compactPickerExpanded)
         }
 
@@ -772,6 +775,66 @@ internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMat
     }
 }
 
+private fun MainActivity.DesktopHost.bindWindowBackdrop(
+    frame: BorderlessDesktopWindow,
+    panel: View,
+    surface: FrameLayout? = null,
+    dialog: Boolean = false,
+) {
+    val backdrop = SettingsBackdrop(frame, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, frame.windowId) {
+        settingsPanels.containsKey(it)
+    }
+    val store = WindowAppearanceStore(frame.context)
+    val packageName = when (panel) {
+        is AswRfbView -> aswPackage
+        is RemoteHostWindowView -> remoteHostPackage
+        else -> windowApps.getValue(frame.windowId).packageName
+    }
+    val panelAlpha = panel.background?.alpha
+    val frameAlpha = frame.background.alpha
+    val update: (DesktopCustomization) -> Unit = { state ->
+        val style = state.surfaces
+        val look = if (dialog) null else store.resolve(packageName)
+        val blur = style.blurEnabled && (look?.let { style.globalBlurAll && it.blur } ?: store.dialogBlur())
+        val radius = look?.radiusDp ?: 22
+        val enabled = look?.image != null || (blur && radius > 0)
+        val opacity = style.backgroundOpacity.coerceAtMost(78)
+        val alpha = opacity * 255 / 100
+        val terminal = state.terminalAppearance()
+        val blurredTerminal = terminal.copy(
+            transparentBackground = true,
+            backgroundOpacity = minOf(terminal.normalizedOpacity, opacity),
+        )
+        val clearHost = panel is TerminalPanel && terminal.transparentBackground
+        frame.hasWindowBlur = blur && radius > 0
+        frame.background.alpha = if (clearHost) 0 else frameAlpha
+        backdrop.apply(look?.image, blur, radius, style.wallpaperOnly)
+        surface?.background?.alpha = when {
+            clearHost -> 0
+            !enabled -> 255
+            panelAlpha == null && panel !is TabbedFileManagerPanel -> alpha
+            else -> 0
+        }
+        if (panelAlpha != null && panel !is NekoAgentPanel) {
+            panel.background?.alpha = when {
+                !enabled -> panelAlpha
+                panel is IdePanel -> 0
+                else -> minOf(panelAlpha, alpha)
+            }
+        }
+        when (panel) {
+            is TabbedFileManagerPanel -> panel.setPageBackgroundAlpha(if (enabled) alpha else 255)
+            is SelfOfficeWindowPanel -> panel.setWindowBackdrop(enabled)
+            is NekoAgentPanel -> panel.setWindowBackdrop(enabled, alpha, look?.image)
+            is AswRfbView -> panel.showWindowBackdrop = enabled
+            is TerminalPanel -> panel.updateAppearance(if (enabled) blurredTerminal else terminal)
+            is IdePanel -> panel.setWindowBackdrop(enabled, if (enabled) blurredTerminal else TerminalAppearance())
+        }
+    }
+    frame.updateBackdrop = update
+    update(customization)
+}
+
 internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View): BorderlessDesktopWindow = with(hostActivity) {
     BorderlessDesktopWindow(
         context = this,
@@ -817,6 +880,13 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         content.applyBuiltinDisplayMode(customization.displayMode)
         setContent(content)
         setWindowCorners(customization.windowRadiusDp)
+        if (settingsPanels.containsKey(id) || fileManagerPanels.containsKey(id)) {
+            background.alpha = 0
+        } else if (content is WirelessDebugGuidePanel) {
+            bindWindowBackdrop(this, content)
+        } else if (content is FrameLayout && id !in embeddedSessions) {
+            bindWindowBackdrop(this, content.getChildAt(0), content)
+        }
         mediaPanels[id]?.let { panel ->
             val kind = windowApps[id]?.let(::mediaKind)
             if (kind == BuiltinMediaKind.Image || kind == BuiltinMediaKind.Video) {
@@ -829,7 +899,6 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
                 }
             }
         }
-        if (settingsPanels.containsKey(id) || fileManagerPanels.containsKey(id)) background.alpha = 0
         setTitleBarEffects(
             customization.windowTitleBarBlurEnabled,
             customization.windowTitleBarBlurRadiusDp,

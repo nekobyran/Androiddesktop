@@ -110,7 +110,6 @@ class PrivilegedCoreClient(context: Context) {
         return null
     }
 
-    internal fun startStage(): Result = request("stage-start")
 
     fun ping(timeoutMs: Int = 1_500): Result =
         pingResult(request("ping", readTimeoutMs = pingTimeout(timeoutMs)))

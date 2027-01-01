@@ -13,7 +13,12 @@ import java.io.IOException
 import kotlin.math.roundToInt
 
 /** Use one frame for video. Never run an HTML wallpaper inside a settings preview. */
-internal fun ImageView.showWallpaperPreview(id: String, edgeDp: Int, cover: Boolean = false) {
+internal fun ImageView.showWallpaperPreview(
+    id: String,
+    edgeDp: Int,
+    cover: Boolean = false,
+    onFailure: (() -> Unit)? = null,
+) {
     imageTintList = null
     scaleType = ImageView.ScaleType.CENTER_CROP
     if (id == BUILT_IN_WALLPAPER_ID) {
@@ -73,6 +78,8 @@ internal fun ImageView.showWallpaperPreview(id: String, edgeDp: Int, cover: Bool
             if (drawable !== placeholder) return@post
             if (bitmap != null) {
                 setImageDrawable(BitmapDrawable(resources, bitmap).apply { isFilterBitmap = false })
+            } else if (onFailure != null) {
+                onFailure()
             } else if (cover) {
                 setImageDrawable(DesktopWallpaperDrawable())
             } else {

@@ -3,7 +3,6 @@
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-sdk tools:overrideLibrary="cn.paperfly.workbench" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
@@ -63,7 +62,6 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
         <application
-        android:name=".DesktopApplication"
         android:usesCleartextTraffic="true"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/android_data_extraction_rules"
@@ -184,6 +182,15 @@
             android:screenOrientation="landscape" />
 
         <!-- 工作台仅由桌面内部启动。 -->
+        <activity
+            android:name=".StageActivity"
+            android:label="台前调度"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="true"
+            android:taskAffinity="${applicationId}.stage"
+            android:configChanges="density|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:resizeableActivity="true" />
         <activity
             android:name=".MobileWorkbenchActivity"
             android:label="移动模式工作台"

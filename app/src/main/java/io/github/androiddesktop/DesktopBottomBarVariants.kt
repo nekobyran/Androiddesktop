@@ -94,7 +94,7 @@ object DesktopBottomBarVariants {
             DesktopBottomBarLayoutStyle.TripleIsland -> {
                 row.addView(makeIsland(leftContent))
                 val middle = centerContent?.let(makeIsland) ?: View(context)
-                row.addView(middle, LinearLayout.LayoutParams(0, wrap, 1f).apply {
+                row.addView(middle, LinearLayout.LayoutParams(wrap, wrap, 1f).apply {
                     marginStart = dp(12)
                     marginEnd = dp(12)
                 })

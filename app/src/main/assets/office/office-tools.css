@@ -1,5 +1,12 @@
 /* Bind jSuites controls to the desktop palette. Document content keeps its own typography. */
 @media screen {
+  :root[data-window-backdrop],
+  :root[data-window-backdrop] body,
+  :root[data-window-backdrop] .app .workspace,
+  :root[data-window-backdrop] .app :is(.home, .empty):not([hidden]) {
+    background: transparent;
+  }
+
   .app {
     --jss-border-color: var(--outline);
     --jss-background-color-highlight: var(--surface-high);

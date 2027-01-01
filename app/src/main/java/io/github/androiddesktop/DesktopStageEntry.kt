@@ -4,7 +4,6 @@ import android.view.View
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import cn.paperfly.workbench.StageBridge
 
 internal class DesktopStageEntry : DefaultLifecycleObserver {
     private var waiting: DesktopApp? = null
@@ -33,18 +32,25 @@ internal class DesktopStageEntry : DefaultLifecycleObserver {
         val token = Any()
         attempt = token
         activity.lifecycle.addObserver(this)
-        (activity.application as StageBridge.Host).connectStage { ready ->
-            if (attempt !== token) return@connectStage
-            attempt = null
-            activity.lifecycle.removeObserver(this)
-            if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@connectStage
-            if (ready) {
-                host.launchAndroidApp(app, anchor?.takeIf { it.isShown }, pseudoDirect = false)
-            } else if (offerSetup) {
-                waiting = app
-                host.showWirelessDebugGuide()
-            } else {
-                DesktopFeedback.show(host.rootLayer, "台前调度无法连接窗口服务，请重试")
+        val channel = host.customization.privilegeChannel
+        CoreIoDispatcher.execute {
+            val ready = runCatching {
+                PrivilegedCoreClient(activity).ping().success ||
+                    PrivilegedCoreRecovery.recover(activity, channel, "stage").coreStarted
+            }.onFailure { android.util.Log.w("DesktopStage", "Window connection failed", it) }.getOrDefault(false)
+            activity.runOnUiThread {
+                if (attempt !== token) return@runOnUiThread
+                attempt = null
+                activity.lifecycle.removeObserver(this)
+                if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread
+                if (ready) {
+                    host.launchAndroidApp(app, anchor?.takeIf { it.isShown }, pseudoDirect = false)
+                } else if (offerSetup) {
+                    waiting = app
+                    host.showWirelessDebugGuide()
+                } else {
+                    DesktopFeedback.show(host.rootLayer, "台前调度无法连接窗口服务，请重试")
+                }
             }
         }
     }

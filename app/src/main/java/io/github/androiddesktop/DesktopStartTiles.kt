@@ -20,37 +20,28 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-/**
- * 开始菜单 Tiles 磁贴数据。
- *
- * [span] 是真正的网格列跨度：1 = 单列，2 = 双列。通知字段来自
- * [DesktopNotificationRepository.snapshot]，由 MainActivity 按包名匹配后下发。
- */
 internal data class DesktopStartTile(
     val app: DesktopApp,
-    val span: Int,
     val notificationCount: Int = 0,
-    val previewTitle: String = "",
-    val previewText: String = "",
+    val faces: List<StartTileFace> = emptyList(),
 )
 
-/**
- * 自适应尺寸磁贴板：1/2 列 span 按实际宽度重新排布。
- *
- * 尺寸网格与“真实通知 Live Tile”的交互思路参考 lorddie/MetroLauncherAndroid
- * （仅参考产品行为，未复制其 GPL 代码）。连续邻近放大/Dock 指标由项目既有
- * Rust 距离计算负责，这里不重复实现。
- */
+internal data class StartTileFace(val title: String, val text: String)
+
 internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
 
     private class Holder(
         var tile: DesktopStartTile,
-        val span: Int,
-        val root: FrameLayout,
+        val size: StartTileSize,
+        val root: StartTileButton,
         val artwork: ImageView,
-        val inner: LinearLayout,
+        var face: Int,
+        var rotate: Runnable?,
+        var turn: android.animation.ValueAnimator?,
         val icon: ImageView,
         val label: TextView,
+        val brand: ImageView,
+        val variant: TextView?,
         val preview: TextView,
         val badge: TextView,
         var requestKey: String? = null,
@@ -66,11 +57,19 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
     private var tiles: List<DesktopStartTile> = emptyList()
     private var iconProvider: ((DesktopApp) -> Drawable?)? = null
     private var tileClickListener: ((DesktopStartTile, View) -> Unit)? = null
-    private var columnBucket = 0
+    private val arrangement = StartTileLayout(context)
+    private var groups = emptyList<String>()
+    private var repeatedLabels = emptySet<String>()
+    internal var hasMultipleGroups = false
+        private set
+    private var columns = 1
     private lateinit var images: DesktopStartTileImages
     private var chooseImage: (() -> Unit)? = null
     private var beforeZoom: (() -> Unit)? = null
     private var refreshPosted = false
+    private var live = false
+    private val flipOut = android.view.animation.PathInterpolator(0.32f, 0f, 0.67f, 0f)
+    private val flipIn = android.view.animation.PathInterpolator(0.33f, 1f, 0.68f, 1f)
 
     init {
         orientation = VERTICAL
@@ -97,17 +96,12 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
      * 并在可见且允许动效时播放一次短促的内容切换动画。
      */
     fun bind(value: List<DesktopStartTile>, animate: Boolean) {
-        // span 也是布局的一部分：通知状态变化会把 1 列磁贴升级为 2 列，必须重建行结构。
-        val before = tiles.joinToString("|") { "${it.app.instanceKey}:${it.span}" }
-        val after = value.joinToString("|") { "${it.app.instanceKey}:${it.span}" }
+        val restructured = childCount == 0 || tiles.size != value.size ||
+            tiles.indices.any { tiles[it].app.instanceKey != value[it].app.instanceKey }
         tiles = value
-        val restructured = before != after || columnBucket == 0
-        if (restructured) {
-            columnBucket = columnsForWidth(width)
-            rebuild()
-        }
+        if (restructured) rebuild()
         sync(animate)
-        // 跨列 span 变化会重建行结构，逐格瞬时更新看不到过渡，这里补一次整板短动画。
+        // Notification changes retain the existing grid and update only the live face.
         if (restructured && animate && !AppMotion.reducedMotion(context) && isShown) {
             animate().cancel()
             alpha = 0.86f
@@ -123,88 +117,98 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
         }
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        val bucket = columnsForWidth(w)
-        if (bucket != columnBucket && tiles.isNotEmpty()) {
-            columnBucket = bucket
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val count = if (MeasureSpec.getSize(widthMeasureSpec) + 2 >= dp(648)) 2 else 1
+        if (columns != count) {
+            columns = count
             rebuild()
             sync(false)
         }
-    }
-
-    private fun columnsForWidth(widthPx: Int): Int {
-        val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
-        val expected = (resources.displayMetrics.widthPixels / density - 48f).coerceAtMost(342f)
-        val widthDp = if (widthPx > 0) widthPx / density else expected
-        return when {
-            widthDp >= 336f -> 4
-            widthDp >= 264f -> 3
-            widthDp >= 144f -> 2
-            else -> 1
-        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     private fun rebuild() {
-        holders.values.forEach { it.request?.cancel(false) }
+        holders.values.forEach {
+            it.request?.cancel(false)
+            stopTurning(it)
+        }
         removeAllViews()
         holders.clear()
-        if (tiles.isEmpty()) return
-        val columns = columnBucket.coerceAtLeast(1)
-        val gap = dp(6)
-        var row: LinearLayout? = null
-        var used = 0
-
-        fun finishRow() {
-            row?.let { line ->
-                val remaining = columns - used
-                if (remaining > 0) {
-                    line.addView(View(context), LinearLayout.LayoutParams(gap * (remaining - 1), 1, remaining.toFloat()))
-                }
-                addView(
-                    line,
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        bottomMargin = dp(6)
-                    },
-                )
+        arrangement.initialize(tiles)
+        val byGroup = tiles.groupBy { arrangement.group(it.app.instanceKey) }.minus(arrangement.all)
+        groups = (listOf(arrangement.pinned) + byGroup.keys + arrangement.all).distinct()
+        val visible = groups.filter { it in byGroup }
+        repeatedLabels = byGroup.values.flatten().groupingBy { it.app.label }.eachCount().filterValues { it > 1 }.keys
+        if (visible.isEmpty()) {
+            hasMultipleGroups = false
+            addView(TextView(context).apply {
+                text = context.desktopText("长按应用，选择“固定到开始菜单”")
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(Material3Tokens.OnSurfaceVariant)
+                setPadding(dp(16), dp(32), dp(16), dp(32))
+            }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            return
+        }
+        hasMultipleGroups = visible.size > 1
+        val panes = List(minOf(visible.size, columns)) { index ->
+            LinearLayout(context).apply {
+                orientation = VERTICAL
+                this@DesktopStartTileBoard.addView(this, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index > 0) marginStart = dp(32)
+                })
             }
-            row = null
-            used = 0
         }
-
-        tiles.forEach { tile ->
-            val span = tile.span.coerceIn(1, columns)
-            if (row == null || used + span > columns) finishRow()
-            val line = row ?: LinearLayout(context).apply {
-                orientation = HORIZONTAL
+        orientation = HORIZONTAL
+        visible.forEachIndexed { index, group ->
+            val pane = panes[index % panes.size]
+            pane.addView(TextView(context).apply {
+                text = group
+                textSize = 14f
                 gravity = Gravity.CENTER_VERTICAL
-                clipChildren = true
-                clipToPadding = true
-                weightSum = columns.toFloat()
-            }.also { row = it }
-            val holder = createHolder(tile, span)
-            line.addView(
-                holder.root,
-                LinearLayout.LayoutParams(gap * (span - 1), dp(if (span >= 2) 84 else 68), span.toFloat()).apply {
-                    marginEnd = if (used + span < columns) gap else 0
-                },
-            )
-            holders[tile.app.instanceKey] = holder
-            used += span
-            if (used >= columns) finishRow()
+                setTextColor(Material3Tokens.OnSurface)
+                setSingleLine()
+                ellipsize = TextUtils.TruncateAt.END
+            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(32)))
+            val grid = StartTileGrid(context)
+            byGroup.getValue(group).sortedBy { arrangement.rank(it.app.instanceKey) }.forEach { tile ->
+                val size = arrangement.size(tile.app.instanceKey)
+                val holder = createHolder(tile, size)
+                holders[tile.app.instanceKey] = holder
+                grid.addTile(holder.root, size)
+            }
+            pane.addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(24)
+            })
         }
-        if (row != null) finishRow()
     }
 
-    private fun createHolder(tile: DesktopStartTile, span: Int): Holder {
-        val large = span >= 2
-        val container = if (large) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainerHigh
-        val content = if (large) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurface
-        val root = FrameLayout(context).apply {
-            background = Material3Tokens.ripple(container, 0)
+    private fun refreshArrangement() {
+        val wasWide = hasMultipleGroups
+        rebuild()
+        sync(false)
+        scheduleImageRefresh()
+        if (wasWide != hasMultipleGroups) onGroupsChanged?.invoke()
+    }
+
+    var onGroupsChanged: (() -> Unit)? = null
+
+    fun showAppMenu(anchor: View, app: DesktopApp) {
+        arrangement.menu(anchor, app.instanceKey, groups, changed = ::refreshArrangement) {
+            images.showMenu(anchor, app.instanceKey, { chooseImage?.invoke() }, { beforeZoom?.invoke() }) {
+                refreshImage(app.instanceKey)
+            }
+        }
+    }
+
+    private fun createHolder(tile: DesktopStartTile, size: StartTileSize): Holder {
+        val content = Material3Tokens.OnSurface
+        val source = iconProvider?.invoke(tile.app)
+        val glyph = source?.constantState?.newDrawable(resources)?.mutate() ?: source
+        val repeated = tile.app.label in repeatedLabels
+        val root = StartTileButton(context, tile.app.instanceKey).apply {
+            applyMaterial(glyph, repeated)
+            clipToOutline = true
             isClickable = true
             isFocusable = true
             clipChildren = true
@@ -212,12 +216,13 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
             AppMotion.installPressFeedback(this)
             setOnClickListener { tileClickListener?.invoke(holders[tile.app.instanceKey]?.tile ?: tile, this) }
             val edit = {
-                images.showMenu(this, tile.app.instanceKey, { chooseImage?.invoke() }, { beforeZoom?.invoke() }) {
-                    refreshImage(tile.app.instanceKey)
-                }
+                showAppMenu(this, tile.app)
                 true
             }
-            setOnLongClickListener { edit() }
+            bindHold(edit) { source ->
+                arrangement.insertBefore(source, tile.app.instanceKey, tiles.map { it.app.instanceKey })
+                refreshArrangement()
+            }
             setOnContextClickListener { edit() }
         }
         val artwork = ImageView(context).apply {
@@ -226,62 +231,64 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         root.addView(artwork, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val inner = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
+        val inner = FrameLayout(context)
         val icon = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setImageDrawable(iconProvider?.invoke(tile.app))
+            setImageDrawable(glyph)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val iconSize = if (large) 30 else 24
-        inner.addView(
-            icon,
-            LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)).apply { bottomMargin = dp(4) },
-        )
-        val label = TextView(context).apply {
-            text = tile.app.label
-            textSize = if (large) 11.5f else 10.5f
-            setTextColor(content)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            includeFontPadding = false
-        }
-        inner.addView(
-            label,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-        val preview = TextView(context).apply {
-            textSize = if (large) 9.5f else 9f
-            setTextColor(if (large) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurfaceVariant)
-            maxLines = if (large) 2 else 1
-            ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER
-            includeFontPadding = false
+        val subtype = repeated && size != StartTileSize.Small
+        inner.addView(icon, FrameLayout.LayoutParams(dp(size.icon), dp(size.icon), Gravity.CENTER).apply {
+            if (subtype) bottomMargin = dp(14)
+        })
+        val brand = ImageView(context).apply {
+            setImageDrawable(glyph?.constantState?.newDrawable(resources)?.mutate())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             visibility = View.GONE
         }
-        inner.addView(
-            preview,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(3) },
-        )
-        root.addView(
-            inner,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER,
-            ),
-        )
+        inner.addView(brand, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.START or Gravity.BOTTOM).apply {
+            marginStart = dp(8)
+            bottomMargin = dp(8)
+        })
+        val label = TextView(context).apply {
+            text = tile.app.label
+            textSize = 12f
+            setTextColor(content)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                this, 10, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
+            )
+            includeFontPadding = false
+            visibility = if (size == StartTileSize.Small) View.GONE else View.VISIBLE
+            minimumHeight = dp(24)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        }
+        inner.addView(label, FrameLayout.LayoutParams(-1, dp(24), Gravity.BOTTOM).apply {
+            bottomMargin = dp(if (subtype) 16 else 4)
+        })
+        val variant = if (subtype) TextView(context).apply {
+            text = tile.app.packageName.substringAfterLast('.')
+            textSize = 10f
+            setTextColor(Material3Tokens.OnSurfaceVariant)
+            maxLines = 1
+            includeFontPadding = false
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(8), 0, dp(8), 0)
+            inner.addView(this, FrameLayout.LayoutParams(-1, dp(16), Gravity.BOTTOM).apply { bottomMargin = dp(4) })
+        } else null
+        val preview = TextView(context).apply {
+            textSize = 12f
+            setTextColor(content)
+            maxLines = if (size == StartTileSize.Large) 8 else 3
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            setPadding(dp(8), dp(8), dp(8), 0)
+            visibility = View.GONE
+        }
+        inner.addView(preview, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(30) })
+        root.addView(inner, FrameLayout.LayoutParams(-1, -1))
         val badge = TextView(context).apply {
             gravity = Gravity.CENTER
             textSize = 9.5f
@@ -301,13 +308,13 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(18),
-                Gravity.TOP or Gravity.END,
+                Gravity.BOTTOM or Gravity.END,
             ).apply {
-                topMargin = dp(5)
-                rightMargin = dp(5)
+                bottomMargin = dp(7)
+                marginEnd = dp(8)
             },
         )
-        val holder = Holder(tile, span, root, artwork, inner, icon, label, preview, badge)
+        val holder = Holder(tile, size, root, artwork, 0, null, null, icon, label, brand, variant, preview, badge)
         root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) scheduleImageRefresh()
         }
@@ -340,6 +347,7 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
         val visibleRect = Rect()
         holders.forEach { (key, holder) ->
             val visible = holder.root.isShown && holder.root.getGlobalVisibleRect(visibleRect)
+            if (visible && live) scheduleTurn(holder) else stopTurning(holder)
             val style = if (visible) images.style(key) else null
             val uri = style?.uri
             if (uri == null) {
@@ -386,18 +394,12 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
         holder.renderedHeight = holder.root.height
         holder.artwork.setImageBitmap(image?.bitmap)
         holder.artwork.visibility = if (image == null) View.GONE else View.VISIBLE
-        holder.icon.visibility = if (image == null) View.VISIBLE else View.GONE
-        holder.inner.background = if (image == null) null else android.graphics.drawable.ColorDrawable(
-            ColorUtils.setAlphaComponent(if (holder.span >= 2) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainerHigh, 220),
-        )
-        val params = holder.inner.layoutParams as FrameLayout.LayoutParams
-        val desiredHeight = if (image == null) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
-        val desiredGravity = if (image == null) Gravity.CENTER else Gravity.BOTTOM
-        if (params.height != desiredHeight || params.gravity != desiredGravity) {
-            params.height = desiredHeight
-            params.gravity = desiredGravity
-            holder.inner.layoutParams = params
-        }
+        holder.icon.visibility = if (image == null && holder.preview.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+        val shade = if (image == null) android.graphics.Color.TRANSPARENT else
+            ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLow, 220)
+        holder.label.setBackgroundColor(shade)
+        holder.variant?.setBackgroundColor(shade)
+        holder.preview.setBackgroundColor(shade)
         if (image != null) {
             val width = holder.root.width.toFloat()
             val height = holder.root.height.toFloat()
@@ -412,43 +414,107 @@ internal class DesktopStartTileBoard(context: Context) : LinearLayout(context) {
         }
     }
 
+    fun setLive(active: Boolean) {
+        live = active
+        if (active) scheduleImageRefresh() else holders.values.forEach(::stopTurning)
+    }
+
+    override fun onDetachedFromWindow() {
+        setLive(false)
+        super.onDetachedFromWindow()
+    }
+
+    private fun stopTurning(holder: Holder) {
+        holder.rotate?.let { holder.root.removeCallbacks(it) }
+        holder.rotate = null
+        if (holder.turn != null) {
+            holder.turn?.cancel()
+            holder.root.flipAngle = 0f
+            holder.turn = null
+            showFace(holder, animate = false)
+        }
+    }
+
+    private fun scheduleTurn(holder: Holder) {
+        if (holder.rotate != null || holder.tile.faces.size < 2 || holder.size == StartTileSize.Small) return
+        val turn = Runnable {
+            holder.rotate = null
+            if (!live || !holder.root.isShown || !holder.root.getGlobalVisibleRect(Rect())) return@Runnable
+            holder.face = (holder.face + 1) % holder.tile.faces.size
+            showFace(holder, animate = true)
+            scheduleTurn(holder)
+        }
+        holder.rotate = turn
+        holder.root.postDelayed(turn, 6000L + kotlin.random.Random.nextLong(4000L))
+    }
+
     private fun sync(animate: Boolean) {
-        val reduced = AppMotion.reducedMotion(context)
-        holders.forEach { (identity, holder) ->
-            val tile = tiles.firstOrNull { it.app.instanceKey == identity } ?: return@forEach
-            val changed = holder.tile.notificationCount != tile.notificationCount ||
-                holder.tile.previewTitle != tile.previewTitle ||
-                holder.tile.previewText != tile.previewText ||
-                holder.tile.app.label != tile.app.label
+        tiles.forEach { tile ->
+            val holder = holders[tile.app.instanceKey] ?: return@forEach
+            if (holder.root.contentDescription != null && holder.tile == tile) return@forEach
+            stopTurning(holder)
             holder.tile = tile
+            holder.face = 0
             holder.label.text = tile.app.label
-            val previewText = tile.previewText.ifBlank { tile.previewTitle }
-            holder.preview.text = previewText
-            holder.preview.visibility = if (tile.span >= 2 && previewText.isNotBlank()) View.VISIBLE else View.GONE
-            if (tile.notificationCount > 0) {
-                holder.badge.text = if (tile.notificationCount > 99) "99+" else tile.notificationCount.toString()
-                holder.badge.visibility = View.VISIBLE
-            } else {
-                holder.badge.visibility = View.GONE
+            val count = tile.notificationCount
+            holder.badge.text = if (count > 99) "99+" else count.toString()
+            holder.badge.visibility = if (count > 0) View.VISIBLE else View.GONE
+            holder.variant?.setPaddingRelative(dp(8), 0, dp(if (count > 0) 36 else 8), 0)
+            showFace(holder, animate && live && holder.root.getGlobalVisibleRect(Rect()))
+        }
+        if (live) scheduleImageRefresh()
+    }
+
+    private fun showFace(holder: Holder, animate: Boolean) {
+        val tile = holder.tile
+        val face = tile.faces.getOrNull(holder.face)
+        val previewText = listOfNotNull(face?.title, face?.text).filter { it.isNotBlank() }.distinct().joinToString("\n")
+        val preview = holder.size != StartTileSize.Small && previewText.isNotBlank()
+        fun paintFace() {
+            holder.preview.text = android.text.SpannableString(previewText).apply {
+                if (face != null && face.title.isNotBlank()) {
+                    setSpan(android.text.style.RelativeSizeSpan(15f / 12f), 0, face.title.length, 0)
+                    setSpan(android.text.style.StyleSpan(Typeface.BOLD), 0, face.title.length, 0)
+                }
             }
+            holder.preview.visibility = if (preview) View.VISIBLE else View.GONE
+            holder.brand.visibility = if (preview && holder.brand.drawable != null) View.VISIBLE else View.GONE
+            holder.variant?.visibility = if (preview) View.GONE else View.VISIBLE
+            holder.label.setPaddingRelative(dp(if (holder.brand.visibility == View.VISIBLE) 28 else 8), 0,
+                dp(if (tile.notificationCount > 0) 36 else 8), 0)
+            val params = holder.label.layoutParams as FrameLayout.LayoutParams
+            val margin = dp(if (!preview && holder.variant != null) 16 else 4)
+            if (params.bottomMargin != margin) {
+                params.bottomMargin = margin
+                holder.label.layoutParams = params
+            }
+            holder.icon.visibility = if (!preview && holder.image == null) View.VISIBLE else View.GONE
             holder.root.contentDescription = buildString {
                 append(tile.app.label)
+                holder.variant?.let { append(" · ").append(it.text) }
                 if (tile.notificationCount > 0) append("，${tile.notificationCount} 条通知")
                 if (previewText.isNotBlank()) append("，$previewText")
             }
-            if (animate && changed && !reduced && holder.root.isShown) {
-                holder.root.animate().cancel()
-                holder.root.alpha = 0.82f
-                holder.root.scaleX = 0.985f
-                holder.root.scaleY = 0.985f
-                holder.root.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(MotionTokens.PressMs)
-                    .setInterpolator(MotionTokens.EaseOut)
-                    .start()
+        }
+        if (!animate || AppMotion.reducedMotion(context) || holder.size == StartTileSize.Small) {
+            paintFace()
+            return
+        }
+        var swapped = false
+        holder.turn = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 700L
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { frame ->
+                val t = frame.animatedFraction
+                if (!swapped && t >= 0.5f) {
+                    swapped = true
+                    paintFace()
+                }
+                holder.root.flipAngle = if (t < 0.5f) 90f * flipOut.getInterpolation(t * 2f)
+                    else 90f * (flipIn.getInterpolation(t * 2f - 1f) - 1f)
+                if (t == 1f) holder.turn = null
             }
+            start()
         }
     }
 

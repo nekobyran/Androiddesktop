@@ -308,6 +308,15 @@ class EmbeddedAppSurfaceView(
     }
     internal val portraitOnLaunch get() = portraitLauncher
 
+    internal fun handOffSurface(displayId: Int, instance: Long): RestoredSurface? {
+        val info = retainedSurface() ?: return null
+        if (info.displayId != displayId || info.instanceNanos != instance) return null
+        // The configuration successor now owns the display. Tear down only this view's output.
+        sessionInfo = null
+        releaseSession()
+        return RestoredSurface(info, portraitLauncher, null)
+    }
+
     internal fun adoptSurface(info: PrivilegedCoreClient.TrustedDisplayInfo, portrait: Boolean) {
         check(sessionInfo == null && !isAttachedToWindow && info.codec == "surface")
         sessionInfo = info

@@ -76,6 +76,19 @@ class SelfOfficeWindowPanel(
 
     val hasUnsavedChanges: Boolean get() = engine.hasUnsavedChanges
 
+    private var windowBackdrop = false
+
+    internal fun setWindowBackdrop(enabled: Boolean) {
+        if (windowBackdrop == enabled) return
+        windowBackdrop = enabled
+        webView.setBackgroundColor(if (enabled) Color.TRANSPARENT else Color.WHITE)
+        syncWindowBackdrop(webView)
+    }
+
+    private fun syncWindowBackdrop(view: WebView) {
+        view.evaluateJavascript("document.documentElement.toggleAttribute('data-window-backdrop', $windowBackdrop)", null)
+    }
+
     val webView = WebView(activity).apply {
         setBackgroundColor(Color.WHITE)
         isFocusable = true
@@ -98,6 +111,10 @@ class SelfOfficeWindowPanel(
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         addJavascriptInterface(Bridge(), "SelfOfficeHost")
         webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                syncWindowBackdrop(view)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
             override fun shouldInterceptRequest(

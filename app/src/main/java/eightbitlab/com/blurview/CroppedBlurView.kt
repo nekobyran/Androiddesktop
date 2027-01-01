@@ -59,6 +59,7 @@ class CroppedBlurView(context: Context) : BlurView(context) {
 
     /** Additional layers in this view's coordinates, recorded into the same bounded effect. */
     internal var drawBelow: ((Canvas) -> Unit)? = null
+    internal var belowUnchanged: (() -> Boolean)? = null
 
     override fun setupWith(
         target: BlurTarget,
@@ -138,7 +139,7 @@ class CroppedBlurView(context: Context) : BlurView(context) {
         private var observing = false
         private var effect = makeEffect()
         private val listener = ViewTreeObserver.OnPreDrawListener {
-            if (enabled) recordSnapshot()
+            if (enabled && view.isShown) recordSnapshot()
             true
         }
 
@@ -170,10 +171,10 @@ class CroppedBlurView(context: Context) : BlurView(context) {
             // A display list references the live target node. Pure focus changes do
             // not alter the crop; custom painting and frame drawables still rerecord.
             val source = target.renderNode
-            val cacheable = view.drawBelow == null && clear == null
+            val cacheable = clear == null && (view.drawBelow == null || view.belowUnchanged != null)
             val moved = node.setPosition(left, top, right, bottom)
             if (cacheable && !moved && node.hasDisplayList() && recordedTarget === source &&
-                recordedEffect === effect && recordedTransform == targetToView
+                recordedEffect === effect && recordedTransform == targetToView && view.belowUnchanged?.invoke() != false
             ) return
             val recording = node.beginRecording()
             recording.translate(-left.toFloat(), -top.toFloat())

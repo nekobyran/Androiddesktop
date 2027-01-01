@@ -1,9 +1,7 @@
 package io.github.androiddesktop
 
 import android.app.Activity
-import android.app.Application
 import android.app.Dialog
-import cn.paperfly.workbench.WindowPrompt
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.DialogInterface
@@ -22,19 +20,7 @@ internal fun Context.desktopDialogOwner(): MainActivity? {
     return (owner as? MainActivity)?.takeIf { it.usesDesktopWindows }
 }
 
-class DesktopApplication : Application(), WindowPrompt.Host, cn.paperfly.workbench.StageBridge.Host {
-    private val stage by lazy { DesktopStageConnection(this) }
-
-    override fun connectStage(result: java.util.function.Consumer<Boolean>) {
-        stage.connect(result)
-    }
-
-    override fun prompt(activity: Activity): WindowPrompt = AppWindowDialog(activity, platform = true)
-    override fun desktopMode() = DesktopCustomizationStore(this).displayMode() == DesktopDisplayMode.Desktop
-}
-
-/** Resolve the host at show time, including views wrapped in a Material theme. */
-internal class AppWindowDialog(private val context: Context, private val platform: Boolean = false) : DialogInterface, WindowPrompt {
+internal class AppWindowDialog(private val context: Context, private val platform: Boolean = false) : DialogInterface {
     private data class Action(val label: CharSequence, val click: DialogInterface.OnClickListener?)
     private val actions = linkedMapOf<Int, Action>()
     private var title: CharSequence? = null
@@ -49,53 +35,49 @@ internal class AppWindowDialog(private val context: Context, private val platfor
     private var mobile: Dialog? = null
     private var desktop: DesktopMaterialDialogHandle? = null
 
-    override fun setTitle(value: CharSequence) = apply { title = value }
-    override fun setTitle(id: Int) = setTitle(context.getText(id))
-    override fun setMessage(id: Int) = setMessage(context.getText(id))
-    override fun setMessage(value: CharSequence) = apply { message = value }
-    override fun setView(view: View) = apply { content = view }
+    fun setTitle(value: CharSequence) = apply { title = value }
+    fun setTitle(id: Int) = setTitle(context.getText(id))
+    fun setMessage(id: Int) = setMessage(context.getText(id))
+    fun setMessage(value: CharSequence) = apply { message = value }
+    fun setView(view: View) = apply { content = view }
     fun setOnShowListener(listener: () -> Unit) { shown = listener }
     fun setOnCancelListener(listener: () -> Unit) = apply { cancelled = listener }
     fun setOnDismissListener(listener: () -> Unit) { closed = listener }
-    override fun setPositiveButton(label: CharSequence, click: DialogInterface.OnClickListener?) = apply {
+    fun setPositiveButton(label: CharSequence, click: DialogInterface.OnClickListener?) = apply {
         actions[DialogInterface.BUTTON_POSITIVE] = Action(label, click)
     }
-    override fun setPositiveButton(id: Int, click: DialogInterface.OnClickListener?) = setPositiveButton(context.getText(id), click)
+    fun setPositiveButton(id: Int, click: DialogInterface.OnClickListener?) = setPositiveButton(context.getText(id), click)
     fun setNegativeButton(label: CharSequence, click: DialogInterface.OnClickListener?) = apply {
         actions[DialogInterface.BUTTON_NEGATIVE] = Action(label, click)
     }
-    override fun setNegativeButton(id: Int, click: DialogInterface.OnClickListener?) = setNegativeButton(context.getText(id), click)
-    override fun setNeutralButton(label: CharSequence, click: DialogInterface.OnClickListener?) = apply {
+    fun setNegativeButton(id: Int, click: DialogInterface.OnClickListener?) = setNegativeButton(context.getText(id), click)
+    fun setNeutralButton(label: CharSequence, click: DialogInterface.OnClickListener?) = apply {
         actions[DialogInterface.BUTTON_NEUTRAL] = Action(label, click)
     }
-    override fun setItems(labels: Array<out CharSequence>, click: DialogInterface.OnClickListener) = apply {
+    fun setItems(labels: Array<out CharSequence>, click: DialogInterface.OnClickListener) = apply {
         items = labels
         choose = click
     }
     fun setSingleChoiceItems(labels: Array<out CharSequence>, index: Int, click: DialogInterface.OnClickListener) =
         setItems(labels, click).apply { checked = index }
 
-    override fun show() = apply {
+    fun show() = apply {
         val owner = context.desktopDialogOwner()
-        if (owner == null && platform && context is Activity && context !is MainActivity &&
-            (context.application as WindowPrompt.Host).desktopMode()) {
-            val panel = WindowPrompt.window(context, title.toString())
-            message?.let(panel::addPromptMessage)
-            content?.let(panel::addPromptContent)
-            items?.forEachIndexed { index, label ->
-                panel.addPromptItem(label.toString()) { choose?.onClick(panel, index) }
-            }
-            actions.forEach { (id, button) ->
-                panel.action(button.label.toString(), id == DialogInterface.BUTTON_POSITIVE) {
-                    button.click?.onClick(panel, id)
-                    panel.dismiss()
-                }
-            }
-            mobile = panel
-            panel.show()
-        } else if (owner == null) {
+        if (owner == null) {
             val dialog = if (platform) platformDialog() else materialDialog()
             mobile = dialog
+            if (android.os.Build.VERSION.SDK_INT >= 31 &&
+                context.getSystemService(android.view.WindowManager::class.java)?.isCrossWindowBlurEnabled == true &&
+                WindowAppearanceStore(context).dialogBlur()
+            ) {
+                val style = DesktopCustomizationStore(context).load().surfaces
+                if (style.blurEnabled) dialog.window?.apply {
+                    addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    attributes = attributes.apply {
+                        setBlurBehindRadius((22 * context.resources.displayMetrics.density).toInt())
+                    }
+                }
+            }
             dialog.setOnShowListener { shown?.invoke() }
             dialog.setOnCancelListener { cancelled?.invoke() }
             dialog.setOnDismissListener { closed?.invoke() }
