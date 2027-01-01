@@ -11,6 +11,10 @@ internal fun DesktopSettingsPanel.buildPerformancePage(parent: LinearLayout, sta
         addView(sliderRow(ui("失焦多久后限帧（0–180）"), state.unfocusedWindowDelaySeconds, 0, 180, ui(" 秒"), default = DesktopCustomization.Default.unfocusedWindowDelaySeconds) { update { copy(unfocusedWindowDelaySeconds = it) } })
         addView(sliderRow(ui("最小化后释放编码器（0–60）"), state.minimizedWindowReleaseSeconds, 0, 60, ui(" 秒"), default = DesktopCustomization.Default.minimizedWindowReleaseSeconds) { update { copy(minimizedWindowReleaseSeconds = it) } })
         addView(sectionHeader(ui("壁纸")))
+        addView(toggleRow(ui("视频壁纸跟随片源帧率"), ui("开启后仅网页壁纸应用下方帧率限制，关闭后视频也限帧"),
+            state.wallpaperVideoNativeRate, default = true) { enabled ->
+            update { copy(wallpaperVideoNativeRate = enabled) }
+        })
         addView(sliderRow(ui("壁纸目标帧率"), state.wallpaperTargetFps, 1, 120, " fps", default = DesktopCustomization.Default.wallpaperTargetFps) {
             update { copy(wallpaperTargetFps = it) }
         })

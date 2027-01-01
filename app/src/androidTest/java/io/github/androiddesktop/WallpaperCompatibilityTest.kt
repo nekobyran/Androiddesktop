@@ -33,6 +33,68 @@ class WallpaperCompatibilityTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context: Context get() = instrumentation.targetContext
 
+    /** Test-only silent 60 fps H.264 clip, delivered into the isolated app files directory. */
+    @Test
+    fun nativeVideoRateDoesNotDiscardEveryOtherFrame() {
+        check(context.packageName.endsWith(".browserqa"))
+        val file = context.getFileStreamPath("wallpaper-60.mp4")
+        check(file.isFile)
+        val source = android.net.Uri.fromFile(file)
+        val first = CountDownLatch(1)
+        lateinit var view: DesktopVideoWallpaperView
+        val manual = DesktopCustomization.Default.copy(wallpaperVideoNativeRate = false, wallpaperTargetFps = 30)
+        val automatic = DesktopCustomization.Default
+        assertTrue(automatic.wallpaperVideoNativeRate)
+        withMigrationWindow { scenario ->
+            scenario.onActivity { activity ->
+                view = DesktopVideoWallpaperView(activity)
+                activity.setContentView(view)
+                view.firstFrame = { first.countDown() }
+                view.setSource(source, manual.wallpaperRenderSettings())
+                view.play()
+            }
+            fun measure(config: DesktopCustomization): Double {
+                val done = CountDownLatch(1)
+                var fps = 0.0
+                scenario.onActivity {
+                    view.setRenderSettings(config.wallpaperRenderSettings())
+                    val texture = view.getChildAt(0) as android.view.TextureView
+                    val start = SystemClock.elapsedRealtime() + 600L
+                    var last = Long.MIN_VALUE
+                    var count = 0
+                    val sample = object : Runnable {
+                        override fun run() {
+                            val elapsed = SystemClock.elapsedRealtime() - start
+                            val stamp = texture.surfaceTexture?.timestamp
+                            if (elapsed >= 0 && stamp != null && stamp != last) {
+                                count++
+                                last = stamp
+                            }
+                            if (elapsed < 3200) view.postOnAnimation(this)
+                            else {
+                                fps = count * 1000.0 / elapsed
+                                done.countDown()
+                            }
+                        }
+                    }
+                    view.postOnAnimation(sample)
+                }
+                assertTrue(done.await(10, TimeUnit.SECONDS))
+                return fps
+            }
+            try {
+                assertTrue(first.await(15, TimeUnit.SECONDS))
+                val limited = measure(manual)
+                val native = measure(automatic)
+                val report = "60fps source, TextureView fps limited=$limited native=$native"
+                instrumentation.sendStatus(2, android.os.Bundle().apply { putString("evidence", report) })
+                assertTrue(report, limited > 0 && limited <= 32 && native > limited * 1.2)
+            } finally {
+                scenario.onActivity { view.dispose() }
+            }
+        }
+    }
+
     @Test
     @SdkSuppress(minSdkVersion = 29, maxSdkVersion = 32)
     fun sevenEffectsOnPrivateDisplay() {

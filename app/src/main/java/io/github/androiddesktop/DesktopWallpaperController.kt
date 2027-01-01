@@ -77,7 +77,7 @@ class DesktopWallpaperController(
      */
     fun apply(
         customization: DesktopCustomization,
-        renderSettings: WallpaperRenderSettings = WallpaperRenderSettings.Default,
+        renderSettings: WallpaperRenderSettings = customization.wallpaperRenderSettings(),
     ) {
         state = customization
         this.renderSettings = renderSettings.sanitized()

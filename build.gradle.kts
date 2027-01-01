@@ -4,4 +4,4 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.1.21" apply false
 }
 
-extra["desktopVersionCode"] = 265
+extra["desktopVersionCode"] = 267

@@ -426,6 +426,8 @@
   "复制曲线坐标": "Copy curve coordinates",
   "请检查坐标，曲线须保持在方框内且不能向左折返": "Check the coordinates. The curve must stay in the square and cannot turn back to the left.",
   "壁纸缩放方式": "Wallpaper scaling mode",
+  "视频壁纸跟随片源帧率": "Play video wallpaper at source frame rate",
+  "开启后仅网页壁纸应用下方帧率限制，关闭后视频也限帧": "When on, only web wallpaper uses the limit below. Turn off to limit video as well.",
   "壁纸目标帧率": "Wallpaper target frame rate",
   "壁纸抗锯齿": "Wallpaper anti-aliasing",
   "关闭后位图更锐利，边缘锯齿更明显": "Disabling makes bitmaps sharper but edges more jagged",

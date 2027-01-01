@@ -267,6 +267,7 @@ data class DesktopCustomization(
     val wallpaperNightStartHour: Int = 19,
     /** 需求 17：壁纸渲染参数（图片 / 视频 / HTML 通用）。 */
     val wallpaperTargetFps: Int = 30,
+    val wallpaperVideoNativeRate: Boolean = true,
     val wallpaperAntiAlias: Boolean = true,
     val wallpaperBlurRadiusDp: Int = 0,
     val wallpaperScaleMode: WallpaperScaleMode = WallpaperScaleMode.Crop,
@@ -498,6 +499,8 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         wallpaperNightUris = wallpaperSubsetValue(PREF_WALLPAPER_NIGHT_URIS),
         wallpaperDayStartHour = normalizedInt(PREF_WALLPAPER_DAY_START_HOUR, DesktopCustomization.Default.wallpaperDayStartHour, SETTING_WALLPAPER_DAY_START_HOUR),
         wallpaperNightStartHour = normalizedInt(PREF_WALLPAPER_NIGHT_START_HOUR, DesktopCustomization.Default.wallpaperNightStartHour, SETTING_WALLPAPER_NIGHT_START_HOUR),
+        wallpaperVideoNativeRate = prefs.getBoolean(PREF_VIDEO_NATIVE_RATE,
+            prefs.getInt(PREF_WALLPAPER_TARGET_FPS, DesktopCustomization.Default.wallpaperTargetFps) == DesktopCustomization.Default.wallpaperTargetFps),
         wallpaperTargetFps = prefs.getInt(PREF_WALLPAPER_TARGET_FPS, DesktopCustomization.Default.wallpaperTargetFps).coerceIn(1, 120),
         wallpaperAntiAlias = prefs.getBoolean(PREF_WALLPAPER_ANTI_ALIAS, DesktopCustomization.Default.wallpaperAntiAlias),
         wallpaperBlurRadiusDp = prefs.getInt(PREF_WALLPAPER_BLUR_RADIUS, DesktopCustomization.Default.wallpaperBlurRadiusDp).coerceIn(0, 40),
@@ -749,6 +752,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             .putInt(PREF_WALLPAPER_DAY_START_HOUR, value.wallpaperDayStartHour)
             .putInt(PREF_WALLPAPER_NIGHT_START_HOUR, value.wallpaperNightStartHour)
             .putInt(PREF_WALLPAPER_TARGET_FPS, value.wallpaperTargetFps)
+            .putBoolean(PREF_VIDEO_NATIVE_RATE, value.wallpaperVideoNativeRate)
             .putBoolean(PREF_WALLPAPER_ANTI_ALIAS, value.wallpaperAntiAlias)
             .putInt(PREF_WALLPAPER_BLUR_RADIUS, value.wallpaperBlurRadiusDp)
             .putString(PREF_WALLPAPER_SCALE_MODE, value.wallpaperScaleMode.name)
@@ -1111,6 +1115,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         const val PREF_WALLPAPER_NIGHT_URIS = "wallpaper_night_uris_json"
         const val PREF_WALLPAPER_DAY_START_HOUR = "wallpaper_day_start_hour"
         const val PREF_WALLPAPER_NIGHT_START_HOUR = "wallpaper_night_start_hour"
+        const val PREF_VIDEO_NATIVE_RATE = "wallpaper_video_native_rate"
         const val PREF_WALLPAPER_TARGET_FPS = "wallpaper_target_fps"
         const val PREF_WALLPAPER_ANTI_ALIAS = "wallpaper_anti_alias"
         const val PREF_WALLPAPER_BLUR_RADIUS = "wallpaper_blur_radius_dp"
@@ -1240,7 +1245,7 @@ fun DesktopCustomization.wallpaperRenderSettings(): WallpaperRenderSettings =
         antiAlias = wallpaperAntiAlias,
         blurRadiusDp = wallpaperBlurRadiusDp,
         scaleMode = wallpaperScaleMode.name,
-    )
+    ).copy(videoNativeRate = wallpaperVideoNativeRate)
 
 /** 需求 18：从持久化字段构造终端外观（供终端 UI 与渲染层共用）。 */
 fun DesktopCustomization.terminalAppearance(): TerminalAppearance =

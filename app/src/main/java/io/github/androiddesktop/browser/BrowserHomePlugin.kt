@@ -40,6 +40,7 @@ internal class BrowserHomePlugin(
         }
         val fit = prefs.getBoolean("plugin.fit", false)
         val settings = WallpaperRenderSettings(
+            videoNativeRate = true,
             blurRadiusDp = prefs.getInt("plugin.blur", 0),
             scaleMode = if (fit) WallpaperScaleMode.Fit else WallpaperScaleMode.Crop,
         )

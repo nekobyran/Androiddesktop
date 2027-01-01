@@ -308,6 +308,7 @@ internal class HegimiDesktopSettings(private val context: Context) {
         "wallpaperDayNightEnabled" to flag({ it.wallpaperDayNightEnabled }) { withDayNight(it) },
         "wallpaperDayStartHour" to number(0..23, { it.wallpaperDayStartHour }) { copy(wallpaperDayStartHour = it) },
         "wallpaperNightStartHour" to number(0..23, { it.wallpaperNightStartHour }) { copy(wallpaperNightStartHour = it) },
+        "wallpaperVideoNativeRate" to flag({ it.wallpaperVideoNativeRate }) { copy(wallpaperVideoNativeRate = it) },
         "wallpaperTargetFps" to number(1..120, { it.wallpaperTargetFps }) { copy(wallpaperTargetFps = it) },
         "wallpaperAntiAlias" to flag({ it.wallpaperAntiAlias }) { copy(wallpaperAntiAlias = it) },
         "wallpaperBlurRadiusDp" to number(0..40, { it.wallpaperBlurRadiusDp }) { copy(wallpaperBlurRadiusDp = it) },

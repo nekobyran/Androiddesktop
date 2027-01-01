@@ -1145,8 +1145,8 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 previous.wallpaperDayStartHour != updated.wallpaperDayStartHour ||
                 previous.wallpaperNightStartHour != updated.wallpaperNightStartHour ||
                 previous.wallpaperUrl != updated.wallpaperUrl ||
-                previous.wallpaperRefreshMinutes != updated.wallpaperRefreshMinutes ||
-                // 需求 17：帧率 / 抗锯齿 / 模糊 / 缩放调整后必须重新下发渲染设置。
+                previous.wallpaperRefreshMinutes != updated.wallpaperRefreshMinutes
+            val wallpaperRenderingChanged = previous.wallpaperVideoNativeRate != updated.wallpaperVideoNativeRate ||
                 previous.wallpaperTargetFps != updated.wallpaperTargetFps ||
                 previous.wallpaperAntiAlias != updated.wallpaperAntiAlias ||
                 previous.wallpaperBlurRadiusDp != updated.wallpaperBlurRadiusDp ||
@@ -1290,7 +1290,10 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             if (workspaceStarted) syncCoreWorkspaceVisibility()
             if (wallpaperChanged && isWallpaperControllerInitialized) {
                 wallpaperController.apply(updated, updated.wallpaperRenderSettings())
-            } else if (isWallpaperControllerInitialized && (previous.wallpaperCrossfadeMs != updated.wallpaperCrossfadeMs ||
+            } else if (wallpaperRenderingChanged && isWallpaperControllerInitialized) {
+                wallpaperController.setRenderSettings(updated.wallpaperRenderSettings())
+            }
+            if (!wallpaperChanged && isWallpaperControllerInitialized && (previous.wallpaperCrossfadeMs != updated.wallpaperCrossfadeMs ||
                     previous.wallpaperTransitions != updated.wallpaperTransitions)) {
                 wallpaperController.updateTransitions(updated)
             }

@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @OptIn(UnstableApi::class)
 class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
     private val appContext = context.applicationContext
-    private val targetFps = AtomicInteger(WallpaperRenderSettings.Default.targetFps)
+    private val targetFps = AtomicInteger(0)
     private val textureView = TextureView(context).apply {
         // Fit can expose the parent behind the transformed texture.
         isOpaque = false
@@ -64,8 +64,14 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
             releasePlayer()
         }
         setRenderSettings(renderSettings)
-        this.muted = muted
-        player?.volume = if (muted) 0f else 1f
+        if (this.muted != muted) {
+            this.muted = muted
+            player?.let { active ->
+                active.trackSelectionParameters = active.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, muted).build()
+                active.volume = if (muted) 0f else 1f
+            }
+        }
         if (sourceChanged && uri != null && wantPlaying) startPlayer()
     }
 
@@ -74,7 +80,8 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
         val restart = settings.needsShader != next.needsShader && player != null
         val positionMs = if (restart) player!!.currentPosition else 0L
         settings = next
-        targetFps.set(settings.targetFps)
+        // Zero delegates all frame scheduling, including loop boundaries, to Media3.
+        targetFps.set(if (next.videoNativeRate) 0 else next.targetFps)
         if (restart) {
             releasePlayer()
             if (wantPlaying) startPlayer(positionMs)
@@ -135,6 +142,8 @@ class DesktopVideoWallpaperView(context: Context) : FrameLayout(context) {
         created.setMediaItem(MediaItem.fromUri(uri))
         if (positionMs > 0L) created.seekTo(positionMs)
         created.repeatMode = Player.REPEAT_MODE_ONE
+        created.trackSelectionParameters = created.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, muted).build()
         created.volume = if (muted) 0f else 1f
         created.prepare()
         created.playWhenReady = wantPlaying
@@ -265,7 +274,7 @@ private class WallpaperVideoRenderer(
             nextFrameUs = Long.MIN_VALUE
             scheduledFps = fps
         }
-        if (!isDecodeOnlyBuffer && !isLastBuffer && nextFrameUs != Long.MIN_VALUE &&
+        if (fps > 0 && !isDecodeOnlyBuffer && !isLastBuffer && nextFrameUs != Long.MIN_VALUE &&
             presentationUs + TIMESTAMP_TOLERANCE_US < nextFrameUs
         ) {
             skipOutputBuffer(requireNotNull(codec), bufferIndex, presentationUs)
@@ -284,7 +293,9 @@ private class WallpaperVideoRenderer(
         releaseTimeNs: Long,
     ) {
         super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
-        val intervalUs = 1_000_000L / targetFps.get()
+        val fps = targetFps.get()
+        if (fps == 0 || fps != scheduledFps) return
+        val intervalUs = 1_000_000L / fps
         nextFrameUs = if (nextFrameUs == Long.MIN_VALUE || presentationTimeUs < lastRenderedUs) {
             presentationTimeUs + intervalUs
         } else {

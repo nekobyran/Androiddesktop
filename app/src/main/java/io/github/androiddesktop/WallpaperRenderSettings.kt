@@ -40,6 +40,7 @@ data class WallpaperRenderSettings(
     /** 高斯模糊半径，0 表示关闭；API 31+ 图片/视频/HTML 生效，低版本平台不支持。 */
     val blurRadiusDp: Int = 0,
     val scaleMode: WallpaperScaleMode = WallpaperScaleMode.Crop,
+    val videoNativeRate: Boolean = false,
 ) {
     fun sanitized(): WallpaperRenderSettings = copy(
         targetFps = targetFps.coerceIn(MIN_FPS, MAX_FPS),
@@ -93,7 +94,7 @@ data class WallpaperRenderSettings(
         const val MAX_FPS = 120
         const val MAX_BLUR_DP = 40
 
-        val Default = WallpaperRenderSettings()
+        val Default = WallpaperRenderSettings(videoNativeRate = true)
 
         fun fromRaw(targetFps: Int, antiAlias: Boolean, blurRadiusDp: Int, scaleMode: String?): WallpaperRenderSettings =
             WallpaperRenderSettings(
