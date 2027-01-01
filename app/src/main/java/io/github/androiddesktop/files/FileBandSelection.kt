@@ -3,8 +3,6 @@ package io.github.androiddesktop.files
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.view.HapticFeedbackConstants
-import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -13,7 +11,7 @@ import androidx.recyclerview.widget.RecyclerView
 import io.github.androiddesktop.Material3Tokens
 import kotlin.math.hypot
 
-/** 长按未选项或空白建立选框。已选项保留点击、长按菜单和整组拖放。 */
+/** 滑动未选项或空白建立选框。已选项保留点击、长按菜单和整组拖放。 */
 internal class FileBandSelection(
     private val list: RecyclerView,
     private val pathOf: (View) -> String?,
@@ -45,10 +43,8 @@ internal class FileBandSelection(
     private var path: String? = null
     private var active = false
     private var armed = false
-    private var mouse = false
     private var original = emptySet<String>()
     private val crossed = mutableSetOf<String>()
-    private val hold = Runnable { if (armed) begin() }
     private val scroll = object : Runnable {
         override fun run() {
             if (!active) return
@@ -86,14 +82,11 @@ internal class FileBandSelection(
                 lastY = startY
                 row = list.findChildViewUnder(e.x, e.y)
                 path = row?.let(pathOf)
-                mouse = e.isFromSource(InputDevice.SOURCE_MOUSE)
                 armed = true
-                if ((!mouse || row == null) && path?.let { it in selected() } != true) list.postDelayed(hold, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> {
                 if (active) return true
                 if (!armed || hypot(e.x - startX, e.y - startY) < slop) return false
-                list.removeCallbacks(hold)
                 val item = row
                 val key = path
                 if (item != null && key != null && key in selected()) {
@@ -101,11 +94,10 @@ internal class FileBandSelection(
                     item.cancelLongPress()
                     return drag(item, key)
                 }
-                if (mouse && item == null) {
-                    begin()
-                    return true
-                }
-                armed = false
+                lastX = e.x
+                lastY = e.y
+                begin()
+                return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                 val consumed = active
@@ -133,11 +125,12 @@ internal class FileBandSelection(
     private fun begin() {
         list.stopScroll()
         row?.cancelLongPress()
+        armed = false
         active = true
         original = selected().toSet()
         list.parent?.requestDisallowInterceptTouchEvent(true)
-        list.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         update()
+        list.postOnAnimation(scroll)
     }
 
     private fun update() {
@@ -155,7 +148,6 @@ internal class FileBandSelection(
 
     private fun reset(cancel: Boolean) {
         armed = false
-        list.removeCallbacks(hold)
         list.removeCallbacks(scroll)
         if (active) {
             active = false
