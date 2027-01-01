@@ -20,6 +20,8 @@
   </style>
 <link rel="stylesheet" href="jsuites/toolbar.css">
 <link rel="stylesheet" href="office-tools.css">
+<link rel="stylesheet" href="app-window.css">
+<script src="app-window.js"></script>
 </head>
 <body>
 <svg aria-hidden="true" style="display:none"><defs>
@@ -124,7 +126,7 @@ function displayScale(message){
   const uiScale=String(message.fontScale),uiScaleChanged=root.style.getPropertyValue('--ui-scale')!==uiScale;
   const anchor=viewportChanged||uiScaleChanged?viewportAnchor():null;
   if(uiScaleChanged)root.style.setProperty('--ui-scale',uiScale);
-  document.body.classList.toggle('desktop-ui',message.desktop);
+  root.dataset.displayMode=message.desktop?'Desktop':'Android';document.body.classList.toggle('desktop-ui',message.desktop);
   document.body.classList.toggle('touch-ui',!message.desktop);
   if(viewportChanged){
     // WebView's DPR follows the physical display; the desktop Activity owns a separate density.
@@ -439,7 +441,7 @@ for(const id of ['table-rows','table-columns'])for(let value=1;value<=10;value++
   const option=new Option(String(value),String(value),value===2,value===2);$(id).add(option);
 }
 $('insert-table').onclick=()=>settled(()=>{
-  if(!state.loaded||state.barrier)return;state.dialogSelection=rememberSelection();if(state.dialogSelection)$('table-dialog').showModal();
+  if(!state.loaded||state.barrier)return;state.dialogSelection=rememberSelection();if(state.dialogSelection)window.showAppWindow($('table-dialog'));
 });
 $('table-form').onsubmit=event=>{
   event.preventDefault();const selection=copySelection(state.dialogSelection);$('table-dialog').close();
@@ -459,7 +461,7 @@ $('image-size').onclick=()=>settled(()=>{
   const selection=rememberSelection(),image=selectedImage(selection);if(!image||state.barrier)return;
   state.dialogSelection=selection;
   const width=parseFloat(image.node.style.width)||image.node.naturalWidth*.75,height=parseFloat(image.node.style.height)||image.node.naturalHeight*.75;
-  $('image-width').value=String(width);$('image-height').value=String(height);state.imageRatio=width/height;$('image-lock').checked=Number.isFinite(state.imageRatio)&&state.imageRatio>0;for(const id of ['image-width','image-height'])$(id).setCustomValidity('');$('image-dialog').showModal();
+  $('image-width').value=String(width);$('image-height').value=String(height);state.imageRatio=width/height;$('image-lock').checked=Number.isFinite(state.imageRatio)&&state.imageRatio>0;for(const id of ['image-width','image-height'])$(id).setCustomValidity('');window.showAppWindow($('image-dialog'));
 });
 for(const [id,other,ratio] of [['image-width','image-height',()=>1/state.imageRatio],['image-height','image-width',()=>state.imageRatio]])$(id).oninput=()=>{
   $(id).setCustomValidity('');const value=Number($(id).value);if($('image-lock').checked&&Number.isFinite(value)&&value>0){$(other).value=String(Math.round(value*ratio()*1000)/1000);$(other).setCustomValidity('');}
@@ -504,7 +506,7 @@ $('zoom').onchange=()=>{const anchor=viewportAnchor();document.documentElement.s
 $('find-open').onclick=()=>{$('find').hidden=false;$('find-text').focus();};$('find-close').onclick=()=>{$('find').hidden=true;restoreSelection(state.selection);};
 function findNext(){const text=$('find-text').value;if(!text||!state.loaded)return;const head=state.selection?.head||{paragraph:0,offset_utf16:0};for(let step=0;step<=state.nodes.length;step++){const paragraph=(head.paragraph+step)%state.nodes.length,node=state.nodes[paragraph];if(node.closest('[hidden]'))continue;const start=step===0?head.offset_utf16:0,offset=paragraphText(node).indexOf(text,start);if(offset<0)continue;cancelAnimationFrame(pendingViewportFrame);pendingViewportFrame=0;pendingViewportAnchor=null;restoreSelection({anchor:{paragraph,offset_utf16:offset},head:{paragraph,offset_utf16:offset+text.length}},false);node.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});revealSelectionRange(window.getSelection());requestAnimationFrame(()=>revealSelectionRange(window.getSelection()));$('find-result').textContent='已找到';return;}$('find-result').textContent='没有匹配内容';}
 $('find-next').onclick=findNext;$('find-text').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();findNext();}if(event.key==='Escape')$('find-close').click();};
-$('copy-unsaved').onclick=()=>post({type:'clipboard-write',text:paragraphs().map(paragraphText).join('\n')});$('reload').onclick=()=>$('reload-dialog').showModal();$('reload-cancel').onclick=()=>$('reload-dialog').close();
+$('copy-unsaved').onclick=()=>post({type:'clipboard-write',text:paragraphs().map(paragraphText).join('\n')});$('reload').onclick=()=>window.showAppWindow($('reload-dialog'));$('reload-cancel').onclick=()=>$('reload-dialog').close();
 $('reload-confirm').onclick=async()=>{$('reload-dialog').close();const result=await queryDocument();state.faulted=false;$('app').classList.remove('faulted');$('error-strip').hidden=true;receive({type:'document',title:$('title').textContent,info:await query({query:'info'}),...result});};
 document.addEventListener('keydown',event=>{
   if(!(event.ctrlKey||event.metaKey)||event.altKey)return;const key=event.key.toLowerCase();

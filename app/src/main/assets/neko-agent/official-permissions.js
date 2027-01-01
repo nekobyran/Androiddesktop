@@ -146,7 +146,7 @@ export function createApproval({ make, button, send }) {
     pane.append(detail);
     show(entries.find(item => item.id === current?.id) || entries[0]);
     modal.replaceChildren(pane);
-    if (!modal.open) modal.showModal();
+    if (!modal.open) window.showAppWindow(modal);
   };
 }
 

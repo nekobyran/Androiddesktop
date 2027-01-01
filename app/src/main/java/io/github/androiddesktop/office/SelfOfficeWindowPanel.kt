@@ -486,6 +486,12 @@ class SelfOfficeWindowPanel(
             val svg = SvgAppIconRenderer.maskSvg("io.github.androiddesktop.internal.$icon")
             return WebResourceResponse("image/svg+xml", "UTF-8", svg.byteInputStream())
         }
+        if (url.toString() == "$EDITOR_SCHEME_HOST/app-window.js") {
+            return WebResourceResponse("application/javascript", "UTF-8", context.assets.open("app-window.js"))
+        }
+        if (url.toString() == "$EDITOR_SCHEME_HOST/app-window.css") {
+            return WebResourceResponse("text/css", "UTF-8", context.assets.open("app-window.css"))
+        }
         val style = EDITOR_STYLES[url.toString()]
         if (style != null) {
             return try {
@@ -529,7 +535,7 @@ class SelfOfficeWindowPanel(
             mapOf(
                 "Cache-Control" to "no-store",
                 "Content-Security-Policy" to
-                    "default-src 'none'; script-src 'unsafe-inline'${if (family == OfficeFamily.Spreadsheet) " $SPREADSHEET_GEOMETRY_URL" else ""}; style-src 'unsafe-inline' ${EDITOR_STYLES.keys.joinToString(" ")}; " +
+                    "default-src 'none'; script-src 'unsafe-inline' $EDITOR_SCHEME_HOST/app-window.js${if (family == OfficeFamily.Spreadsheet) " $SPREADSHEET_GEOMETRY_URL" else ""}; style-src 'unsafe-inline' $EDITOR_SCHEME_HOST/app-window.css ${EDITOR_STYLES.keys.joinToString(" ")}; " +
                     "img-src data: $EDITOR_SCHEME_HOST; font-src data:; connect-src 'none'; " +
                     "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
             ),

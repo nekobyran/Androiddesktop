@@ -144,6 +144,101 @@ class DisplayModeLifecycleRegressionTest {
     }
 
     @Test
+    fun standaloneDesktopWindowAndWebPrompt() = withDesktop(DesktopDisplayMode.Desktop) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(StageActivity::class.java).use { scenario ->
+            var cancelled = 0
+            var closed = 0
+            lateinit var web: android.webkit.WebView
+            val loaded = java.util.concurrent.CountDownLatch(1)
+            val answer = java.util.concurrent.CountDownLatch(1)
+            var value = ""
+            scenario.onActivity { activity ->
+                val context = android.view.ContextThemeWrapper(activity, R.style.AppTheme)
+                val body = View(context)
+                val layer = activity.findViewById<FrameLayout>(android.R.id.content)
+                val count = layer.childCount
+                val prompt = AppWindowDialog(context, platform = true).setTitle("独立页面").setView(body)
+                    .setOnCancelListener { cancelled++ }.setPositiveButton("保存", null)
+                prompt.setOnDismissListener { closed++ }
+                prompt.show()
+                assertEquals(count + 1, layer.childCount)
+                val frame = layer.getChildAt(count) as BorderlessDesktopWindow
+                assertSame(activity.window.decorView, body.rootView)
+                frame.descendants.first { it.contentDescription == activity.desktopText("最小化") }.performClick()
+                assertEquals(View.GONE, frame.visibility)
+                layer.descendants.first { it.contentDescription == "恢复窗口 独立页面" }.performClick()
+                assertEquals(View.VISIBLE, frame.visibility)
+                val button = prompt.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+                button.isEnabled = false
+                assertFalse(button.isEnabled)
+                button.isEnabled = true
+                button.setOnClickListener { button.isEnabled = false }
+                button.performClick()
+                assertSame(layer, frame.parent)
+                prompt.cancel()
+                assertEquals(count, layer.childCount)
+                assertEquals(1, cancelled)
+                assertEquals(1, closed)
+                web = android.webkit.WebView(activity)
+                activity.root.addView(web, FrameLayout.LayoutParams(240, 180))
+                web.settings.javaScriptEnabled = true
+                web.webChromeClient = AppWindowChromeClient()
+                web.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onPageFinished(view: android.webkit.WebView, url: String) { loaded.countDown() }
+                }
+                web.loadDataWithBaseURL("https://example.invalid", "<p>test</p>", "text/html", "utf-8", null)
+            }
+            assertTrue(loaded.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            scenario.onActivity {
+                web.evaluateJavascript("confirm('窗口确认')") { result -> value = result; answer.countDown() }
+            }
+            val end = SystemClock.uptimeMillis() + 5000
+            while (answer.count != 0L && SystemClock.uptimeMillis() < end) {
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val layer = activity.findViewById<FrameLayout>(android.R.id.content)
+                    val frame = layer.descendants.filterIsInstance<BorderlessDesktopWindow>().firstOrNull()
+                    frame?.descendants?.filterIsInstance<android.widget.Button>()?.firstOrNull { it.text == "确定" }?.performClick()
+                }
+                SystemClock.sleep(30)
+            }
+            assertEquals("true", value)
+            val script = context.assets.open("app-window.js").bufferedReader().use { it.readText() }
+            val checked = java.util.concurrent.CountDownLatch(1)
+            scenario.onActivity {
+                web.evaluateJavascript(script + """
+                    ;(() => {
+                      const d = document.createElement("dialog")
+                      document.body.append(d)
+                      document.documentElement.dataset.displayMode = "Desktop"
+                      showAppWindow(d)
+                      if (!d.open || d.matches(":modal")) return false
+                      d.querySelector("button").click()
+                      if (d.style.visibility !== "hidden") return false
+                      document.querySelector(".app-window-restore").click()
+                      if (d.style.visibility !== "visible") return false
+                      d.close()
+                      const m = document.createElement("dialog")
+                      document.body.append(m)
+                      document.documentElement.dataset.displayMode = "Android"
+                      showAppWindow(m)
+                      const mobile = m.matches(":modal")
+                      m.close()
+                      return mobile
+                    })()
+                """.trimIndent()) { result -> value = result; checked.countDown() }
+            }
+            assertTrue(checked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("true", value)
+            scenario.onActivity { activity ->
+                activity.root.removeView(web)
+                web.destroy()
+            }
+        }
+    }
+
+    @Test
     fun promptsFollowTheActiveWindowMode() {
         for (mode in listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android)) withDesktop(mode) {
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->

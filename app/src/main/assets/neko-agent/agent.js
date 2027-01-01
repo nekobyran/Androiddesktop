@@ -381,7 +381,7 @@ function showDialog(kind, title, ...content) {
   $("dialog-content").replaceChildren(...content);
   if (dialog.open) return;
   lastFocus = document.activeElement;
-  dialog.showModal();
+  window.showAppWindow(dialog);
 }
 
 function fill(text) {
@@ -1506,7 +1506,7 @@ const agentSettings = installAgentSettings({ make, icon, button, field, inputFie
   openChatgptAccount: () => {
     const instance = frames.get(OFFICIAL_CHATGPT_PANEL_ID);
     if (!instance?.ready) { notice("OpenAI 供应商未启用或尚未就绪", true); return; }
-    $("openai-account").showModal();
+    window.showAppWindow($("openai-account"));
     instance.frame.focus();
     return true;
   },

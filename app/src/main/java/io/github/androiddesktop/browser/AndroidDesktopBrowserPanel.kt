@@ -22,7 +22,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -550,7 +549,7 @@ class AndroidDesktopBrowserPanel(
                     onStatus("浏览器加载完成 · ${browserHost(tab.url)}")
                 }
             }
-            webChromeClient = object : WebChromeClient() {
+            webChromeClient = object : io.github.androiddesktop.AppWindowChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     if (activeTab === tab && toolPanel == null) {
                         this@AndroidDesktopBrowserPanel.progress.progress = newProgress

@@ -23,6 +23,8 @@
 <link rel="stylesheet" href="jsuites/toolbar.css">
 <link rel="stylesheet" href="jsuites/tabs.css">
 <link rel="stylesheet" href="office-tools.css">
+<link rel="stylesheet" href="app-window.css">
+<script src="app-window.js"></script>
 </head>
 <body>
 <svg aria-hidden="true" style="display:none"><defs>
@@ -225,7 +227,7 @@
   function displayScale(m){
     const anchor=S.geometryReady?{row:S.rows.anchor(S.y),column:S.columns.anchor(S.x)}:null;
     S.desktop=m.desktop!==false;S.fontScale=m.fontScale||1;S.font=(S.desktop?13:14)*S.fontScale;S.hh=Math.max(S.desktop?28:36,Math.ceil(S.font*1.9));S.hw=Math.max(52,Math.ceil(S.font*4));
-    document.body.classList.toggle('touch-ui',!S.desktop);const root=document.documentElement;root.style.setProperty('--ui-scale',S.fontScale);root.style.setProperty('--header-width',S.hw+'px');root.style.setProperty('--header-height',S.hh+'px');
+    document.documentElement.dataset.displayMode=S.desktop?'Desktop':'Android';document.body.classList.toggle('touch-ui',!S.desktop);const root=document.documentElement;root.style.setProperty('--ui-scale',S.fontScale);root.style.setProperty('--header-width',S.hw+'px');root.style.setProperty('--header-height',S.hh+'px');
     if(m.widthPx>0&&m.density>0){
       const scale=m.density/(window.devicePixelRatio||1),viewport=document.querySelector('meta[name=viewport]');
       const content='width='+Math.round(m.widthPx/m.density)+',initial-scale='+scale+',minimum-scale='+scale+',maximum-scale='+scale+',user-scalable=no';
@@ -388,7 +390,7 @@
   function format(style){if(can('format'))withCommitted(()=>command({action:'format_cells',...rangeArgs(),style}));}
   document.querySelectorAll('[data-style]').forEach(el=>el.onclick=()=>format({[el.dataset.style]:el.getAttribute('aria-pressed')!=='true'}));
   for(const [id,field] of [['font','fontFamily'],['font-size','fontSizePt'],['alignment','align'],['number-format','numberFormat'],['text-color','color'],['fill-color','fill']])$(id).onchange=e=>{const value=e.target.value;if(value)format({[field]:field==='fontSizePt'?Number(value):value});};
-  function openDialog(dialog){dialog.showModal();const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;dialog.animate(reduced?[{opacity:0},{opacity:1}]:[{opacity:0,transform:'translateY(8px) scale(.98)'},{opacity:1,transform:'none'}],{duration:160,easing:'cubic-bezier(.23,1,.32,1)'});}
+  function openDialog(dialog){window.showAppWindow(dialog);const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;dialog.animate(reduced?[{opacity:0},{opacity:1}]:[{opacity:0,transform:'translateY(8px) scale(.98)'},{opacity:1,transform:'none'}],{duration:160,easing:'cubic-bezier(.23,1,.32,1)'});}
   function dimensionHint(text,error=false){$('dimension-hint').textContent=text;$('dimension-hint').classList.toggle('error-text',error);}
   function dimensionRange(){
     const axis=$('dimension-axis').value,start=Number($('dimension-start').value),end=Number($('dimension-end').value),count=axis==='row'?S.dimensions.rowCount:S.dimensions.columnCount;

@@ -118,7 +118,7 @@ export function installProjects({ $, button, icon, make, send, getState, confirm
     if (attach) {
       modal.onclose=close;
       document.body.append(modal);
-      modal.showModal();
+      window.showAppWindow(modal);
     } else {
       directory.hidden=true;
       directory.before(modal);

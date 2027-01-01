@@ -102,7 +102,7 @@ export function installAgentProfiles({ $, make, button, controls, send, showDial
       dialog.append(header, content);
       dialog.onclose = () => dialog.remove();
       document.body.append(dialog);
-      dialog.showModal();
+      window.showAppWindow(dialog);
     }
 
     function listProfiles(notice = "") {

@@ -6,7 +6,8 @@
 
 - 除非需求明确指定其他形式，所有操作菜单默认与桌面图标菜单一致。长按、右键和更多操作共用 `KotlinDesignActionMenu`，沿用图标、分组、危险项、子菜单、定位与动效，不另建系统 `PopupMenu` 或仿制样式。
 - 提示、确认、列表选择与表单用 `AppWindowDialog(context)`，天气、快捷键等整页内容用 `AppWindowPanel`，已有窗口可用 `DesktopMaterialDialogHost.showDesktopMaterialDialog`。业务页禁直接创建 Material、Android 或 AppCompat 弹窗。
-- 打开时读取显示模式。桌面由窗口管理器创建可移动、最小化、恢复和关闭的独立浮窗，不加全屏黑色遮罩。台前调度独立页用 `WindowPrompt.create(activity)` 接入同一弹窗，在当前桌面页打开可拖动的 `WorkbenchDialog`。Flutter 桌面遥控端用 `showDesktopWindow` 和 `DesktopWindowContent`，禁带遮罩的模态路由。
+- 在 show 时按当前页面实际显示模式分流。只有移动模式允许使用 Material、Android 或 AppCompat 系统弹窗。桌面模式一律用独立的 BorderlessDesktopWindow，可移动、最小化、恢复和关闭，禁止全屏遮罩、调暗或模糊整个宿主。主桌面接入窗口管理器，台前调度等独立 Activity 用 ActivityWindowHost，找不到 MainActivity 不得回退到官方弹窗。调用方传当前页面上下文，禁止传 Application。
+- 浏览器和网页应用的原生提示、确认、输入和离开页面确认统一通过 AppWindowChromeClient 转交 AppWindowDialog。hegimi 和办公编辑器内的网页表单使用 showAppWindow，桌面模式以无遮罩、可拖动和最小化的页面窗口打开。Flutter 遥控端用 showDesktopWindow 和 DesktopWindowContent，禁带遮罩的模态路由。
 - 移动模式保留原弹窗样式与交互。系统权限和身份验证由 Android 处理。新增入口核对按钮校验、取消、关闭回调与焦点恢复。
 
 ## 图标与控件
