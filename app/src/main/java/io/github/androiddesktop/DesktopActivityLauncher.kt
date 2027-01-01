@@ -56,8 +56,6 @@ internal class DesktopActivityLauncherState {
     lateinit var launcherCountView: TextView
     var launcherChromeBlurAnimator: ValueAnimator? = null
     var launcherEffectSource: View? = null
-    var launcherBlurSuspendedForScroll = false
-    var launcherBlurRestoreRunnable: Runnable? = null
     var mobileDrawerBlurView: BlurView? = null
     var launchLens: eightbitlab.com.blurview.CroppedBlurView? = null
     var mobileDrawerBlurController: BlurViewFacade? = null
@@ -293,20 +291,6 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
                 if (mobileLauncher) setPadding(dp(4), dp(4), dp(4), dp(8))
                 else setPadding(0, 0, dp(52), 0)
                 adapter = launcherListAdapter
-                setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
-                    override fun onScrollStateChanged(view: android.widget.AbsListView, scrollState: Int) {
-                        if (!customization.launcherScrollBlurSuspensionEnabled) return
-                        when (scrollState) {
-                            android.widget.AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL,
-                            android.widget.AbsListView.OnScrollListener.SCROLL_STATE_FLING -> suspendLauncherBackdropBlur()
-                            android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE -> {
-                                if (launcherState.launcherBlurSuspendedForScroll) scheduleLauncherBlurRestore()
-                            }
-                        }
-                    }
-
-                    override fun onScroll(view: android.widget.AbsListView, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
-                })
             }
             launcherAlphabetNav = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1154,6 +1138,7 @@ internal fun MainActivity.DesktopHost.beginMobileDrawerGesture() {
             launcherContentHost.scaleX = 1f
             launcherContentHost.scaleY = 1f
             refreshLauncherApps(launcherSearchInput.text?.toString().orEmpty())
+            applyLauncherBlur(true)
             setMobileDrawerProgress(0f)
         }
     }
@@ -1186,7 +1171,7 @@ internal fun MainActivity.DesktopHost.finishMobileDrawerGesture(progress: Float,
                         if (canceled) return
                         launcherPanel.translationY = 0f
                         launcherContentHost.alpha = 1f
-                        if (open) applyLauncherBlur(true) else {
+                        if (!open) {
                             launcherPanel.visibility = View.GONE
                             applyLauncherBlur(false)
                         }
@@ -1215,7 +1200,6 @@ internal fun MainActivity.DesktopHost.toggleLauncher(forceVisible: Boolean? = nu
                 refreshLauncherApps(launcherSearchInput.text?.toString().orEmpty())
                 applyLauncherBlur(true)
                 if (launcherIsFullscreen()) {
-                    if (customization.displayMode == DesktopDisplayMode.Desktop) desktopItemLayer.visibility = View.INVISIBLE
                     launcherChromeSuppressed = true
                     setDesktopChromeSuppressed(true)
                 }
@@ -1291,7 +1275,7 @@ private fun MainActivity.DesktopHost.ensureMobileDrawerBlurView(): BlurView? {
                 isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            val controller = blur.setupWith(shellLayoutState.wallpaperBlurTarget)
+            val controller = blur.setupWith(desktopBlurTarget)
                 .setOverlayColor(Color.TRANSPARENT)
                 .setBlurEnabled(false)
             controller.setBlurRadius(dp(customization.launcherBlurRadiusDp).toFloat())
@@ -1343,45 +1327,6 @@ private fun MainActivity.DesktopHost.disableMobileDrawerBlurForDrag() {
     }
 }
 
-private fun MainActivity.DesktopHost.suspendLauncherBackdropBlur() {
-    with(launcherState) {
-        if (launcherBlurSuspendedForScroll || !isLauncherPanelInitialized || launcherPanel.visibility != View.VISIBLE) return
-        cancelLauncherBlurRestore()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val source = launcherEffectSource ?: return
-            launcherBlurAnimator?.cancel()
-            launcherBlurAnimator = null
-            source.setRenderEffect(null)
-            if (!customization.surfaces.wallpaperOnly) applyLauncherChromeBlur(null)
-        } else {
-            if (mobileDrawerBlurView?.visibility != View.VISIBLE) return
-            mobileDrawerBlurController?.setBlurEnabled(false)
-        }
-        launcherBlurSuspendedForScroll = true
-    }
-}
-
-private fun MainActivity.DesktopHost.cancelLauncherBlurRestore() {
-    with(launcherState) {
-        launcherBlurRestoreRunnable?.let { if (isLauncherPanelInitialized) launcherPanel.removeCallbacks(it) }
-        launcherBlurRestoreRunnable = null
-    }
-}
-
-private fun MainActivity.DesktopHost.scheduleLauncherBlurRestore() {
-    with(launcherState) {
-        if (!isLauncherPanelInitialized) return
-        cancelLauncherBlurRestore()
-        val restore = Runnable {
-            launcherBlurRestoreRunnable = null
-            if (launcherBlurSuspendedForScroll && launcherPanel.visibility == View.VISIBLE) {
-                applyLauncherBlur(true, animate = false)
-            }
-        }
-        launcherBlurRestoreRunnable = restore
-        launcherPanel.postDelayed(restore, 700L)
-    }
-}
 
 internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animate: Boolean = true) {
     with(launcherState) {
@@ -1392,8 +1337,6 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
             launcherBlurAnimator = null
             launcherChromeBlurAnimator?.cancel()
             launcherChromeBlurAnimator = null
-            cancelLauncherBlurRestore()
-            launcherBlurSuspendedForScroll = false
             val mobile = customization.displayMode == DesktopDisplayMode.Android
             val launcherStyle = customization.launcherSurfaceStyle
             // 移动抽屉固定高斯，不受桌面模式的 Solid / Transparent 影响。
@@ -1408,7 +1351,7 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
             launchLens = null
             if (wantsBlur && !mobile && (Build.VERSION.SDK_INT < 31 ||
                     launcherStyle == DesktopSurfaceStyle.Liquid)) {
-                val target = if (customization.surfaces.wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
+                val target = desktopBlurTarget
                 val parent = target.parent as ViewGroup
                 val glass = eightbitlab.com.blurview.CroppedBlurView(this)
                 val windowGlass = !launcherIsFullscreen() && launcherStyle == DesktopSurfaceStyle.Liquid
@@ -1473,7 +1416,8 @@ internal fun MainActivity.DesktopHost.applyLauncherBlur(enabled: Boolean, animat
             }
             val styleScale = if (mobile) 1f else if (launcherStyle == DesktopSurfaceStyle.Acrylic) 1.35f else 1f
             val wallpaperOnly = customization.surfaces.wallpaperOnly
-            val source = if (wallpaperOnly) shellLayoutState.wallpaperBlurTarget else desktopBlurTarget
+            // The launcher must sample desktop icons along with the wallpaper.
+            val source = desktopBlurTarget
             launcherEffectSource = source
             val radius = (dp(customization.launcherBlurRadiusDp).toFloat() * styleScale).coerceAtLeast(1f)
             desktopBlurTarget.alpha = 1f

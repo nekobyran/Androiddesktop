@@ -263,6 +263,8 @@ export function installPreferences({getState, make, button, send, open, choices,
     document.body.prepend(node);
     node.play().catch(error => {
       if (video !== node || node.error) return;
+      node.dataset.failed = "true";
+      node.dispatchEvent(new Event("playbackfailed"));
       notice("视频壁纸无法自动播放，" + error.message, true);
     });
   }

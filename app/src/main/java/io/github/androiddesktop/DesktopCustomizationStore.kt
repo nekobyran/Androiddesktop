@@ -54,6 +54,8 @@ enum class DesktopBottomBarLayoutStyle {
 enum class DesktopTopBarLayoutStyle {
     FullWidth,
     TripleSection,
+    Floating,
+    Framed,
 }
 
 enum class DesktopDockHoverStyle {
@@ -272,8 +274,6 @@ data class DesktopCustomization(
         val launcherRows: Int = 5,
     val launcherIconSizeDp: Int = 52,
     val launcherShowLabels: Boolean = true,
-    /** 启动台滑动期间暂卸整屏模糊采样，耗尽惯性滚动后无动画恢复。 */
-    val launcherScrollBlurSuspensionEnabled: Boolean = true,
     /** 移动模式桌面图标网格的列数与行数（用户可改，默认 6 × 6）。 */
     val desktopColumns: Int = 6,
     val desktopRows: Int = 6,
@@ -331,12 +331,13 @@ data class DesktopCustomization(
     val finderOpacityPercent: Int = 100,
     val finderSurfaceStyle: DesktopSurfaceStyle = DesktopSurfaceStyle.Solid,
     /** 新配置使用 Nyxuri 三段悬浮栏，已保存的全宽布局照常读取。 */
+    val barWidgets: TopBarWidgets = TopBarWidgets(),
     val finderLayoutStyle: DesktopTopBarLayoutStyle = DesktopTopBarLayoutStyle.TripleSection,
     val notificationIslandBlockedPackages: List<String> = emptyList(),
     val finderShowDate: Boolean = false,
     val finderShowLunar: Boolean = true,
     val finderShowSeconds: Boolean = false,
-    val finderShowBattery: Boolean = true,
+    val finderShowBattery: Boolean = false,
     val finderShowCoreStatus: Boolean = false,
     val finderIslandAllowlistEnabled: Boolean = false,
     val finderIslandAllowedPackages: Set<String> = emptySet(),
@@ -480,6 +481,7 @@ class DesktopCustomizationStore(context: Context) {
         launcherSurfaceStyle = surfaceStyleValue(PREF_LAUNCHER_SURFACE_STYLE, DesktopCustomization.Default.launcherSurfaceStyle),
         dockSurfaceStyle = surfaceStyleValue(PREF_DOCK_SURFACE_STYLE, DesktopCustomization.Default.dockSurfaceStyle),
         finderSurfaceStyle = if (oldFinderDefaults) DesktopCustomization.Default.finderSurfaceStyle else finderSurface,
+        barWidgets = TopBarWidgets.load(prefs),
         finderLayoutStyle = topBarLayoutStyleValue(),
         bottomBarSurfaceStyle = surfaceStyleValue(PREF_BOTTOM_SURFACE_STYLE, DesktopCustomization.Default.bottomBarSurfaceStyle),
 
@@ -489,7 +491,6 @@ class DesktopCustomizationStore(context: Context) {
                 launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
         launcherIconSizeDp = normalizedInt(PREF_LAUNCHER_ICON_SIZE, DesktopCustomization.Default.launcherIconSizeDp, SETTING_LAUNCHER_ICON_SIZE_DP),
         launcherShowLabels = prefs.getBoolean(PREF_LAUNCHER_SHOW_LABELS, DesktopCustomization.Default.launcherShowLabels),
-        launcherScrollBlurSuspensionEnabled = prefs.getBoolean(PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION, DesktopCustomization.Default.launcherScrollBlurSuspensionEnabled),
         desktopColumns = normalizedInt(PREF_DESKTOP_COLUMNS, DesktopCustomization.Default.desktopColumns, SETTING_DESKTOP_COLUMNS),
         desktopRows = normalizedInt(PREF_DESKTOP_ROWS, DesktopCustomization.Default.desktopRows, SETTING_DESKTOP_ROWS),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
@@ -709,6 +710,7 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_LAUNCHER_SURFACE_STYLE, value.launcherSurfaceStyle.name)
             .putString(PREF_DOCK_SURFACE_STYLE, value.dockSurfaceStyle.name)
             .putString(PREF_FINDER_SURFACE_STYLE, value.finderSurfaceStyle.name)
+            .also { value.barWidgets.save(it) }
             .putString(PREF_FINDER_LAYOUT_STYLE, value.finderLayoutStyle.name)
             .putString(PREF_BOTTOM_SURFACE_STYLE, value.bottomBarSurfaceStyle.name)
             .remove(LEGACY_PREF_SURFACE_STYLE)
@@ -719,7 +721,6 @@ class DesktopCustomizationStore(context: Context) {
                         .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
             .putInt(PREF_LAUNCHER_ICON_SIZE, value.launcherIconSizeDp)
             .putBoolean(PREF_LAUNCHER_SHOW_LABELS, value.launcherShowLabels)
-            .putBoolean(PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION, value.launcherScrollBlurSuspensionEnabled)
             .putInt(PREF_DESKTOP_COLUMNS, value.desktopColumns)
             .putInt(PREF_DESKTOP_ROWS, value.desktopRows)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
@@ -1069,7 +1070,6 @@ class DesktopCustomizationStore(context: Context) {
                 const val PREF_LAUNCHER_ROWS = "launcher_rows"
         const val PREF_LAUNCHER_ICON_SIZE = "launcher_icon_size_dp"
         const val PREF_LAUNCHER_SHOW_LABELS = "launcher_show_labels"
-        const val PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION = "launcher_scroll_blur_suspension"
         const val PREF_DESKTOP_COLUMNS = "desktop_columns"
         const val PREF_DESKTOP_ROWS = "desktop_rows"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"

@@ -305,7 +305,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
         private lateinit var desktopLayer: FrameLayout
 
-        private lateinit var desktopItemLayer: FrameLayout
+        private lateinit var desktopItemLayer: BlurTarget
 
     private lateinit var desktopItemHost: DesktopItemHost
     private val desktopFileDropController by lazy {

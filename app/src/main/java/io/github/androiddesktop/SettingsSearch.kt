@@ -49,54 +49,53 @@ internal object SettingsSearch {
             "光标主题", "光标大小", "输入时隐藏光标", "闲置后隐藏光标",
             "Super 键外观", "锁屏样式", "预览锁屏", "锁定设备",
             "图标主题", "形状与表面", "前景层对比度", "圆角程度",
-            "字体", "界面字体", "等宽字体", "数字字体", "表现字体", "文本渲染器", "字体微调", "界面字重",
+            "字体", "界面字体", "等宽字体", "数字字体", "表现字体", "字体微调", "界面字重",
             "边框不透明度", "表面边框", "全图标纯色模式", "从当前壁纸提取配色 (M3)",
             "Material 3 层级预览", "自定义 Material 种子色",
         ),
         Category.Wallpaper to listOf(
             "壁纸来源", "壁纸轮换", "壁纸轮换间隔", "昼夜不同轮换",
             "白天开始", "夜间开始", "壁纸转场", "转场缓动", "壁纸转场时长", "壁纸缩放方式",
-            "壁纸目标帧率", "壁纸抗锯齿", "壁纸模糊半径", "壁纸支持",
-            "材质设置", "当前壁纸", "参与轮换", "白天轮换", "夜间轮换", "网络图片 / 图片 API",
+            "壁纸目标帧率", "壁纸抗锯齿", "壁纸模糊半径",
+            "当前壁纸", "参与轮换", "白天轮换", "夜间轮换", "网络图片 / 图片 API",
         ),
         Category.Desktop to listOf(
             "桌面显示模式", "Android 应用启动方式", "领航工作台", "双击打开",
-            "启用窗口吸附", "应用小组件…", "独立设置", "快捷键",
-            "桌面每行图标", "桌面每屏行数", "桌面网格", "后台桌面会话",
-            "模式说明", "启动方式说明",
+            "启用窗口吸附", "应用小组件…",
+            "桌面每行图标", "桌面每屏行数", "后台桌面会话",
         ),
         Category.TopBar to listOf(
+            "组件样式", "左侧组件", "右侧组件", *BarWidget.entries.map { it.title }.toTypedArray(),
             "材质", "布局模式", "显示顶栏", "高度",
             "透明度", "顶栏圆角", "连接与卡片圆角", "三段最小间距",
-            "三段左右内边距", "背景", "模糊半径", "显示日期",
+            "三段左右内边距", "模糊半径", "显示日期",
             "显示农历", "显示秒数", "显示电量", "显示核心状态",
             "限制通知上岛", "允许上岛的应用",
         ),
         Category.BottomBar to listOf(
-            "样式", "启用状态", "材质", "启用底栏",
+            "样式", "材质", "启用底栏",
             "布局模式", "方向", "大小", "离屏幕底部间距",
-            "透明度", "材质说明",
+            "透明度",
         ),
         Category.Dock to listOf(
             "智能隐藏 Dock", "材质", "方向", "大小",
             "透明度", "模糊半径", "偏移距离", "鼠标聚焦预设",
             "聚焦最大缩放", "聚焦影响半径", "聚焦抬升", "光照强度",
             "跟手动画", "分割线粗细", "分割线长度", "分割线透明度",
-            "分割线间距", "排列规则", "运行区规则", "图标",
+            "分割线间距", "图标",
             "图标默认大小", "图标效果（放大和光效）", "图标缩放后大小", "图标光照强度",
             "图标背景光照强度", "图标背景光照颜色 R", "图标背景光照颜色 G", "图标背景光照颜色 B",
             "当前光照颜色", "图标之间距离大小", "图标倒影强度", "图标倒影间距",
             "Dock 位置与沉浸", "Dock 距离屏幕边缘大小", "Dock 空闲时使用沉浸模式", "沉浸模式延迟显示时间",
-            "Dock 所在屏幕位置", "最小化窗口", "开启最小化窗口到 Dock", "关闭窗口最小化动画",
+            "最小化窗口", "开启最小化窗口到 Dock", "关闭窗口最小化动画",
             "按住 Shift 键减慢最小化动画", "将窗口最小化至应用程序图标", "定时刷新后台预览", "最小化窗口图标位置（右侧偏移）",
-            "最小化窗口使用特效", "最小化窗口动画速度", "等待最小化窗口动画渲染帧数", "最小化窗口图标位置",
+            "最小化窗口使用特效", "最小化窗口动画速度", "等待最小化窗口动画渲染帧数",
             "窗口预览", "预览宽度", "预览高度", "预览圆角",
             "预览弹出动画",
         ),
         Category.Launcher to listOf(
             "材质", "显示方式", "排列方式", "模糊半径",
             "每行图标", "每页行数", "图标大小", "显示名称",
-            "默认分页",
         ),
         Category.Window to listOf(
             "窗口管理方式",
@@ -113,14 +112,13 @@ internal object SettingsSearch {
             "按显示器设置概览壁纸", "配置显示器", "恢复全局壁纸和缩放",
             "列内标签", "标签指示器", "单个标签时隐藏", "在列内预留空间", "标签位置",
             "指示器宽度", "指示器长度", "指示器与窗口间距", "标签间距", "标签圆角",
-            "窗口快捷键",
             "列宽与窗口边缘",
             "窗口拉伸", "拉伸触发范围", "显示拉伸触发框", "模糊拉伸触发框",
             "窗口与工作区快捷键", "布局与动画", "窗口弹出动画",
             "窗口关闭动画", "Dock / 运行栏恢复动画", "应用窗口顶栏", "标题栏高度",
-            "标题栏模糊半径", "应用窗口标题栏高斯模糊", "应用窗口标题栏倒影", "窗口资源策略",
-            "托管窗口失焦帧率（5–60）", "失焦多久后限帧（0–180）", "最小化后释放编码器（0–60）", "独立窗口",
-            "特权通道", "授权说明", "最小化",
+            "标题栏模糊半径", "应用窗口标题栏高斯模糊", "应用窗口标题栏倒影",
+            "托管窗口失焦帧率（5–60）", "失焦多久后限帧（0–180）", "最小化后释放编码器（0–60）",
+            "特权通道",
         ),
         Category.Shortcuts to listOf(
             "niri 键位",
@@ -135,19 +133,19 @@ internal object SettingsSearch {
             "蓝牙适配器", "高级设置", "系统蓝牙设置",
         ),
         Category.Remote to listOf(
-            "6 位配对码", "连接方式", "永久配对", "已配对控制端",
+            "6 位配对码", "已配对控制端",
             "设备 ID",
         ),
         Category.Display to listOf(
             "保持屏幕常亮", "自动隐藏系统顶栏", "锁定横屏", "高帧率（90 / 120 Hz）",
-            "独立显示参数", "当前逻辑缩放", "移动模式 DPI 缩放", "移动模式 文字大小",
+            "当前逻辑缩放", "移动模式 DPI 缩放", "移动模式 文字大小",
             "Windows 桌面 DPI 缩放", "Windows 桌面 文字大小",
         ),
         Category.Battery to listOf(
             "Android 电池设置", "配件电量", "添加电量小组件",
         ),
         Category.Gamepad to listOf(
-            "输入设备", "按键测试",
+            "输入设备",
         ),
         Category.Region to listOf(
             "语言", "界面语言", "系统语言", "地区与天气位置", "坐标", "天气位置",
@@ -155,13 +153,12 @@ internal object SettingsSearch {
             "时间与日期", "时间格式", "本地时间", "地区与日期",
         ),
         Category.MobileApps to listOf(
-            "默认应用",
         ),
         Category.FileApplications to listOf(
             "文件打开方式",
         ),
         Category.Terminal to listOf(
-            "背景不透明度", "终端字号", "模拟透明背景", "生效方式",
+            "背景不透明度", "终端字号", "模拟透明背景",
         ),
         Category.Plugins to listOf("内置插件", "第三方插件", "安装插件", "安装与管理插件", "桌面卡片", "领航工作台"),
         Category.Diagnostics to listOf(
@@ -206,7 +203,6 @@ internal object SettingsSearch {
         "等宽字体" to "monospace mono font JetBrains Mono 终端 命令",
         "数字字体" to "numeric font clock 时间 数值",
         "表现字体" to "expressive font 天气 Google Sans Flex",
-        "文本渲染器" to "text renderer native 渲染",
         "字体微调" to "font hinting 网格",
         "界面字重" to "font weight 粗细 medium",
         "背景不透明度" to "透明度 opacity transparency shell background",
@@ -236,6 +232,9 @@ internal object SettingsSearch {
         "管理工作区" to "workspace 重排 命名 顺序",
         "顶部保留空工作区" to "empty-workspace-above-first 顶端 上方空位",
         "再按编号返回上次工作区" to "workspace-auto-back-and-forth 自动往返 数字键",
+        "无线局域网" to "wifi wi-fi wlan 网络",
+        "运行中的应用" to "任务栏 taskbar running apps",
+        "组件样式" to "胶囊 组合 扁平 flat fused capsule",
         "窗口管理方式" to "自由窗口 niri 滚动平铺 freeform windows scrolling tiling",
         "窗口间距" to "gaps niri 平铺边距 列间距 行间距",
         "焦点列居中" to "center-focused-column on-overflow 自动居中 放不下 相邻列",
@@ -333,6 +332,7 @@ internal object SettingsSearch {
                 matches += rank to SettingsHit(page)
             }
             for (label in labels(context, page).distinct()) {
+                if (mode == DesktopDisplayMode.Desktop && page == Category.Window && label == "应用窗口顶栏") continue
                 val title = normalized(label)
                 val translated = normalized(otherLanguage[label] ?: DesktopText.english(context, label))
                 val keys = "$title $translated " + synonyms[label].orEmpty()

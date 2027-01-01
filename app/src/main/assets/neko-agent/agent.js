@@ -145,6 +145,7 @@ window.addEventListener("message", (event) => {
         break;
       case "state":
         update(event);
+        revealWorkspace();
         break;
       case "assistant-progress": {
         const current = activeSession();
@@ -157,6 +158,7 @@ window.addEventListener("message", (event) => {
       case "display-profile":
         applyDisplayProfile(event);
         refreshLayoutPlugin();
+        revealWorkspace();
         break;
       case "session-copy-failed":
         if (dialogKind === sessionTools.id) pageUpdate?.("copy-failed");
@@ -299,6 +301,19 @@ window.addEventListener("message", (event) => {
   };
   send("ready");
 });
+
+function revealWorkspace() {
+  const root = document.documentElement;
+  if (!root.hasAttribute("data-opening") || !root.dataset.displayMode || !state || state.backdrop?.loading) return;
+  const video = document.querySelector("video.hegimi-video-wallpaper");
+  if (video && !video.error && !video.dataset.failed && video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+    video.addEventListener("loadeddata", revealWorkspace, { once: true });
+    video.addEventListener("error", revealWorkspace, { once: true });
+    video.addEventListener("playbackfailed", revealWorkspace, { once: true });
+    return;
+  }
+  root.removeAttribute("data-opening");
+}
 
 function applyDisplayProfile(profile) {
   document.documentElement.dataset.displayMode = profile.displayMode;

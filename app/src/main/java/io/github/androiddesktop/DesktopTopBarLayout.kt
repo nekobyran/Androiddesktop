@@ -111,10 +111,19 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
     }
 
     var onContentHeight: (Int) -> Unit = {}
-    private val outerMargin = (4 * resources.displayMetrics.density).toInt()
+    private val outerMargin: Int
+        get() = pixels(when (layoutStyle) {
+            DesktopTopBarLayoutStyle.Floating -> 16
+            DesktopTopBarLayoutStyle.Framed -> 0
+            else -> 4
+        })
     private val edgeMargin: Int
-        get() = if (layoutStyle == DesktopTopBarLayoutStyle.TripleSection)
-            (12 * resources.displayMetrics.density).toInt() else outerMargin
+        get() = pixels(when (layoutStyle) {
+            DesktopTopBarLayoutStyle.TripleSection, DesktopTopBarLayoutStyle.Floating -> 12
+            DesktopTopBarLayoutStyle.Framed -> 0
+            DesktopTopBarLayoutStyle.FullWidth -> 4
+        })
+    private fun pixels(dp: Int) = (dp * resources.displayMetrics.density).toInt()
     private var centerLeft = 0
     private var centerTop = 0
     private var rowLeft = 0
@@ -168,7 +177,7 @@ internal class DesktopTopBarLayout(context: Context) : FrameLayout(context) {
             MeasureSpec.makeMeasureSpec(surfaceWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.EXACTLY),
         )
-        val requiredHeight = contentHeight + edgeMargin + outerMargin
+        val requiredHeight = contentHeight + edgeMargin + pixels(4)
         if (minimumHeight != requiredHeight) {
             minimumHeight = requiredHeight
             post { onContentHeight(requiredHeight) }

@@ -1,0 +1,3 @@
+viewport,density,height,scrollWidth,clientWidth
+601.230712890625,2.000895619392395,46,601,601
+widthPx=1202,expected=2.0,textZoom=100

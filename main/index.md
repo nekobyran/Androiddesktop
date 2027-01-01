@@ -2,6 +2,8 @@
 
 ## 关键路径
 
+- [顶栏组件、内置应用缩放与设置清理](requirements/topbar-widgets-scale.md)包含入口、实现依据和真机验收。
+
 - [1.0.6 顶栏、灵动岛换页与窗口管理](requirements/nyxuri-topbar.md)说明双向换页、自由窗口入口、默认开窗规则和真机验收。
 
 - [0.9.5 浏览器](requirements/browser-095.md)记录桌面和手机布局、标签右键、地址建议、书签栏和快捷键。
