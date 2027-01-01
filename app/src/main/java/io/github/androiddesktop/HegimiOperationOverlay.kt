@@ -44,7 +44,7 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
         }
 
         const val ID = "official-operation-overlay"
-        val tools = setOf(HegimiBrowserTools.NAME, "window_tap", "window_focus", "window_close", "window_maximize",
+        val tools = setOf(HegimiWindowVision.NAME, HegimiBrowserTools.NAME, "window_tap", "window_focus", "window_close", "window_maximize",
             "window_minimize", "window_screenshot", "computer_action", "browser_action", "web_app_action")
     }
 
@@ -63,7 +63,12 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
                 permitted.complete(true)
                 return@post
             }
-            val id = args.optInt("window_id", 0)
+            val taps = args.optJSONArray("taps")
+            val first = taps?.let { batch ->
+                (0 until batch.length()).mapNotNull { batch.optJSONObject(it) }
+                    .firstOrNull { workspace.operationTarget(it.optInt("window_id"))?.isShown == true }
+            }
+            val id = first?.optInt("window_id") ?: if (taps != null) 0 else args.optInt("window_id", 0)
             val target = workspace.operationTarget(id)
             if (id > 0 && target?.isShown != true) {
                 permitted.complete(true)
@@ -79,11 +84,12 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
                     guard.postDelayed({ if (layers[session] === guard) intervene() }, 30_000)
                 }
             }
-            layer.bind(target, id, args)
+            layer.bind(target, id, first ?: args)
             layer.bringToFront()
             val delay = when(args.optString("action")) {
-                "observe","tabs" -> 0L
+                "observe","tabs","locate" -> 0L
                 "swipe" -> 380L + args.optLong("duration_ms",300L).coerceIn(180L,2000L)
+                "tap_batch" -> 120L
                 else -> 550L
             }
             layer.postDelayed({
@@ -104,7 +110,7 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
 
     fun dispose() = layers.keys.toList().forEach(::finish)
 
-    private inner class Layer(private val host: FrameLayout, intervene: () -> Unit, cancel: () -> Unit) :
+    private inner class Layer(private val host: FrameLayout, private val intervene: () -> Unit, private val cancel: () -> Unit) :
         FrameLayout(host.context), ViewTreeObserver.OnPreDrawListener {
         private val density = resources.displayMetrics.density
         private fun dp(n: Int) = (density * n).roundToInt()
@@ -145,38 +151,54 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
         }
         private val horizontal = axis { xPos = it }
         private val vertical = axis { yPos = it }
-        private val badge = LinearLayout(context).apply {
+        private val badge = FrameLayout(context).apply {
+            val surface = Material3Tokens.SurfaceContainerHighest
+            val source = (0 until host.childCount).map(host::getChildAt)
+                .filterIsInstance<eightbitlab.com.blurview.BlurTarget>().firstOrNull()
+            background = DesktopCapsuleControls.capsuleDrawable(
+                if (source == null) surface else Color.TRANSPARENT, dp(34), blue, dp(1))
+            clipToOutline = true
+            elevation = dp(4).toFloat()
+            if (source != null) {
+                addView(eightbitlab.com.blurview.CroppedBlurView(context).apply {
+                    setupWith(source, 1f, false)
+                        .setBlurRadius(minOf(25f, 14f * density))
+                        .setOverlayColor(androidx.core.graphics.ColorUtils.setAlphaComponent(surface, 158))
+                }, LayoutParams(-1, -1))
+            }
+            addView(controls(), LayoutParams(-2, -1))
+        }
+
+        private fun controls() = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), 0, dp(4), 0)
-            background = DesktopCapsuleControls.capsuleDrawable(Material3Tokens.SurfaceContainerHighest,
-                dp(48), blue, dp(1))
-            elevation = dp(5).toFloat()
+            setPadding(dp(10), 0, dp(2), 0)
             addView(TextView(context).apply {
                 text = "hegimi 操作中"
                 setTextColor(Material3Tokens.OnSurface)
-                textSize = 14f
+                textSize = 12f
                 isSingleLine = true
                 accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
             })
             fun action(icon: Int, label: String, run: () -> Unit) {
                 addView(android.widget.ImageButton(context).apply {
                     setImageResource(icon)
+                    setPadding(dp(7), dp(7), dp(7), dp(7))
                     setColorFilter(Material3Tokens.OnSurface)
                     contentDescription = label
                     tooltipText = label
-                    background = DesktopCapsuleControls.capsuleRipple(context, Material3Tokens.Surface, dp(44))
+                    background = DesktopCapsuleControls.capsuleRipple(context, Color.TRANSPARENT, dp(32))
                     setOnClickListener { run() }
-                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+                }, LinearLayout.LayoutParams(dp(32), dp(32)))
             }
-            action(android.R.drawable.ic_media_pause, "介入并接管窗口", intervene)
-            action(android.R.drawable.ic_menu_close_clear_cancel, "取消本轮操作", cancel)
+            action(R.drawable.ic_pause_24, "介入并接管窗口", intervene)
+            action(R.drawable.ic_close_24, "取消本轮操作", cancel)
         }
 
         init {
             isClickable = true
             elevation = dp(96).toFloat()
             setWillNotDraw(false)
-            addView(badge, LayoutParams(-2, dp(48)))
+            addView(badge, LayoutParams(-2, dp(34)))
         }
 
         override fun onAttachedToWindow() {
@@ -237,7 +259,8 @@ internal class HegimiOperationOverlay(private val workspace: NekoAgentWorkspace)
             syncBounds()
             fun point(x: String, y: String): PointF {
                 if (!args.has(x) || !args.has(y)) return PointF(bounds.centerX(), bounds.centerY())
-                val local = workspace.operationPoint(id, args.optInt(x), args.optInt(y),
+                val local = if (args.has("width") && args.has("height")) PointF(args.optInt(x).toFloat(), args.optInt(y).toFloat())
+                else workspace.operationPoint(id, args.optInt(x), args.optInt(y),
                     args.optString("coordinate_space") == "display")
                 if (frame == null) return local
                 host.getLocationInWindow(origin)

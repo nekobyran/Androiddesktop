@@ -296,6 +296,9 @@ class EmbeddedAppSurfaceView(
 
     // Only ordinary direct-display windows can rejoin a surviving service.
     // Never replay a file, share intent or the gesture preceding process death.
+    internal fun automationDisplaySize(): android.util.Size? =
+        sessionInfo?.let { android.util.Size(it.width, it.height) }
+
     internal fun displayPointToContent(x: Int, y: Int): android.graphics.Point? {
         val info = sessionInfo ?: return null
         return android.graphics.Point((x.toFloat() * lastViewWidth / info.width).roundToInt(),

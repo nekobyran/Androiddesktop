@@ -372,7 +372,12 @@ internal class HegimiCodexTurn(
                     recordCall(AgentEngine.Step("tool_result", value, name))
                     val success = succeeded(value) && (name != "web_app_action" ||
                         runCatching { JSONObject(value).optBoolean("ok", false) }.getOrDefault(false))
-                    rpc.reply(id, output(value, success))
+                    val reply = output(value, success)
+                    HegimiWindowVision.frames(name, value, config, host).forEach { image ->
+                        reply.getJSONArray("contentItems").put(JSONObject().put("type", "inputImage")
+                            .put("imageUrl", "data:image/jpeg;base64,${Base64.encodeToString(image.bytes, Base64.NO_WRAP)}"))
+                    }
+                    rpc.reply(id, reply)
                 }
             } catch (cancelled: InterruptedException) {
                 throw cancelled

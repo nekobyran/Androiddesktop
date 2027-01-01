@@ -41,7 +41,9 @@ class ShellHostAdapter(
     },
     private val ideActionFn: (List<String>) -> ShellCommandResult = { ShellCommandResult(false, "没有 IDE 宿主") },
     private val systemFn: (String, List<String>) -> String = { op, _ -> "错误：系统操作 $op 未支持" },
+    private val captureWindowFn: (Int, (Bitmap?) -> Unit) -> Unit = { _, done -> done(null) },
 ) : ShellHost {
+    override fun captureWindow(windowId: Int, done: (Bitmap?) -> Unit) = captureWindowFn(windowId, done)
     override fun listApps(): List<ShellAppEntry> = listAppsFn()
     override fun launchApp(packageName: String): Boolean = launchAppFn(packageName)
     override fun listWindows(): List<ShellWindowInfo> = listWindowsFn()
@@ -80,23 +82,31 @@ object WindowCapture {
 
     fun takeFailure(windowId: Int): String? = failures.remove(windowId)
 
-    /**
-     * 调用方在后台等待，窗口查询和抓帧在主线程发起。
-     * 提供的位图由此方法保存并回收。
-     */
-    fun captureToFile(targetPath: String, capture: ((Bitmap?) -> Unit) -> Unit): Boolean {
-        if (Looper.myLooper() == Looper.getMainLooper()) return false
+    internal fun awaitFrame(capture: ((Bitmap?) -> Unit) -> Unit): Bitmap? {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "截图须在后台线程调用" }
         val frame = CompletableFuture<Bitmap?>()
         fun deliver(bitmap: Bitmap?) {
             if (!frame.complete(bitmap)) bitmap?.recycle()
         }
         Handler(Looper.getMainLooper()).post {
-            if (!frame.isCancelled) capture(::deliver)
+            if (!frame.isCancelled) {
+                try {
+                    capture(::deliver)
+                } catch (error: Exception) {
+                    frame.completeExceptionally(error)
+                }
+            }
         }
-        val bitmap = runCatching { frame.get(18, TimeUnit.SECONDS) }.getOrElse {
-            frame.cancel(false)
-            return false
-        } ?: return false
+        return try {
+            frame.get(18, TimeUnit.SECONDS)
+        } catch (error: Exception) {
+            if (!frame.cancel(false) && !frame.isCompletedExceptionally) frame.getNow(null)?.recycle()
+            throw error
+        }
+    }
+
+    fun captureToFile(targetPath: String, capture: ((Bitmap?) -> Unit) -> Unit): Boolean {
+        val bitmap = runCatching { awaitFrame(capture) }.getOrNull() ?: return false
         return try {
             runCatching {
                 val file = File(targetPath)

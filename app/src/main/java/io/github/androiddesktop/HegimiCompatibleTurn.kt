@@ -54,6 +54,7 @@ internal object HegimiCompatibleTurn {
 
         var round = 0
         var pendingImages = if (request.imageInspection) request.images else emptyList()
+        var transientFrame: JSONObject? = null
         while (request.maxRounds == 0 || round < request.maxRounds) {
             val controls = request.extensionTools?.controls()
             if (controls?.takeReset() == true) {
@@ -77,6 +78,8 @@ internal object HegimiCompatibleTurn {
             val response = runCatching { postChat(outgoing, request, toolsEnabled = !request.imageInspection) }
                 .getOrElse { return Result("", steps, "请求失败：${it.message}") }
             checkActive()
+            transientFrame?.put("content", "已查看上一批窗口画面")
+            transientFrame = null
             val message = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                 ?: return Result("", steps, "服务未返回兼容的对话消息。")
             if (pendingImages.isNotEmpty()) {
@@ -168,6 +171,8 @@ internal object HegimiCompatibleTurn {
                     request.extensionTools?.invoke(name, argsObj) ?: "错误：未知工具 $name"
                 }
             }, finish = { call, output ->
+                imagesForNextRound.addAll(HegimiWindowVision.frames(call.name, output, config, request.extensionTools)
+                    .take(4 - imagesForNextRound.size))
                 val step = Step("tool_result", output, call.name, callId = call.id)
                 steps.add(step)
                 request.emit(step)
@@ -181,8 +186,10 @@ internal object HegimiCompatibleTurn {
                     content.put(JSONObject().put("type", "text").put("text", image.title))
                     content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,${Base64.encodeToString(image.bytes, Base64.NO_WRAP)}")))
                 }
-                messages.put(JSONObject().put("role", "user").put("content", content))
-                pendingImages = imagesForNextRound
+                val pictures = JSONObject().put("role", "user").put("content", content)
+                messages.put(pictures)
+                if (imagesForNextRound.any { it.temporary }) transientFrame = pictures
+                pendingImages = imagesForNextRound.filterNot { it.temporary }
             }
         }
         return Result("已达到设置的工具轮数上限，执行结果见上方工具记录。", steps)

@@ -746,6 +746,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
                     true
                 } else false
             },
+            captureWindowFn = ::captureWindowForCommand,
             screenshotWindowFn = { id, path -> WindowCapture.captureToFile(path) { captureWindowForCommand(id, it) } },
             tapWindowFn = { id, x, y ->
                 val frame = columnViews[id] as? BorderlessDesktopWindow

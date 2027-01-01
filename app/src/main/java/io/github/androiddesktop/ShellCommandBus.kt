@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import io.github.androiddesktop.files.AndroidFileManagerController
@@ -41,6 +42,8 @@ interface ShellHost {
 
     /** 截取指定窗口到文件路径（PNG），返回是否成功。 */
     fun screenshotWindow(windowId: Int, targetPath: String): Boolean = false
+
+    fun captureWindow(windowId: Int, done: (Bitmap?) -> Unit) = done(null)
 
     /** 在指定窗口坐标系内点击。 */
     fun tapWindow(windowId: Int, x: Int, y: Int): Boolean = false
@@ -370,6 +373,28 @@ class ShellCommandBus(
 
     fun mediaInfo(path: String): ShellCommandResult = fileInfo(path, "Media", MediaFileInfo::read)
     fun officeInfo(path: String): ShellCommandResult = fileInfo(path, "Office", OfficeFileInfo::read)
+
+    /** Blocking. The caller owns the returned bitmap. */
+    fun captureAutomationWindow(id: Int): Bitmap {
+        require(id >= 0) { "无效的窗口编号" }
+        val target = checkNotNull(host) { "窗口宿主未接线" }
+        WindowCapture.clearFailure(id)
+        return WindowCapture.awaitFrame { target.captureWindow(id, it) }
+            ?: error(WindowCapture.takeFailure(id) ?: "窗口 $id 无法截图，请检查窗口和显示会话")
+    }
+
+    /** Raw pixels of the original window screenshot. Call off the main thread. */
+    fun tapScreenshot(
+        windowId: Int, x: Int, y: Int, screenshotWidth: Int, screenshotHeight: Int,
+    ): ShellCommandResult {
+        if (windowId <= 0) return ShellCommandResult(false, "请选择可点击的应用窗口")
+        if (x !in 0 until screenshotWidth || y !in 0 until screenshotHeight) {
+            return ShellCommandResult(false, "点击坐标超出截图范围")
+        }
+        return windowAction(windowId, "screenshot_tap", JSONObject()
+            .put("x", x).put("y", y)
+            .put("screenshot_width", screenshotWidth).put("screenshot_height", screenshotHeight))
+    }
 
     fun screenshotWindow(windowId: Int, path: String): ShellCommandResult {
         val target = host ?: return ShellCommandResult(false, "错误：窗口宿主未接线")

@@ -32,6 +32,7 @@ internal class HegimiSiwcTurn(
         if (config.model.isBlank() || config.accountId != account.activeAccountId())
             return result(error = "请先从当前 ChatGPT 账号刷新并选择模型。")
         var input = JSONArray()
+        val transientFrames = mutableListOf<JSONObject>()
         history.filter { it.role == "user" || it.role == "assistant" }.forEach { item ->
             input.put(message(item.role, item.text, if (config.imageInput && item.role == "user") item.images else emptyList()))
         }
@@ -66,6 +67,8 @@ internal class HegimiSiwcTurn(
                     .put("description", responseSpec.getJSONObject("namespace").getString("description"))
                     .put("tools", tools)))
                 val response = HegimiRetry.request(emit) { forward -> execute(request, forward) }
+                transientFrames.forEach { it.put("content", "已查看上一批窗口画面") }
+                transientFrames.clear()
                 if (imageInspection) record(AgentEngine.Step("image_views", "查看了 ${images.size} 张图片", images = images))
                 account.clearResponseError()
                 response.optJSONObject("usage")?.let { usage ->
@@ -117,6 +120,12 @@ internal class HegimiSiwcTurn(
                     record(AgentEngine.Step("tool_result", value, call.name, callId = call.id))
                     input.put(JSONObject().put("type", "function_call_output").put("namespace", namespace.takeUnless { codex })
                         .put("call_id", call.id).put("output", value))
+                    val frames = HegimiWindowVision.frames(call.name, value, config, extensions)
+                    if (frames.isNotEmpty()) {
+                        val pictures = message("user", "目标窗口的最新画面", frames)
+                        transientFrames.add(pictures)
+                        input.put(pictures)
+                    }
                     if (call.images.isNotEmpty()) {
                         record(AgentEngine.Step("image_views", "查看了 " + call.images.size + " 张图片", images = call.images))
                         input.put(message("user", "以下是刚才请求查看的图片。", call.images))

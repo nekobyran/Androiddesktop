@@ -543,7 +543,11 @@ internal fun MainActivity.DesktopHost.runWindowAutomation(id: Int, action: Strin
         val embedded = embeddedSessions[id]
         val minimized = id in minimizedWindowIds
         val frozen = windowFreezeController.isFrozen(id)
-        if (operation == "observe") {
+        val displayCapture = embedded != null && (!workspaceStarted || !frame.isShown ||
+            minimized || windowFreezeController.frozenBitmap(id) != null)
+        if (operation == "screenshot_tap") {
+            DesktopWindowAutomation.tapScreenshot(frame, embedded, displayCapture, args, done)
+        } else if (operation == "observe") {
             val state = JSONObject()
                 .put("window_id", id)
                 .put("package", windowApps[id]?.packageName.orEmpty())
@@ -558,6 +562,13 @@ internal fun MainActivity.DesktopHost.runWindowAutomation(id: Int, action: Strin
                 done(DesktopWindowAutomation.observe(frame, state))
                 return
             }
+            if (!displayCapture) {
+                val origin = IntArray(2).also(frame::getLocationInWindow)
+                val surface = IntArray(2).also(embedded::getLocationInWindow)
+                state.put("surface_x", surface[0] - origin[0]).put("surface_y", surface[1] - origin[1])
+                    .put("surface_width", embedded.width).put("surface_height", embedded.height)
+            }
+            state.put("display_capture", displayCapture)
             embedded.observeAutomation { result ->
                 val observation = runCatching { JSONObject(result.output) }.getOrNull()
                 if (observation == null) {

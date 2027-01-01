@@ -1780,7 +1780,7 @@ class NekoAgentPanel(
                         runOnUi { if (!disposed && token == session.turnToken) streamDelta(session, token, step.text) }
                         return@ask
                     }
-                    val savedImages = if (step.role == "image_views") runCatching { imageViews.save(session.id, step.images) } else null
+                    val savedImages = if (step.role == "image_views") runCatching { imageViews.save(session.id, step.images.filterNot { it.temporary }) } else null
                     if (step.role == "assistant") lastAssistant = step.text
                     val start = workspace.startRecord(session.id,step)
                     runOnUi {
@@ -2465,6 +2465,9 @@ class NekoAgentPanel(
     ) : AgentEngine.ExtensionTools {
         private val search = HegimiToolSearch()
         private val computerLink = HegimiComputerLink()
+        private val vision = HegimiWindowVision(bus) {
+            !takenOver && !disposed && owner?.isInterrupted != true && exposed(HegimiWindowVision.NAME)
+        }
         private val control = HegimiTurnControls()
         override fun controls() = control
         private val installs = HegimiPluginRequests(marketRepository,pluginStore,questions,::runPluginTransaction)
@@ -2476,7 +2479,7 @@ class NekoAgentPanel(
             officialPluginPrefs.getBoolean(id, false) && actions.mode(sessionId) == "execute"
         private val projectRoots = sessions.firstOrNull { it.id == sessionId }?.let { projects.roots(it.projectId) }.orEmpty()
         override fun recallImage(id: String): AgentEngine.ImageView? {
-            val attachment = availableImages[id] ?: return computerLink.image(id)
+            val attachment = availableImages[id] ?: return vision.image(id) ?: computerLink.image(id)
             return imageViews.load(sessionId, listOf(attachment), allowMissing = true).singleOrNull()
         }
 
@@ -2495,6 +2498,9 @@ class NekoAgentPanel(
             val approval = if (name == "settings_apply" || name == HegimiSettingOwners.WRITE) settingsPages.approval(args) else args
             if (name == HegimiComputerLink.NAME) return canRun()
             if (!canRun() || !actions.policy.authorize(sessionId, name, approval) || !canRun()) return false
+            if (name == HegimiWindowVision.NAME && listOf("computer_action", "window_screenshot").any {
+                    actions.policy.rule(it) == "ask" && !actions.policy.authorize(sessionId, it, args)
+                }) return false
             if (name == "exec_command" || name == "write_stdin") HegimiUnifiedExec.bind(sessionId, owner)
             if (name == "wait" || name == "delay") {
                 HegimiWaitTools.bindTasks(owner ?: Thread.currentThread()) { id ->
@@ -2529,6 +2535,8 @@ class NekoAgentPanel(
                 !contributions.enabled(HegimiSettingsPages.ID) -> "桌面设置插件已停用"
             name in HegimiIdeTools.names && (!contributions.enabled(HegimiIdeTools.ID) ||
                 !contributions.enabled("official-terminal")) -> "内置 IDE 或终端插件已停用"
+            name == HegimiWindowVision.NAME && (webSource != null || !contributions.enabled("official-desktop") ||
+                !nativeEnabled("computer_action") || !nativeEnabled("window_screenshot")) -> "需要本地会话、窗口操作和截图权限"
             name == HegimiComputerLink.NAME && (!contributions.enabled("official-desktop") || !contributions.enabled(HegimiActionPlugins.ACCESS) || webSource != null) -> "电脑联接需要桌面与审批插件及本地会话"
             name == HegimiBrowserTools.NAME && (!contributions.enabled(HegimiWorkspacePlugins.BROWSER) ||
                 !contributions.enabled(HegimiSidebar.PLUGIN) || activeId != sessionId) -> "当前对话的浏览器不可用"
@@ -2572,6 +2580,7 @@ class NekoAgentPanel(
                 availableImages.isNotEmpty() && actions.policy.rule("view_images") == "allow" && nativeEnabled("view_images"))
             all.put(HegimiBrowserTools.definition())
             all.put(HegimiComputerLink.definition())
+            all.put(HegimiWindowVision.definition())
             fileTools.definitions(all)
             goals.definitions(all)
             val files = codexFiles.definitions()
@@ -2735,6 +2744,7 @@ class NekoAgentPanel(
                 owner ?: return "错误：本轮已结束",::authorize,::exposed)
             if (name in HegimiTurnControls.names) return invokeControl(name,args)
             if (name == HegimiToolSearch.NAME) return search.invoke(args, definitions())
+            if (name == HegimiWindowVision.NAME) return vision.invoke(args)
             if (name == HegimiComputerLink.NAME) return computerLink.invoke(args) { request ->
                 actions.policy.authorize(sessionId, name, request, explicit = true) && exposed(name) && !takenOver && !disposed
             }
