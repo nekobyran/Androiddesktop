@@ -166,13 +166,25 @@ dialog.skill-details { width:min(750px,94%); max-height:94dvh; padding:24px; }
 .settings-page .pref-switch::before { width:12px; height:12px; top:6px; left:6px; }
 .settings-page .pref-switch[aria-checked=true]::before { width:18px; height:18px; top:3px; transform:translateX(12px); }
 .settings-page .settings-row .small { min-height:36px; border-radius:18px; padding:6px 14px; }
-@media(max-width:680px) {
-  .settings-page { grid-template-columns:1fr; }
-  .settings-page[data-detail] .settings-nav,.settings-page:not([data-detail]) .settings-body { display:none; }
-  .settings-page .settings-up { display:flex; width:40px; min-height:40px; justify-content:center; }
-  .settings-page .settings-body { padding:16px; }
-  .settings-page .settings-row:not(.wallpaper-row):has(> select) { padding-block:10px; }
-}
+.settings-page[data-compact] { grid-template-columns:minmax(0,1fr); }
+.settings-page[data-compact][data-detail] .settings-nav,
+.settings-page[data-compact]:not([data-detail]) .settings-body { display:none; }
+.settings-page[data-compact] .settings-up { display:flex; width:40px; min-height:40px; justify-content:center; }
+.settings-page[data-compact] .settings-body { padding:16px; }
+.settings-page[data-compact] .settings-row:not(.wallpaper-row):has(> select) { padding-block:10px; }
+.settings-page > :is(.settings-nav,.settings-body) { min-height:0; min-width:0; overscroll-behavior:contain; }
+.settings-page[data-tight] :is(.settings-nav,.settings-body) { padding:10px; }
+.settings-page[data-tight] :is(.settings-row,.skill-line) { flex-wrap:wrap; gap:8px; }
+.settings-page[data-tight] .settings-row { padding:10px 12px; }
+.settings-page[data-tight] .settings-heading { margin-bottom:10px; }
+.settings-page[data-tight] .skill-tabs { margin:14px 0; }
+.settings-page[data-tight] .settings-row-label { overflow-wrap:anywhere; flex-basis:130px; }
+.session-directory > section.project-dialog { width:100%; padding:12px 8px; min-width:0; }
+.session-directory .project-folders { max-height:none; padding:10px; }
+.session-directory .project-heading { flex-wrap:wrap; }
+.session-directory .project-name input { width:100%; min-width:0; }
+.session-directory .project-dialog h2 { font-size:16px; }
+.session-item { transform-origin:left center; }
 
 .session-item { position:relative; }
 .session-actions { display:flex; align-items:center; position:absolute; right:5px; top:50%; transform:translateY(-50%); opacity:0; pointer-events:none; }

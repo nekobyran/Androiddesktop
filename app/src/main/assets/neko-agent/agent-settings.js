@@ -30,6 +30,7 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
   function close() {
     if (!active) return;
     const previous = active.previous;
+    active.unwatch();
     active.shell.remove();
     active=null;
     paintPage=()=>{};
@@ -86,7 +87,7 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
         selectPage, provider,
       }, id, body);
     }
-    if (id === "skills") return actions.renderSkills(body);
+    if (id === "skills") return actions.renderSkills(body, provider);
     if (id === "personalization") return actions.profilePage(body);
     if (id === "memory") {
       const zone=make("section","memory-pane");
@@ -131,6 +132,7 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
   function open(initial = "models", provider) {
     if (!getState()) return;
     const previous=active?.previous || document.activeElement;
+    active?.unwatch();
     active?.shell.remove();
     const workbench=document.getElementById("workbench");
     const dialog=document.getElementById("dialog");
@@ -154,12 +156,27 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     const tabs = [];
     let selectedId = "";
     function goBack() {
-      if (shell.hasAttribute("data-detail") && matchMedia("(max-width: 680px)").matches) {
+      if (shell.hasAttribute("data-detail") && shell.hasAttribute("data-compact")) {
         shell.removeAttribute("data-detail");
         nav.querySelector('[aria-current=page]')?.focus();
       } else close();
     }
-    active={shell,previous,back:goBack};
+    const viewport=window.visualViewport;
+    function fitSettings() {
+      const width=Math.floor(Math.min(innerWidth,viewport?.width || innerWidth));
+      const height=Math.floor(Math.min(innerHeight,viewport?.height || innerHeight));
+      if (!width || !height) return;
+      shell.style.width=width+"px";
+      shell.style.height=height+"px";
+      shell.toggleAttribute("data-compact",width<=680);
+      shell.toggleAttribute("data-tight",width<=440 || height<=420);
+    }
+    window.addEventListener("resize",fitSettings);
+    viewport?.addEventListener("resize",fitSettings);
+    active={shell,previous,back:goBack,unwatch(){
+      window.removeEventListener("resize",fitSettings);
+      viewport?.removeEventListener("resize",fitSettings);
+    }};
     function selectPage(item, provider) {
       shell.setAttribute("data-detail","");
       if (selectedId === item.id && !provider) return;
@@ -220,8 +237,9 @@ export function installAgentSettings({ make, icon, button, field, inputField, sh
     selectPage(tabs.find(({ item }) => item.id === initial)?.item || tabs[0].item, provider);
     if (initial==="general") shell.removeAttribute("data-detail");
     document.body.append(shell);
+    fitSettings();
     revealPage(shell);
-    back.focus({preventScroll:true});
+    (back.getClientRects().length ? back : body.querySelector(".settings-up"))?.focus({preventScroll:true});
   }
 
   return { open, close, get visible() { return !!active; }, update: (next, previous) => paintPage(next, previous) };

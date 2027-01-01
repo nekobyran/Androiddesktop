@@ -514,7 +514,7 @@ function receiveImageView(event) {
   }
 }
 
-function renderMessages(session) {
+function renderMessages(session, created) {
   const transcript = $("transcript");
   const container = $("messages");
   const sourceMessages = session?.messages || [];
@@ -538,7 +538,7 @@ function renderMessages(session) {
   });
   const nextId = String(session?.id || "");
   const switched = renderedSession !== nextId;
-  const animateSwitch = switched && !!renderedSession;
+  const animateSwitch = !created && switched && !!renderedSession;
   const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
   if (switched) {
     if (dialogKind === "viewed-image") $("dialog").close();
@@ -603,7 +603,7 @@ function switchConversation(id) {
   }
   leaving?.cancel();
   const root=document.documentElement;
-  if (root.dataset.prefMotion!=="reduce" && !root.hasAttribute("data-reduced-motion") &&
+  if (id && root.dataset.prefMotion!=="reduce" && !root.hasAttribute("data-reduced-motion") &&
       !matchMedia("(prefers-reduced-motion:reduce)").matches) {
     leaving=$("message-column").animate([{opacity:1},{opacity:.15,offset:.40},{opacity:1}],{duration:210});
   }
@@ -611,9 +611,29 @@ function switchConversation(id) {
   else send("new-session");
 }
 
-const projectList = installProjects({ confirmAction,renderSessions,$,button,icon,make,send,getState:()=>state,
-  closeSidebar:()=>{ if (drawerMode() && sidebarOpen) toggleSidebar(); }
-});
+const projectList = installProjects({ confirmAction,renderSessions,$,button,icon,make,send,getState:()=>state });
+
+function revealNewSession(id) {
+  const row = $("session-list").querySelector(".session-row[aria-current=true]");
+  const item = row?.closest(".session-item") || row;
+  const root = document.documentElement;
+  const finish = () => {
+    if (state.sessionId === id && drawerMode() && sidebarOpen) toggleSidebar();
+  };
+  if (!item?.getClientRects().length || root.dataset.prefMotion==="reduce" ||
+      root.hasAttribute("data-reduced-motion") || matchMedia("(prefers-reduced-motion:reduce)").matches) {
+    finish();
+    return;
+  }
+  item.scrollIntoView({block:"nearest",inline:"nearest"});
+  const pop = item.animate([
+    {opacity:0,transform:"translateY(-5px) scale(.94)"},
+    {opacity:1,transform:"translateY(0) scale(1.012)",offset:.72},
+    {opacity:1,transform:"none"}
+  ],{duration:210,easing:"cubic-bezier(.2,0,0,1)"});
+  pop.onfinish = finish;
+  pop.oncancel = finish;
+}
 
 function renderSessions() {
   const search = $("search").value.toLocaleLowerCase().trim();
@@ -697,9 +717,16 @@ function update(next) {
   $("title").textContent = session?.title || "新聊天";
   modelPicker.update(next, prev);
   updateContextRing(next.contextUsage);
+  const created = !!prev && !!session && !session.subagent && !session.messages?.length &&
+    !prev.sessions.some(item => item.id === session.id);
+  if (created) {
+    $("search").value = "";
+    projectList.reveal(session.projectId || "default");
+  }
   renderSessions();
+  if (created) revealNewSession(session.id);
   agentWorkspace.update(next);
-  renderMessages(session);
+  renderMessages(session, created);
   const summary = $("running-summary");
   const report = runningSummary(next, session);
   summary.hidden = !report;
@@ -732,12 +759,8 @@ function showSkills() {
   pageUpdate = renderSkills();
 }
 
-function renderSkills(body) {
-  if (!pagePluginEnabled({id:"official-skills"})) {
-    body.append(make("p","muted","请在插件管理中启用技能库"));
-    return ()=>{};
-  }
-  return skillsPage({make,button,icon,send,getState:()=>state,showDialog,showPlugins,
+function renderSkills(body, initialTab) {
+  return skillsPage({make,button,icon,send,getState:()=>state,showDialog,showPlugins,initialTab,
     showTools,showPlugin,editMcp,openSettings:id=>agentSettings.open(id),showMcp,showPluginMarket,editSkill,confirmAction,fill,body,backToChat:()=>agentSettings.close()});
 }
 
@@ -1364,14 +1387,18 @@ function callPlugin(event) {
   if (instance.ready) instance.port.postMessage(request);
 }
 
-const panels = { skills: showSkills, config: showConfig, context: () => agentSettings.open("context"), plugins: showPlugins, tools: showTools };
+const panels = {
+  config:showConfig, context:()=>agentSettings.open("context"),
+  skills:()=>agentSettings.open("skills","skills"),
+  plugins:()=>agentSettings.open("skills","plugins"),
+  tools:()=>agentSettings.open("skills","tools"),
+};
 document.addEventListener("click", (event) => {
   const target = event.target.closest("button");
   if (!target) return;
   if (target.dataset.open) panels[target.dataset.open]();
   if (target.dataset.fill) fill(target.dataset.fill);
   if (target.dataset.action === "new-session") {
-    if (drawerMode() && sidebarOpen) toggleSidebar();
     switchConversation();
   } else if (target.dataset.action) send(target.dataset.action);
 });

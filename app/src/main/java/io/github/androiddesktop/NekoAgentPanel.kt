@@ -2731,9 +2731,9 @@ class NekoAgentPanel(
             if (pageReady && webView.width > 0) {
                 postEvent(JSONObject().put("event", "display-profile")
                     .put("displayMode", profile.mode.name)
-                    .put("widthPx", (profile.widthDp * density).roundToInt())
-                    .put("heightPx", (profile.heightDp * density).roundToInt())
-                    .put("widthDp", profile.widthDp).put("heightDp", profile.heightDp)
+                    .put("widthPx", webView.width).put("heightPx", webView.height)
+                    .put("widthDp", (webView.width / density).roundToInt())
+                    .put("heightDp", (webView.height / density).roundToInt())
                     .put("density", density).put("fontScale", profile.fontScale)
                     .put("reducedMotion", AppMotion.reducedMotion(context)))
             }
