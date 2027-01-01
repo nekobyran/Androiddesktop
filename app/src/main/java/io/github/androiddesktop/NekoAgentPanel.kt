@@ -241,6 +241,7 @@ class NekoAgentPanel(
         webView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) refreshDisplayProfile()
         }
+        backdrop.sync(contributions.enabled("official-preferences"))
         loadSessions()
         providers.sync()
         configureWebView()

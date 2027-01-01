@@ -75,11 +75,13 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
         val overlay = object : FrameLayout(activity) {
             override fun onConfigurationChanged(newConfig: Configuration) {
                 super.onConfigurationChanged(newConfig)
+                webView?.let(::applyPageScale)
                 publishState()
             }
         }
         val page = WebView(activity)
         page.settings.apply {
+            useWideViewPort = true
             javaScriptEnabled = true
             domStorageEnabled = false
             allowFileAccess = false
@@ -93,7 +95,10 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
         page.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) = closePort()
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (url == MAIN_URL && webView === view) bindPort()
+                if (url == MAIN_URL && webView === view) {
+                    applyPageScale(page)
+                    bindPort()
+                }
             }
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val target = request ?: return true
@@ -137,6 +142,9 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
                 },
                 FrameLayout.LayoutParams(-1, -1),
             )
+        }
+        page.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) applyPageScale(page)
         }
         page.setBackgroundColor(Color.TRANSPARENT)
         overlay.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
@@ -288,6 +296,11 @@ internal class DesktopOnboardingOverlay(private val host: DesktopOnboardingHost)
             .put("safeInsets", JSONObject().put("top", dp(insets?.top ?: 0)).put("right", dp(insets?.right ?: 0))
                 .put("bottom", dp(insets?.bottom ?: 0)).put("left", dp(insets?.left ?: 0)))
             .put("permissions", host.onboardingPermissionState())
+    }
+
+    private fun applyPageScale(page: WebView) {
+        val profile = GlobalUiScale.profile(page.context.applicationContext)
+        GlobalUiScale.applyDisplayProfileToWebView(page, profile, GlobalUiScale.viewportWidthCss(profile, page.width), pinScale = true)
     }
 
     private fun publishState() {

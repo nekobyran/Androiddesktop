@@ -220,7 +220,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 val targetPackage = window.app.packageName.trim()
         if (isSettingsApp(window.app)) {
             surface.background.alpha = 0
-            val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, windowLayer, window.id) {
+            val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, window.id) {
                 settingsPanels.containsKey(it)
             }
             val panel = DesktopSettingsPanel(
@@ -842,6 +842,7 @@ private fun MainActivity.DesktopHost.setMobileHostedFullscreen(id: Int, frame: B
                 if (!frame.fullscreen) mobileHostedRestoreBounds[id] = frame.currentBounds()
             }
             frame.setMobileFullscreenMode(true)
+            frame.applyMobileInsets(desktopSafeInsets)
             frame.setFullscreenState(true)
             if (windowLayer.width > 0 && windowLayer.height > 0) {
                 frame.applyWindowBounds(Rect(0, 0, windowLayer.width, windowLayer.height), notify = false)

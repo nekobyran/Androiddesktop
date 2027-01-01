@@ -178,6 +178,13 @@ public final class ShizukuActivation {
         }
     }
 
+    /** Reuse the desktop's existing grant without starting any permission UI. */
+    public boolean connectAuthorizedDesktop() {
+        State current = state();
+        return current == State.CONNECTING ||
+                ((current == State.READY || current == State.FAILED) && start(false));
+    }
+
     public boolean activateAutomatically() {
         return preferences.getBoolean("auto", true) && state() == State.READY && start(false);
     }

@@ -143,7 +143,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 topMargin = dp(desktopLayerVerticalMarginDp)
                 bottomMargin = dp(desktopLayerVerticalMarginDp)
             })
-                                    desktopItemLayer = FrameLayout(this).apply {
+            desktopItemLayer = BlurTarget(this).apply {
                 clipChildren = false
                 clipToPadding = false
                 addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
@@ -580,7 +580,9 @@ internal fun MainActivity.DesktopHost.showDesktopFileError(error: Throwable) {
 internal fun MainActivity.DesktopHost.applyShellContentInsets() {
     with(hostActivity) {
         if (isShellContentInitialized) {
-            val immersive = fullscreenFront && customization.displayMode == DesktopDisplayMode.Desktop
+            // A hosted mobile frame paints under the bars. Only its controls need safe insets.
+            val immersive = fullscreenFront
+            columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyMobileInsets(desktopSafeInsets) }
             val edgeToEdge = fullscreenFront || customization.displayMode == DesktopDisplayMode.Android
             val horizontal = if (edgeToEdge) 0 else dp(layoutMetrics.outerHorizontalDp)
             val vertical = if (edgeToEdge) 0 else dp(layoutMetrics.outerVerticalDp)
@@ -940,6 +942,7 @@ internal fun MainActivity.DesktopHost.applyUiDisplayProfile(profile: GlobalUiSca
         appliedShellConfiguration = Configuration(resources.configuration)
         layoutMetricsCache = AdaptiveDesktopMetrics.from(this)
         embeddedSessions.values.forEach { it.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
+        browserPanels.values.toList().forEach { it.updateDisplayProfile(profile) }
         webAppPanels.values.toList().forEach { it.updateDisplayProfile(profile) }
         if (densityChanged || fontScaleChanged) officePanels.values.forEach { it.refreshDisplayProfile() }
         if (densityChanged || fontScaleChanged) agentPanels.values.forEach { it.refreshDisplayProfile() }
