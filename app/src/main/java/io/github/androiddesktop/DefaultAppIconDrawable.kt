@@ -50,7 +50,7 @@ class DefaultAppIconDrawable(
         val colorA = Color.HSVToColor(floatArrayOf(hue, 0.46f, 0.92f))
         val colorB = Color.HSVToColor(floatArrayOf((hue + 42f) % 360f, 0.72f, 0.54f))
         val rect = RectF(b.left + width * 0.08f, b.top + height * 0.08f, b.right - width * 0.08f, b.bottom - height * 0.08f)
-        val radius = size * 0.24f
+        val radius = min(rect.width(), rect.height()) / 2f
 
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, colorA, colorB, Shader.TileMode.CLAMP)
@@ -58,7 +58,7 @@ class DefaultAppIconDrawable(
         paint.shader = null
 
         paint.color = Color.argb(72, 255, 255, 255)
-        canvas.drawCircle(rect.right - size * 0.22f, rect.top + size * 0.24f, size * 0.2f, paint)
+        canvas.drawCircle(rect.right - size * 0.22f, rect.top + min(rect.width(), rect.height()) / 2f, size * 0.2f, paint)
         paint.color = Color.argb(42, 0, 0, 0)
         canvas.drawRoundRect(RectF(rect.left, rect.centerY(), rect.right, rect.bottom), radius, radius, paint)
 

@@ -90,11 +90,9 @@ internal object DmsPanelCards {
     const val SliderThumbWidthDp = 3
     const val SliderThumbHeightDp = 39
 
-    /** 卡片圆角（SettingsData.cornerRadius 默认 12）。 */
-    const val CornerRadiusDp = 12
+    /** 控制中心连续面板。 */
+    const val CornerRadiusDp = DesktopShape.RADIUS_DP
 
-    /** 未激活磁贴半径增量（ActionTile: cornerRadius + 4）。 */
-    const val InactiveRadiusExtraDp = 4
 
     /** 日历日期圆直径。 */
     const val CalendarCellDp = 30
@@ -204,7 +202,7 @@ internal object DmsPanelCards {
                     // DankActionButton：36dp、20dp 图标、透明底、圆角 12 状态层。
                     dmsIconButton(
                         context, action.iconRes, action.description, 36, 20,
-                        Material3Tokens.OnSurface, rippleRadiusDp = CornerRadiusDp, onClick = action.onClick,
+                        Material3Tokens.OnSurface, rippleRadiusDp = 18, onClick = action.onClick,
                     ),
                     LinearLayout.LayoutParams(dmsDp(context, 36), dmsDp(context, 36)).apply {
                         // actionButtonsRow.spacing = spacingXS(4)。
@@ -234,7 +232,7 @@ internal object DmsPanelCards {
         active: Boolean = false,
         onClick: () -> Unit = {},
     ): View {
-        val radiusPx = dmsDp(context, CornerRadiusDp + if (active) 0 else InactiveRadiusExtraDp).toFloat()
+        val radiusPx = dmsDp(context, TileHeightDp / 2).toFloat()
         // controlCenterTileColorMode 默认 "primary"：active 底=primary、文字=primaryText；
         // inactive 底=ccPillInactiveBg(nestedSurface)，两者都带 outlineMedium 描边。
         val fill = if (active) Material3Tokens.Primary else Material3Tokens.SurfaceContainerHigh
@@ -573,7 +571,7 @@ internal object DmsPanelCards {
             ).apply { topMargin = dmsDp(context, 8) })
         }
 
-    /** DMS 卡片底：12dp 圆角、表面容器高、12% 浓度描边。 */
+    /** DMS 卡片底使用小圆角和表面容器高、12% 浓度描边。 */
     internal fun cardBackground(context: Context): GradientDrawable = dmsRoundedSurface(
         Material3Tokens.SurfaceContainerHigh,
         dmsDp(context, CornerRadiusDp).toFloat(),

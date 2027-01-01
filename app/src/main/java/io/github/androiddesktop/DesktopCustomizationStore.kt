@@ -302,7 +302,7 @@ data class DesktopCustomization(
     val dockIdleDelayMs: Int = 600,
     val dockPreviewWidthDp: Int = 200,
     val dockPreviewHeightDp: Int = 124,
-    val dockPreviewRadiusDp: Int = 14,
+    val dockPreviewRadiusDp: Int = 2,
     val dockPreviewAnimationMs: Int = 180,
     val dockMinimizeToDock: Boolean = true,
     val dockMinimizeAnimationEnabled: Boolean = true,
@@ -316,7 +316,7 @@ data class DesktopCustomization(
 
         val finderEnabled: Boolean = true,
                 val finderHeightDp: Int = 56,
-    val finderCornerRadiusDp: Int = 12,
+    val finderCornerRadiusDp: Int = 32,
     val finderConnectedRadiusDp: Int = 23,
     val finderSectionGapDp: Int = 4,
     val finderSideInsetDp: Int = 12,
@@ -436,7 +436,7 @@ class DesktopCustomizationStore(context: Context) {
         surfaces = DesktopCustomization.Default.surfaces.run {
             PanelAppearance(
                 prefs.getInt("surface_contrast", contrast),
-                prefs.getInt("surface_roundness", roundness),
+                prefs.getInt("surface_roundness", roundness).coerceIn(0, 100),
                 prefs.getBoolean("surface_borders", borders),
                 prefs.getInt("surface_border_opacity", borderOpacity),
                 prefs.getInt("surface_background_opacity", backgroundOpacity).coerceIn(0, 100),

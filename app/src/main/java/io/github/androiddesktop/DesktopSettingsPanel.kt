@@ -477,8 +477,8 @@ class DesktopSettingsPanel(
             },
             KotlinDesignActionMenu.Item(2, ui("选择纯色"), iconRes = R.drawable.ic_palette_24) {
                 val grid = GridLayout(context).apply { columnCount = 4 }
-                val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
-                    .setTitle(ui("封面颜色")).setView(grid).setNegativeButton(ui("取消"), null).create()
+                val dialog = AppWindowDialog(context)
+                    .setTitle(ui("封面颜色")).setView(grid).setNegativeButton(ui("取消"), null)
                 MONET_SEEDS.forEach { seed ->
                     val color = ImageView(context).apply {
                         contentDescription = formatSeed(seed)
@@ -521,7 +521,7 @@ class DesktopSettingsPanel(
             setSingleLine(true)
             setText(profilePrefs.getString("name", ui("用户")))
         }
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+        AppWindowDialog(context)
             .setTitle(ui("编辑用户名"))
             .setView(input)
             .setNegativeButton(ui("取消"), null)
@@ -1045,7 +1045,7 @@ class DesktopSettingsPanel(
         addView(sliderRow(ui("前景层对比度"), style.contrast, 5, 100, "%", defaults.contrast, step = 5,
             preview = { preview(state.surfaces.copy(contrast = it)) }
         ) { commit { copy(contrast = it) } })
-        addView(sliderRow(ui("圆角程度"), style.roundness, 0, 200, "%", defaults.roundness, step = 10,
+        addView(sliderRow(ui("圆角程度"), style.roundness, 0, 100, "%", defaults.roundness, step = 10,
             zeroLabel = ui("直角"), preview = { preview(state.surfaces.copy(roundness = it)) }
         ) { commit { copy(roundness = it) } })
         val opacity = sliderRow(ui("边框不透明度"), style.borderOpacity, 0, 100, "%", defaults.borderOpacity, step = 5,
@@ -1539,7 +1539,7 @@ class DesktopSettingsPanel(
     }
 
     private fun offerRadioSettings(title: String, reason: String, settingsAction: String) {
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+        AppWindowDialog(context)
             .setTitle(title).setMessage(reason)
             .setNegativeButton(ui("取消"), null)
             .setPositiveButton(ui("打开系统设置")) { _, _ ->
@@ -2332,7 +2332,7 @@ class DesktopSettingsPanel(
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(56)
                 addView(MaterialCardView(context).apply {
-                    radius = dp(22).toFloat()
+                    radius = dp(2).toFloat()
                     cardElevation = 0f
                     setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
                     addView(ImageView(context).apply {
@@ -2391,7 +2391,7 @@ class DesktopSettingsPanel(
                 clipToOutline = true
                 outlineProvider = object : android.view.ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: android.graphics.Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(6).toFloat())
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(2).toFloat())
                     }
                 }
             }, LayoutParams(dp(48), dp(48)))
@@ -2481,7 +2481,7 @@ class DesktopSettingsPanel(
                     setTextIsSelectable(true)
                 }
                 val scroll = ScrollView(context).apply { addView(body) }
-                com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+                AppWindowDialog(context)
                     .setTitle(if (remote != null) ui("API 文档") else ui("API 文档（离线）"))
                     .setView(scroll).setPositiveButton(ui("关闭"), null).show()
             }
@@ -2621,7 +2621,7 @@ class DesktopSettingsPanel(
         candidates.forEachIndexed { index, id ->
             val selected = id in selectedIds
             val card = MaterialCardView(context).apply {
-                radius = dp(18).toFloat()
+                radius = dp(2).toFloat()
                 strokeWidth = dp(if (selected) 3 else 1)
                 strokeColor = if (selected) {
                     themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)

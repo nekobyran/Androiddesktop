@@ -19,7 +19,7 @@ final class RailAppBadge extends FrameLayout {
     RailAppBadge(Context context){
         super(context);setClipChildren(false);
         icon=new ImageView(context);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setPadding(dp(1),dp(1),dp(1),dp(1));
-        GradientDrawable background=new GradientDrawable();background.setColor(0x2416181d);background.setCornerRadius(dp(12));background.setStroke(Math.max(1,dp(.5f)),0x14ffffff);icon.setBackground(background);icon.setClipToOutline(true);
+        GradientDrawable background=new GradientDrawable();background.setColor(0x2416181d);background.setCornerRadius(Float.MAX_VALUE);background.setStroke(Math.max(1,dp(.5f)),0x14ffffff);icon.setBackground(background);icon.setClipToOutline(true);
         addView(icon,new LayoutParams(-1,-1));
         count=new TextView(context);count.setTextSize(9);count.setTextColor(WorkbenchUi.ON_ACCENT);count.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));count.setGravity(Gravity.CENTER);
         GradientDrawable circle=new GradientDrawable();circle.setColor(WorkbenchUi.ACCENT);circle.setCornerRadius(dp(8));count.setBackground(circle);

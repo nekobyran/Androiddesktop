@@ -491,7 +491,7 @@ internal class DesktopLiveIsland(
         } else {
             val controller = requireNotNull(mediaController)
             val metadata = controller.metadata
-            icon.setImageDrawable(mediaArtwork(controller, compact = true))
+            icon.setImageDrawable(mediaArtwork(controller))
             title.text = mediaTitle(controller)
             val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf(String::isNotBlank)
             val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf(String::isNotBlank)
@@ -569,7 +569,7 @@ internal class DesktopLiveIsland(
             minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
-            cornerRadius = dp(12)
+            shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
             backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
             contentDescription = description
             layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
@@ -889,7 +889,7 @@ internal class DesktopLiveIsland(
         val metadata = controller.metadata
         val actions = controller.playbackState?.actions ?: 0L
         val duration = max(0L, metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L)
-        val artwork = mediaArtwork(controller, compact = false).let { source ->
+        val artwork = mediaArtwork(controller).let { source ->
             source.constantState?.newDrawable(activity.resources)?.mutate() ?: source.mutate()
         }
         return DmsDashMedia(
@@ -1043,15 +1043,14 @@ internal class DesktopLiveIsland(
             ?: appLabel(controller.packageName)
     }
 
-    private fun mediaArtwork(controller: MediaController, compact: Boolean, large: Boolean = false): Drawable {
+    private fun mediaArtwork(controller: MediaController): Drawable {
         val metadata = controller.metadata
         val bitmap = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         if (bitmap != null) {
             val drawable = RoundedBitmapDrawableFactory.create(activity.resources, bitmap)
-            drawable.isCircular = false
-            drawable.cornerRadius = if (large) dp(18).toFloat() else dp(if (compact) 7 else 10).toFloat()
+            drawable.isCircular = true
             drawable.setAntiAlias(true)
             return drawable
         }

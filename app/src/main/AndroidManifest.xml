@@ -61,6 +61,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
         <application
+        android:name=".DesktopApplication"
         android:usesCleartextTraffic="true"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/android_data_extraction_rules"

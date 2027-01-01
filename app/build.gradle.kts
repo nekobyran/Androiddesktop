@@ -19,7 +19,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = rootProject.extra["desktopVersionCode"] as Int
-        versionName = "1.0.6"
+        versionName = "1.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -168,11 +168,10 @@ abstract class GenerateFileTabResources : DefaultTask() {
         val theme = elements("TabView_themeresources.xaml").associateBy { it.getAttribute("x:Key") }
         fun metric(name: String, component: Int = 0) =
             theme.getValue("TabViewItem$name").textContent.trim().split(",")[component]
-        val corners = elements("CornerRadius_themeresources.xaml").associateBy { it.getAttribute("x:Key") }
         val add = bar.named("TabBarAddNewTabButton")
         val sizes = linkedMapOf(
-            "radius" to corners.getValue("OverlayCornerRadius").textContent.substringBefore(","),
-            "control_radius" to corners.getValue("ControlCornerRadius").textContent.substringBefore(","),
+            "radius" to "2",
+            "control_radius" to "999",
             "top" to bar.named("HorizontalTabView").getAttribute("Margin").split(",")[1],
             "add" to add.getAttribute("Width"),
             "plus" to (add.getElementsByTagName("FontIcon").item(0) as Element).getAttribute("FontSize"),

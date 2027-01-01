@@ -110,7 +110,7 @@ class RemoteExtendedDesktopActivity : Activity() {
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(132)).apply {
                     setMargins(dp(6), dp(6), dp(6), dp(6))
                 }
-                radius = dp(20).toFloat()
+                radius = dp(2).toFloat()
                 cardElevation = 0f
                 strokeWidth = 0
                 isClickable = true

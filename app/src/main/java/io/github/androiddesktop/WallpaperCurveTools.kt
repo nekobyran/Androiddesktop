@@ -128,7 +128,7 @@ internal class WallpaperCurveTools(
     private fun drawControls() {
         val p = progress[0]
         shape.side = ((72 - 22 * p) * density).toFloat()
-        shape.radius = minOf(shape.side / 2, ((18 + 7 * p) * density).toFloat())
+        shape.radius = shape.side / 2
         shape.invalidateSelf()
         val side = kotlin.math.ceil(shape.side).toInt()
         main.layoutParams.width = side

@@ -4,7 +4,7 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .act-warning > summary, .act-warning > summary svg { color: var(--error); }
-.act-filter { font: inherit; font-size: 12px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 18px; overflow-wrap: anywhere; }
+.act-filter { font: inherit; font-size: 12px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 2px; overflow-wrap: anywhere; }
 .act-filter:hover { background: var(--hover); }
 .act-dialog { width: min(430px, calc(100% - 24px)); }
 .act-body { padding: 18px; }
@@ -16,14 +16,14 @@
   align-items: center;
   gap: 12px;
   font-size: 14px;
-  border-radius: 14px;
+  border-radius: 2px;
 }
 .act-choice + .act-choice { margin-top: 3px; }
 .act-choice svg { width: 20px; height: 20px; flex: none; }
 .act-choice[aria-pressed="false"] svg { visibility: hidden; }
 .act-choice:hover, .act-entry summary:hover { background: var(--hover); }
 .act-bar, .act-tags { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
-.act-tags span { border-radius: 7px; padding: 4px 7px; font-size: 12px; }
+.act-tags span { border-radius: 999px; padding: 4px 7px; font-size: 12px; }
 .act-bar .act-field { min-width: min(115px, 100%); flex: 1; }
 .act-note { color: var(--muted); line-height: 1.55; font-size: 12px; margin: 6px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .act-body > .act-note { margin: 14px 6px 0; }
@@ -32,7 +32,7 @@
   min-width: 0;
   padding: 13px;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 2px;
   background: var(--panel);
   font-size: 13px;
   overflow-wrap: anywhere;
@@ -57,7 +57,7 @@
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 2px;
 }
 .act-editor .act-field { margin-top: 10px; }
 textarea.act-field { min-height: 116px; resize: vertical; line-height: 1.55; }
@@ -65,7 +65,7 @@ textarea.act-field { min-height: 116px; resize: vertical; line-height: 1.55; }
   margin: 8px 0;
   padding: 11px;
   max-height: 44vh;
-  border-radius: 10px;
+  border-radius: 2px;
   background: var(--surface);
   overflow: auto;
   font: 12px/1.6 monospace;

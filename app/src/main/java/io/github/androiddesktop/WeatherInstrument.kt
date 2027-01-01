@@ -88,7 +88,7 @@ internal class WeatherInstrument(context: Context, private val kind: Kind) : Lin
         paint.color = fill
         frame.set(0f, 0f, width.toFloat(), height.toFloat())
         if (height > width || kind == Kind.Sun || kind == Kind.Rain || kind == Kind.Humidity) {
-            canvas.drawRoundRect(frame, 26*density, 26*density, paint)
+            canvas.drawRoundRect(frame, 2*density, 2*density, paint)
             if (kind == Kind.Humidity && reading != null) {
                 val y = height * (1 - reading / 100f * fraction)
                 wave.rewind()
@@ -99,7 +99,7 @@ internal class WeatherInstrument(context: Context, private val kind: Kind) : Lin
                 wave.close()
                 canvas.save()
                 mask.rewind()
-                mask.addRoundRect(frame, 26*density, 26*density, Path.Direction.CW)
+                mask.addRoundRect(frame, 2*density, 2*density, Path.Direction.CW)
                 canvas.clipPath(mask)
                 paint.color = 0x48625985
                 canvas.drawPath(wave, paint)

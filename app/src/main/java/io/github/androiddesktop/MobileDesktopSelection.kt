@@ -516,7 +516,7 @@ class MobileDesktopSelection(
     private companion object {
         const val PAGE_SCALE = 0.90f
         const val MIN_PAGE_SCALE = 0.82f
-        const val PAGE_CORNER_DP = 28
+        const val PAGE_CORNER_DP = DesktopShape.RADIUS_DP
         const val PAGE_TINT_ALPHA = 48
     }
 

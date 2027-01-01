@@ -1,6 +1,5 @@
 package io.github.androiddesktop
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.view.Gravity
@@ -29,7 +28,7 @@ object KeymapEditorPanel {
             return
         }
         val names = candidates.map { it.label }.toTypedArray()
-        AlertDialog.Builder(context)
+        AppWindowDialog(context, platform = true)
             .setTitle("键位映射 · 选择应用")
             .setItems(names) { _, which -> showProfileEditor(context, candidates[which], onSaved) }
             .setNegativeButton("取消", null)
@@ -94,7 +93,7 @@ object KeymapEditorPanel {
             addView(actions)
         })
 
-        AlertDialog.Builder(context)
+        AppWindowDialog(context, platform = true)
             .setTitle("键位映射 · ${app.label}")
             .setView(root)
             .setPositiveButton("保存") { _, _ ->
@@ -151,7 +150,7 @@ object KeymapEditorPanel {
             })
             addView(sizeBar)
         }
-        AlertDialog.Builder(context)
+        AppWindowDialog(context, platform = true)
             .setTitle("调整位置")
             .setView(box)
             .setPositiveButton("确定") { _, _ ->

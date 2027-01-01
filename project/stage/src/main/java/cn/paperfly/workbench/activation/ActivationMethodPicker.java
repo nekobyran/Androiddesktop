@@ -80,7 +80,7 @@ final class ActivationMethodPicker extends LinearLayout {
             setPadding(dp(14), dp(12), dp(12), dp(12));
             setFocusable(true);
             setScreenReaderFocusable(true);
-            surface.setCornerRadius(dp(18));
+            surface.setCornerRadius(dp(2));
             setBackground(new RippleDrawable(ColorStateList.valueOf(0x28778090), surface, null));
             title = new TextView(context);
             title.setText(label);

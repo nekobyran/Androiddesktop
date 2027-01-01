@@ -88,6 +88,10 @@ function Initialize-PortableVisualStudio {
     $env:VCToolsInstallDir = "$($msvc.FullName)\"
     $env:VCToolsVersion = $msvc.Name
     $env:WindowsSdkDir = "$windowsSdkRoot\"
+    # MSBuild and ucrt.props otherwise rediscover the SDK through the registry.
+    $env:WindowsSdkDir_10 = $env:WindowsSdkDir
+    $env:UniversalCRTSdkDir_10 = $env:WindowsSdkDir
+    $env:UCRTContentRoot = $env:WindowsSdkDir
     $env:WindowsSDKVersion = "$($windowsSdk.Name)\"
     $env:WindowsTargetPlatformVersion = $windowsSdk.Name
     $env:UniversalCRTSdkDir = "$windowsSdkRoot\"

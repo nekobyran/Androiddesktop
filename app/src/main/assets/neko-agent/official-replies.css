@@ -12,9 +12,9 @@
 .reply-body li::marker { color: var(--accent); }
 .reply-body hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
 .reply-body blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; padding-inline-start: 13px; color: var(--muted); }
-.reply-body code { font: .93em/1.6 ui-monospace, Consolas, monospace; color: var(--accent); border-radius: 5px; background: var(--panel); padding: 2px 5px; }
+.reply-body code { font: .93em/1.6 ui-monospace, Consolas, monospace; color: var(--accent); border-radius: 2px; background: var(--panel); padding: 2px 5px; }
 .reply-body pre { margin: 10px 0; overflow: auto; max-height: 56vh; font-size: 13px; }
-.reply-snippet, .reply-table { margin: 12px 0; border-radius: 14px; border: 1px solid var(--border); }
+.reply-snippet, .reply-table { margin: 12px 0; border-radius: 2px; border: 1px solid var(--border); }
 .reply-snippet { overflow: hidden; background: var(--panel); }
 .reply-snippet pre { padding: 12px 14px; margin: 0; }
 .reply-snippet code { color: var(--text); font-size: 13px; padding: 0; white-space: pre; }
@@ -28,7 +28,7 @@
 .reply-code-bar span, .reply-actions small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reply-actions { margin-top: 8px; flex-wrap: wrap; }
 .reply-actions small { color: var(--activity); font-size: 11px; }
-.reply-action { padding: 6px 9px; border-radius: 14px; color: var(--muted); font-size: 12px; }
+.reply-action { padding: 6px 9px; border-radius: 999px; color: var(--muted); font-size: 12px; }
 .reply-action:hover { background: var(--hover); color: var(--text); }
 .reply-link { display: inline; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; padding: 0; overflow-wrap: anywhere; text-align: start; }
 
@@ -36,7 +36,7 @@
 .message.message-user { background: transparent; border: 0; box-shadow: none; font-weight: 600; }
 .message-assistant,.turn-progress:not(.turn-waiting) {
   width:fit-content; max-width:100%; box-sizing:border-box;
-  padding:10px 15px; border-radius:16px;
+  padding:10px 15px; border-radius:999px;
   background:color-mix(in srgb,var(--panel) 23%,transparent);
   backdrop-filter:var(--hegimi-glass); -webkit-backdrop-filter:var(--hegimi-glass);
 }

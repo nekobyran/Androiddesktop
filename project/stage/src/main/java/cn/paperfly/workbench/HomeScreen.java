@@ -558,12 +558,12 @@ final class HomeScreen extends ScrollView implements AutoCloseable {
                 ? new int[]{0xff262d38, 0xff1c212a, 0xff161a22}
                 : new int[]{0xff232933, 0xff191e26, 0xff13171d};
         GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
-        base.setCornerRadius(dp(radiusDp));
+        base.setCornerRadius(dp(radiusDp > 0 ? 2 : 0));
         base.setStroke(Math.max(1, dp(0.75f)), dark() ? 0x2effffff : 0x24ffffff);
 
         GradientDrawable glow = new GradientDrawable();
         glow.setShape(GradientDrawable.RECTANGLE);
-        glow.setCornerRadius(dp(radiusDp));
+        glow.setCornerRadius(dp(radiusDp > 0 ? 2 : 0));
         glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
         glow.setGradientCenter(0.92f, 0.08f);
         glow.setGradientRadius(dp(220));

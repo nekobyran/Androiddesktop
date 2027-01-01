@@ -274,16 +274,18 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 }
             }
 
-            val radius = scaled(DesktopShape.RADIUS_DP)
+            val radius = dockSurfaceThicknessPx() / 2
             val borderColor = ColorUtils.setAlphaComponent(
                 Material3Tokens.OutlineVariant,
                 (requestedAlpha * 0.34f).toInt().coerceIn(18, 112),
             )
             var effectiveSurfaceColor = surfaceColor
-            val liquid = if (blurEnabled) DesktopLiquidGlass.create(this, DesktopShape.RADIUS_DP) else null
+            val liquid = if (blurEnabled) DesktopLiquidGlass.create(this)?.apply {
+                cornerRadius = radius.toFloat()
+            } else null
             val dockSurface: FrameLayout = if (liquid != null) {
                 FrameLayout(this).apply {
-                    (liquid as? com.example.liquidglass.LiquidGlassView)?.backdropSource = target
+                    liquid.backdropSource = target
                     addView(liquid, FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -792,7 +794,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
         val size = dockMinimizedPreviewSize()
         val thumbHeight = size.height
         val thumbWidth = size.width
-        val radius = dp(9)
+        val radius = dp(2)
         val holder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -821,7 +823,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
                 setImageBitmap(dockSharedIconBitmap(app, badgeSize))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(6).toFloat()
+                    cornerRadius = dp(2).toFloat()
                     setColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 235))
                     setStroke(dp(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 140))
                 }

@@ -77,6 +77,8 @@ class DesktopMaterialDialogHandle internal constructor() {
         dismissAction?.invoke()
     }
 
+    internal fun actionButton(key: String): MaterialButton = actionButtons.getValue(key)
+
     fun setActionEnabled(key: String, enabled: Boolean) {
         actionButtons[key]?.isEnabled = enabled
     }
@@ -178,6 +180,9 @@ internal fun buildDesktopMaterialDialogContent(
             itemColumn.addView(MaterialButton(context).apply {
                 text = item.label
                 isAllCaps = false
+                shapeAppearanceModel = shapeAppearanceModel.withCornerSize(
+                    com.google.android.material.shape.RelativeCornerSize(0.5f)
+                )
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 minHeight = dp(48)
@@ -213,6 +218,9 @@ internal fun buildDesktopMaterialDialogContent(
             val button = MaterialButton(context).apply {
                 text = action.label
                 isAllCaps = false
+                shapeAppearanceModel = shapeAppearanceModel.withCornerSize(
+                    com.google.android.material.shape.RelativeCornerSize(0.5f)
+                )
                 isEnabled = action.enabled
                 minHeight = dp(48)
                 setTextColor(if (isPrimary) Material3Tokens.OnPrimaryContainer else Material3Tokens.Primary)
@@ -230,13 +238,16 @@ internal fun buildDesktopMaterialDialogContent(
                 if (index > 0) leftMargin = dp(8)
             })
         }
-        root.addView(actionRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        root.addView(android.widget.HorizontalScrollView(context).apply {
+            isFillViewport = true
+            addView(actionRow)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(12)
         })
     }
 
     spec.onKey?.let {
-        root.post { root.requestFocus() }
+        root.post { if (!root.hasFocus()) root.requestFocus() }
     }
     return root
 }

@@ -277,7 +277,7 @@ class WirelessDebugGuidePanel(
         pairingCodeLayout.apply {
             hint = "6 位配对码"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
+            setBoxCornerRadii(dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat())
             addView(pairingCodeInput.apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setSingleLine(true)
@@ -288,7 +288,7 @@ class WirelessDebugGuidePanel(
         pairingPortLayout.apply {
             hint = "端口（可选）"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat())
+            setBoxCornerRadii(dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat(), dp(2).toFloat())
             addView(pairingPortInput.apply {
                 inputType = InputType.TYPE_CLASS_NUMBER
                 setSingleLine(true)
@@ -1096,7 +1096,7 @@ class WirelessDebugGuidePanel(
             else -> "androiddesktop-guide-action"
         }
         minHeight = dp(48)
-        cornerRadius = dp(16)
+        shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
         backgroundTintList = android.content.res.ColorStateList.valueOf(themeColor(com.google.android.material.R.attr.colorPrimaryContainer, Material3Tokens.PrimaryContainer))
         setTextColor(themeColor(com.google.android.material.R.attr.colorOnPrimaryContainer, Material3Tokens.OnSurface))
         AppMotion.installPressFeedback(this)

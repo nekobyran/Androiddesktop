@@ -11,7 +11,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.widget.doAfterTextChanged
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 internal fun editWorkspaceName(context: Context, state: DesktopSpaces, id: Int, onSaved: () -> Unit) {
     val index = state.orderedIds().indexOf(id)
@@ -23,7 +22,7 @@ internal fun editWorkspaceName(context: Context, state: DesktopSpaces, id: Int, 
     input.setText(state.name(id))
     input.selectAll()
     input.imeOptions = EditorInfo.IME_ACTION_DONE
-    val dialog = MaterialAlertDialogBuilder(context)
+    val dialog = AppWindowDialog(context)
         .setTitle(context.desktopText("命名工作区 %d").format(index + 1))
         .setView(LinearLayout(context).apply {
             setPadding(inset, inset / 2, inset, 0)
@@ -53,7 +52,7 @@ internal fun editWorkspaceName(context: Context, state: DesktopSpaces, id: Int, 
         }
     }
     input.requestFocus()
-    androidx.core.view.WindowCompat.getInsetsController(requireNotNull(dialog.window), input)
+    androidx.core.view.WindowCompat.getInsetsController(dialog.window, input)
         .show(androidx.core.view.WindowInsetsCompat.Type.ime())
 }
 
@@ -127,7 +126,7 @@ internal fun showWorkspaceManager(context: Context, state: DesktopSpaces) {
         }
     }
     render(state.current)
-    MaterialAlertDialogBuilder(context)
+    AppWindowDialog(context)
         .setTitle(context.desktopText("管理工作区"))
         .setView(scroll)
         .setPositiveButton(context.desktopText("完成"), null)

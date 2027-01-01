@@ -5,7 +5,7 @@ import cn.paperfly.workbench.model.AppPickerPreferences;
 final class AppPanelGeometry {
     static final float PHONE_MAX_WIDTH_DP = 600f;
     static final float COMPACT_PANEL_WIDTH_DP = 440f;
-    static final float ICON_CORNER_RATIO = 0.225f;
+    static final float ICON_CORNER_RATIO = 0.5f;
 
     private AppPanelGeometry() {}
 

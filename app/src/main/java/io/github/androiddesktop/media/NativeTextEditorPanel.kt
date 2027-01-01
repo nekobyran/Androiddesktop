@@ -1,5 +1,6 @@
 package io.github.androiddesktop.media
 
+import io.github.androiddesktop.AppWindowDialog
 import android.app.Activity
 import android.net.Uri
 import android.text.Editable
@@ -13,9 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.widget.Toolbar
 import com.google.android.material.appbar.MaterialToolbar
-import androidx.appcompat.app.AlertDialog
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import io.github.androiddesktop.DesktopCoreNative
 import io.github.androiddesktop.media.EditorSearchBar.Action
@@ -108,7 +107,7 @@ class NativeTextEditorPanel(
     private var searchGeneration = 0L
     private lateinit var content: LinearLayout
     private var compactLayout = false
-    private var searchDialog: AlertDialog? = null
+    private var searchDialog: AppWindowDialog? = null
     private lateinit var saveButton: MaterialButton
     private lateinit var saveAsButton: MaterialButton
     private lateinit var encodingButton: MaterialButton
@@ -152,7 +151,7 @@ class NativeTextEditorPanel(
         content.addView(status, LinearLayout.LayoutParams(-1, mediaDp(36)))
         status.setOnClickListener {
             if (compactLayout && status.text.isNotBlank()) {
-                MaterialAlertDialogBuilder(activity).setMessage(status.text)
+                AppWindowDialog(activity).setMessage(status.text)
                     .setPositiveButton(R.string.media_close, null).show()
             }
         }
@@ -241,11 +240,11 @@ class NativeTextEditorPanel(
         content.removeView(searchPanel)
         searchPanel.visibility = View.VISIBLE
         val scroll = ScrollView(activity).apply { addView(searchPanel) }
-        val dialog = MaterialAlertDialogBuilder(activity)
+        val dialog = AppWindowDialog(activity)
             .setTitle(R.string.media_text_find)
             .setView(scroll)
             .setPositiveButton(R.string.media_close, null)
-            .create()
+
         searchDialog = dialog
         dialog.setOnDismissListener {
             (searchPanel.parent as? ViewGroup)?.removeView(searchPanel)

@@ -33,10 +33,10 @@ button:focus-visible, input:focus-visible + .mode-content { outline: 2px solid v
 .topline, .footer { display: flex; width: min(1180px, 100%); margin-inline: auto; align-items: center; gap: 14px; flex: none; }
 .topline { justify-content: space-between; padding-bottom: 14px; }
 .brand { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 4px 12px 4px 4px; font-weight: 650; letter-spacing: .01em; text-shadow: 0 1px 12px rgba(0, 0, 0, .45); }
-.brand-mark { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 11px; color: var(--on-primary-container); background: var(--primary-container); font-size: 16px; font-weight: 750; }
+.brand-mark { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 999px; color: var(--on-primary-container); background: var(--primary-container); font-size: 16px; font-weight: 750; }
 .step-indicator { display: flex; align-items: center; gap: 12px; padding: 8px 10px; color: var(--on-surface-variant); font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: .08em; text-shadow: 0 1px 10px rgba(0, 0, 0, .45); }
 .progress { display: flex; gap: 4px; }
-.progress i { width: 19px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--on-surface) 22%, transparent); }
+.progress i { width: 19px; height: 3px; border-radius: 999px; background: color-mix(in srgb, var(--on-surface) 22%, transparent); }
 .progress i.active { background: var(--primary); }
 .viewport { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--outline) transparent; }
 .stage { display: flex; flex-direction: column; align-items: center; justify-content: center; width: min(920px, 100%); min-height: 100%; margin-inline: auto; padding: 24px 0; gap: clamp(18px, 3vh, 30px); text-align: center; }
@@ -67,7 +67,7 @@ h1, .lede, .eyebrow, .feature h2, .feature p, .permission h2, .permission p { te
 .mode-grid { display: grid; width: min(680px, 100%); grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .mode-card { position: relative; display: block; cursor: pointer; }
 .mode-card input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.mode-content { display: flex; height: 100%; min-height: 132px; flex-direction: column; gap: 10px; padding: 18px; border-radius: 12px; background: color-mix(in srgb, var(--surface-container) 42%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--outline) 30%, transparent); transition: box-shadow 160ms ease, background-color 160ms ease; }
+.mode-content { display: flex; height: 100%; min-height: 132px; flex-direction: column; gap: 10px; padding: 18px; border-radius: 2px; background: color-mix(in srgb, var(--surface-container) 42%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--outline) 30%, transparent); transition: box-shadow 160ms ease, background-color 160ms ease; }
 .mode-card input:checked + .mode-content { color: var(--on-primary-container); background: var(--primary-container); box-shadow: inset 0 0 0 2px var(--primary); }
 .mode-card input:checked + .mode-content .mode-detail { color: var(--on-primary-container); }
 .mode-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 17px; font-weight: 700; }
@@ -76,7 +76,7 @@ h1, .lede, .eyebrow, .feature h2, .feature p, .permission h2, .permission p { te
 .mode-card input:checked + .mode-content .choice-mark { border: 6px solid var(--primary); background: var(--on-primary); }
 .footer { padding-top: 12px; justify-content: center; }
 .footer-space { display: none; }
-.primary-button, .text-button, .permission-button { min-height: 48px; padding: 0 20px; border: 0; border-radius: 24px; font-weight: 650; transition: background-color 120ms ease, transform 120ms ease; }
+.primary-button, .text-button, .permission-button { min-height: 48px; padding: 0 20px; border: 0; border-radius: 999px; font-weight: 650; transition: background-color 120ms ease, transform 120ms ease; }
 .primary-button { min-width: 112px; color: var(--on-primary); background: var(--primary); }
 .text-button { color: var(--primary); background: var(--surface-container); }
 .permission-button { padding-inline: 16px; color: var(--on-primary-container); background: var(--primary-container); font-size: 12px; }

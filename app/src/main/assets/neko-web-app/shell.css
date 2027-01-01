@@ -31,7 +31,7 @@ h1 { overflow: hidden; font-size: 15px; font-weight: 650; line-height: 20px; tex
 .address { overflow: hidden; margin-top: 1px; color: var(--on-surface-variant); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .address:empty { display: none; }
 .primary-actions { display: flex; align-items: center; gap: 4px; }
-button { min-height: 36px; padding: 0 13px; border: 0; border-radius: 18px; color: var(--on-surface); background: transparent; white-space: nowrap; transition: background-color 120ms ease, transform 120ms ease; }
+button { min-height: 36px; padding: 0 13px; border: 0; border-radius: 999px; color: var(--on-surface); background: transparent; white-space: nowrap; transition: background-color 120ms ease, transform 120ms ease; }
 button:not(:disabled):hover { background: color-mix(in srgb, var(--on-surface) 9%, transparent); }
 button:not(:disabled):active { transform: scale(.97); }
 .filled { color: var(--on-primary); background: var(--primary); font-weight: 600; }
@@ -53,16 +53,16 @@ button:not(:disabled):active { transform: scale(.97); }
 .drawer-heading h2 { overflow: hidden; font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-heading button { min-height: 32px; font-size: 12px; }
 .drawer-body { max-height: 225px; overflow: auto; padding: 4px 16px 12px; }
-.drawer-body pre, .result { overflow: auto; margin: 0; padding: 10px; border-radius: 10px; color: var(--on-surface); background: var(--surface-high); font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.drawer-body pre, .result { overflow: auto; margin: 0; padding: 10px; border-radius: 2px; color: var(--on-surface); background: var(--surface-high); font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .empty { color: var(--on-surface-variant); font-size: 12px; }
 .plugin-list { display: grid; gap: 3px; }
-.plugin-item { display: flex; width: 100%; height: auto; min-height: 44px; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px; border-radius: 10px; text-align: left; }
+.plugin-item { display: flex; width: 100%; height: auto; min-height: 44px; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px; border-radius: 2px; text-align: left; }
 .plugin-item span { overflow: hidden; text-overflow: ellipsis; }
 .plugin-item small { flex: none; color: var(--on-surface-variant); }
-.plugin-frame { display: block; width: 100%; height: 150px; margin: 4px 0 10px; border: 0; border-radius: 10px; background: var(--surface); }
+.plugin-frame { display: block; width: 100%; height: 150px; margin: 4px 0 10px; border: 0; border-radius: 2px; background: var(--surface); }
 .tool-controls { display: grid; gap: 7px; }
 .tool-controls label { color: var(--on-surface-variant); font-size: 12px; }
-.tool-controls select, .tool-controls textarea { width: 100%; min-height: 36px; border: 1px solid var(--outline); border-radius: 8px; padding: 7px 9px; color: var(--on-surface); background: var(--surface); }
+.tool-controls select, .tool-controls textarea { width: 100%; min-height: 36px; border: 1px solid var(--outline); border-radius: 2px; padding: 7px 9px; color: var(--on-surface); background: var(--surface); }
 .tool-controls textarea { min-height: 58px; resize: vertical; font: 12px/1.4 ui-monospace, monospace; }
 .tool-controls button { justify-self: start; }
 .result { margin-top: 8px; }

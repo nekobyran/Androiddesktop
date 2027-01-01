@@ -469,7 +469,7 @@ internal class NiriOverview(
     private val horizontal = OverviewEdgeScroll(dragStyle.delay, true, ::updateDrop)
     private val hint = GradientDrawable().apply {
         setColor(0x807fc8ff.toInt())
-        cornerRadius = dp(12).toFloat()
+        cornerRadius = dp(2).toFloat()
     }
     private var hintVisible = false
 

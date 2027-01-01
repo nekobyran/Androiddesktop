@@ -637,7 +637,7 @@ class AndroidDesktopBrowserPanel(
             minimumWidth = 0
             insetTop = 0
             insetBottom = 0
-            cornerRadius = dp(DesktopShape.RADIUS_DP)
+            shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
             backgroundTintList = ColorStateList.valueOf(Material3Tokens.SurfaceContainer)
             setTextColor(Material3Tokens.OnSurfaceVariant)
         }

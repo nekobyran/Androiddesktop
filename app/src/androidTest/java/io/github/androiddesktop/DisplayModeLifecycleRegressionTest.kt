@@ -30,6 +30,38 @@ class DisplayModeLifecycleRegressionTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun promptsFollowTheActiveWindowMode() {
+        for (mode in listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android)) withDesktop(mode) {
+            ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+                var clicks = 0
+                var closed = 0
+                scenario.onActivity { activity ->
+                    val body = View(activity)
+                    val dialog = AppWindowDialog(android.view.ContextThemeWrapper(activity, R.style.AppTheme))
+                        .setTitle("窗口模式")
+                        .setView(body)
+                        .setPositiveButton("完成") { _, _ -> clicks++ }
+                    dialog.setOnDismissListener { closed++ }
+                    dialog.show()
+                    val desktop = mode == DesktopDisplayMode.Desktop
+                    assertEquals(desktop, body.rootView === activity.window.decorView)
+                    assertEquals(desktop, generateSequence(body as View?) { it.parent as? View }
+                        .any { it is BorderlessDesktopWindow })
+                    dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+                }
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                val end = SystemClock.uptimeMillis() + 3000
+                while (closed == 0 && SystemClock.uptimeMillis() < end) {
+                    instrumentation.waitForIdleSync()
+                    SystemClock.sleep(16)
+                }
+                assertEquals(1, clicks)
+                assertEquals(1, closed)
+            }
+        }
+    }
+
+    @Test
     fun chromeRebuildKeepsAppliedModeUntilSelectionIsCommitted() = withDesktop(DesktopDisplayMode.Android) {
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
             scenario.onActivity { activity ->

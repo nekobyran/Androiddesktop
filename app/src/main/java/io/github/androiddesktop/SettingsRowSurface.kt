@@ -59,15 +59,23 @@ internal class SettingsRowSurface(context: Context, private val ink: Int) {
     var effects: ValueAnimator? = null
         private set
 
-    fun style(appearance: PanelAppearance, first: Boolean, last: Boolean, animate: Boolean) {
+    fun style(
+        appearance: PanelAppearance,
+        first: Boolean,
+        last: Boolean,
+        animate: Boolean,
+        shortEdge: Int = minOf(drawable.bounds.width(), drawable.bounds.height()),
+    ) {
         panel.setStroke(0, 0)
         Material3Tokens.stylePanel(panel, appearance)
         base = requireNotNull(panel.color).defaultColor
         bordered = appearance.borders
-        val scale = density * appearance.roundness / 100f
-        targetTop = (if (first) 28 else 4) * scale
-        targetBottom = (if (last) 28 else 4) * scale
-        state.cornerRadius = (if (first || last) 28 else 4) * scale
+        val scale = appearance.roundness / 100f
+        val inner = DesktopShape.RADIUS_DP * density * scale
+        val outer = if (shortEdge > 64 * density) inner else shortEdge / 2f * scale
+        targetTop = if (first) outer else inner
+        targetBottom = if (last) outer else inner
+        state.cornerRadius = maxOf(targetTop, targetBottom)
         corners?.cancel()
         if (!animate || top == targetTop && bottom == targetBottom) {
             setCorners(targetTop, targetBottom)

@@ -387,7 +387,7 @@ object MonochromeIconTint {
     private fun tileBitmap(color: Int): Bitmap {
         val out = Bitmap.createBitmap(GlyphPixels, GlyphPixels, Bitmap.Config.ARGB_8888)
         val inset = GlyphPixels * 0.02f
-        val radius = GlyphPixels * 0.24f
+        val radius = GlyphPixels * 0.5f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 inset,

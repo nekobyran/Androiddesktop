@@ -213,7 +213,7 @@ internal class DesktopLockScene(
             override fun getOutline(v: View, outline: Outline) {
                 val dx = ((v.width - compact) * (1 - panelProgress) / 2).roundToInt()
                 val dy = ((v.height - compact) * (1 - panelProgress) / 2).roundToInt()
-                val radius = compact / 4 + (panelRadius - compact / 4) * panelProgress
+                val radius = compact / 2 + (panelRadius - compact / 2) * panelProgress
                 outline.setRoundRect(dx, dy, v.width - dx, v.height - dy, radius)
             }
         }
@@ -320,7 +320,7 @@ internal class DesktopLockScene(
                 left.visibility = if (sides) VISIBLE else GONE
                 right.visibility = left.visibility
                 compact = dp(minOf(213 * .85f, ph, pw)).toFloat()
-                panelRadius = dp(33 * .85f * 1.5f).toFloat()
+                panelRadius = dp(2f).toFloat()
                 panel.layoutParams = LayoutParams(dp(pw), dp(ph), Gravity.CENTER)
                 content.setPadding(dp(17), dp(17), dp(17), dp(17))
                 symbol.layoutParams = LayoutParams((compact * .56f).roundToInt(), (compact * .56f).roundToInt(), Gravity.CENTER)

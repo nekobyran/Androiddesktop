@@ -165,7 +165,7 @@ internal fun MainActivity.DesktopHost.buildLauncherPanel(): View {
             val searchPill = FrameLayout(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(7).toFloat()
+                    cornerRadius = Float.MAX_VALUE
                     setColor(pillFillColor)
                     setStroke(dp(1).coerceAtLeast(1), pillStrokeColor)
                 }

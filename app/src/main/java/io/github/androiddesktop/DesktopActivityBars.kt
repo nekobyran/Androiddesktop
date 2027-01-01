@@ -150,7 +150,7 @@ private fun MainActivity.DesktopHost.showDisplayOutputDialog() {
     with(hostActivity) {
         val controller = displayOutputController
         val displays = controller.availableDisplays()
-        val builder = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+        val builder = AppWindowDialog(this)
             .setTitle("外接显示器\n$displayOutputStatus")
             .setNegativeButton(hostActivity.desktopText("关闭"), null)
             .setNeutralButton(hostActivity.desktopText("停止输出")) { _, _ ->
@@ -1417,7 +1417,7 @@ internal fun MainActivity.DesktopHost.smallButton(label: String, onClick: () -> 
         contentDescription = automationId(label) ?: label
 
         minHeight = dp(48)
-        cornerRadius = dp(18)
+        shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
         backgroundTintList = android.content.res.ColorStateList.valueOf(Material3Tokens.PrimaryContainer)
         setTextColor(Material3Tokens.OnSurface)
         AppMotion.installPressFeedback(this)

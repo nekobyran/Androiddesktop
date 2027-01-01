@@ -448,7 +448,7 @@ final class StageLayout {
     }
     static float addCardCornerRadiusPx(int cardWidth, int cardHeight, float density) {
         float minEdge = Math.max(1, Math.min(cardWidth, cardHeight));
-        return Math.min(Math.round(18f * density), minEdge * .28f);
+        return Math.min(2f * density, minEdge / 2f);
     }
     static int addCardBadgeSizePx(int cardWidth, int cardHeight, float density) {
         int preferred = Math.round(38f * density);

@@ -14,18 +14,10 @@ import android.view.View
 import com.example.liquidglass.GlassMaterial
 import com.example.liquidglass.LiquidGlassView
 
-/**
- * 全局形状与材质参数。
- *
- * 圆角唯一来源是控制中心选项（[DmsPanelCards.CornerRadiusDp]，12dp）。胶囊控件仍按高度取
- * 半径（圆角 = 高度 / 2），标签页的附着边使用同参数的 concave 连接弧。
- */
+/** 连续面板保留最小圆角。独立控件按布局后的短边绘制。 */
 internal object DesktopShape {
-    /** 控制中心 ActionTile 的圆角，也是全局卡片 / 输入框 / 弹窗 / 下拉的圆角。 */
-    const val RADIUS_DP: Int = DmsPanelCards.CornerRadiusDp
-
-    /** 标签页与承载面之间的内凹附着弧半径。 */
-    const val ATTACHED_RADIUS_DP: Int = DmsPanelCards.CornerRadiusDp
+    const val RADIUS_DP = 2
+    const val ATTACHED_RADIUS_DP = RADIUS_DP
 
     fun px(context: Context, valueDp: Int = RADIUS_DP): Int =
         (valueDp * context.resources.displayMetrics.density).toInt()
@@ -130,7 +122,7 @@ internal object DesktopLiquidGlass {
         Build.SUPPORTED_ABIS.any { it == "arm64-v8a" || it == "armeabi-v7a" }
     }
 
-    fun create(context: Context, radiusDp: Int = DesktopShape.RADIUS_DP): View? {
+    fun create(context: Context, radiusDp: Int = DesktopShape.RADIUS_DP): LiquidGlassView? {
         if (!available) return null
         return runCatching {
             LiquidGlassView(context).apply {

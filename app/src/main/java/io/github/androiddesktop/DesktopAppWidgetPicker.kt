@@ -348,7 +348,7 @@ internal class DesktopAppWidgetPicker(
     private fun entryRow(entry: DesktopAppWidgetPickerEntry): View {
         val reconfigureId = entry.reconfigureId
         val card = MaterialCardView(activity).apply {
-            radius = dp(14).toFloat()
+            radius = dp(2).toFloat()
             strokeWidth = dp(1)
             strokeColor = ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 110)
             setCardBackgroundColor(Material3Tokens.SurfaceContainer)

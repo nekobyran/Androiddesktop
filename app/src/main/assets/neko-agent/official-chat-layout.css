@@ -11,7 +11,7 @@
 [data-chat-layout] #sidebar > .sidebar-action {
   background: var(--accent);
   color: var(--accent-text);
-  border-radius: 24px;
+  border-radius: 2px;
   padding-inline: 14px;
   min-height: 40px;
   flex-shrink: 0;
@@ -41,12 +41,12 @@
 [data-chat-layout] .session-row {
   position: relative;
   min-height: 38px;
-  border-radius: 12px;
+  border-radius: 2px;
   background: transparent;
 }
 [data-chat-layout] .session-row:hover { color: var(--accent); }
 [data-chat-layout] .session-row[aria-current=true] {
-  border-radius: 12px;
+  border-radius: 2px;
   background: transparent;
   color: var(--accent);
 }
@@ -108,14 +108,14 @@
   [data-chat-layout] .session-row[aria-current=true] > span { animation: none; }
 }
 [data-chat-layout] .composer {
-  border-radius: 22px;
+  border-radius: 2px;
   padding: 10px;
   background: color-mix(in srgb, var(--composer) 62%, var(--surface));
 }
 [data-chat-layout] .composer:focus-within { border-color: var(--accent); }
 [data-chat-layout] .composer-actions { gap: 3px; }
 [data-chat-layout] .composer-actions > .icon-button { flex-shrink: 0; }
-[data-chat-layout] .model-control { border-radius: 18px; background: var(--active); }
+[data-chat-layout] .model-control { border-radius: 999px; background: var(--active); }
 [data-chat-layout] .welcome { min-height: min(390px, 49vh); text-align: center; }
 [data-chat-layout] button:active { transition: transform 120ms ease-out; transform: scale(.97); }
 [data-chat-drawer] .sidebar {
@@ -123,7 +123,7 @@
   z-index: 7;
   inset: 0 auto 0 var(--rail-width);
   width: min(var(--sidebar-width), calc(100% - var(--rail-width) - 32px));
-  border-radius: 0 20px 20px 0;
+  border-radius: 0 2px 2px 0;
   border-right: none;
   box-shadow: 0 8px 32px #0004;
 }
@@ -269,7 +269,7 @@
   flex: 0 0 clamp(115px, 40%, 270px);
   height: 32px;
   padding: 0 8px;
-  border-radius: 10px;
+  border-radius: 2px;
   min-width: 0;
 }
 .ins-pick { flex: 1; min-width: 0; height: 100%; }
@@ -293,7 +293,7 @@
 .ins-search {
   height: 56px;
   padding: 0 18px;
-  border-radius: 28px;
+  border-radius: 999px;
   background: color-mix(in srgb, var(--text) 9%, transparent);
   box-shadow: 0 4px 16px var(--hover);
   color: var(--muted);
@@ -318,13 +318,13 @@
   height: 100px;
   gap: 14px;
   padding-inline: 4cqw;
-  border-radius: 18px;
+  border-radius: 2px;
   transition: transform 120ms ease-out, background 200ms ease-out;
 }
 .ins-action:hover { background: color-mix(in srgb, var(--text) 11%, transparent); }
 .ins-action:active { transform: scale(.97); }
 .ins-results { color: var(--muted); font-size: 13px; }
-.ins-result { width: 100%; text-align: start; padding: 8px 4px; gap: 18px; border-radius: 12px; font-size: 14px; color: var(--text); }
+.ins-result { width: 100%; text-align: start; padding: 8px 4px; gap: 18px; border-radius: 2px; font-size: 14px; color: var(--text); }
 .ins-result small { margin-top: 4px; color: var(--muted); }
 @container (max-width: 470px) {
   .ins-actions { grid-template-columns: repeat(2, 1fr); }
@@ -347,7 +347,7 @@
 .ins-log { width:100%; flex:1; overflow:auto; }
 .ins-log pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .ins-command { width:100%; display:flex; align-items:center; gap:8px; }
-.ins-command input { min-width:0; flex:1; padding:10px; border-radius:20px; background:var(--hover); color:var(--text); }
+.ins-command input { min-width:0; flex:1; padding:10px; border-radius:999px; background:var(--hover); color:var(--text); }
 .ins-status,.ins-log { font-size:13px; }
 .ins-tabs .ins-tab { min-width:0; }
 

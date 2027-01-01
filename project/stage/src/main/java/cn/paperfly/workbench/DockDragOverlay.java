@@ -119,7 +119,7 @@ final class DockDragOverlay extends FrameLayout {
         card = new FrameLayout(context);
         cardBg = new GradientDrawable();
         cardBg.setColor(0xeb1d2128);
-        cardBg.setCornerRadius(dp(18));
+        cardBg.setCornerRadius(dp(2));
         cardBg.setStroke(Math.max(1, (int) (1.2f * d)), 0x58ffffff);
         card.setBackground(cardBg);
         card.setElevation(dp(18));

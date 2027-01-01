@@ -239,7 +239,7 @@ internal class IdeProjects(
         card.setCardBackgroundColor(surface)
         card.strokeWidth = 0
         card.cardElevation = 0f
-        card.radius = ideDp(20).toFloat()
+        card.radius = ideDp(2).toFloat()
         card.findViewById<TextView>(R.id.cat_searchbar_recycler_title).apply {
             text = template.label
             setTextColor(foreground)

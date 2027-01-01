@@ -1390,7 +1390,7 @@ class DesktopItemHost(
                     ColorUtils.blendARGB(surface, Material3Tokens.SurfaceContainerLow, 0.68f),
                 ),
             ).apply {
-                cornerRadius = side * 0.27f
+                cornerRadius = side / 2f
                 setStroke(dp(1).coerceAtLeast(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 96))
             }
             clipToOutline = true
@@ -1409,7 +1409,7 @@ class DesktopItemHost(
             val columns = if (children.size > 4) 3 else min(2, children.size)
             val rows = (children.size + columns - 1) / columns
             val gap = (side * 0.055f).roundToInt().coerceAtLeast(1)
-            val inset = (side * if (columns == 1) 0.19f else 0.10f).roundToInt()
+            val inset = (side * if (columns == 1) 0.19f else 0.15f).roundToInt()
             val size = ((side - inset * 2 - gap * (columns - 1)) / columns).coerceAtLeast(1)
             val step = size + gap
             children.forEachIndexed { index, child ->

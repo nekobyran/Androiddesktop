@@ -37,7 +37,7 @@ button.open { text-align: start; align-items: center; min-width: 0; min-height: 
 #menuButton { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; }
 #menuButton::before { -webkit-mask-image: url(ic_browser_more_24.svg); background: var(--on-surface-variant); }
 #menuButton:hover, #menuButton[aria-expanded=true] { background: var(--cr-hover-background-color); }
-.controls button { color: var(--primary); font-weight: 500; min-height: 36px; padding-inline: 12px; border-radius: 20px; }
+.controls button { color: var(--primary); font-weight: 500; min-height: 36px; padding-inline: 12px; border-radius: 999px; }
 .controls button:hover { background: var(--cr-hover-background-color); }
 .description { font-size: 12px; margin-block: 4px; }
 progress { width: 100%; accent-color: var(--primary); height: 6px; }
