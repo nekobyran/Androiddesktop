@@ -114,7 +114,7 @@ internal object SettingsSearch {
             "指示器宽度", "指示器长度", "指示器与窗口间距", "标签间距", "标签圆角",
             "列宽与窗口边缘",
             "窗口拉伸", "拉伸触发范围", "显示拉伸触发框", "模糊拉伸触发框",
-            "窗口与工作区快捷键", "布局与动画", "窗口弹出动画",
+            "窗口与工作区快捷键", "布局与动画", "窗口打开动画", "应用启动曲线", "窗口弹出动画",
             "窗口关闭动画", "Dock / 运行栏恢复动画", "应用窗口顶栏", "标题栏高度",
             "标题栏模糊半径", "应用窗口标题栏高斯模糊", "应用窗口标题栏倒影",
             "托管窗口失焦帧率（5–60）", "失焦多久后限帧（0–180）", "最小化后释放编码器（0–60）",
@@ -168,9 +168,14 @@ internal object SettingsSearch {
         Category.Updates to listOf(
             "设备名称", "设备型号", "操作系统", "内核版本", "系统版本号", "安全补丁", "设备架构",
             "APK 版本号", "窗口管理模式", "应用信息", "复制系统信息", "软件更新",
-            "查看 API 文档", "恢复桌面设置默认值",
+            "查看 API 文档", "恢复当前模式默认值",
         ),
     )
+
+    private val desktopWindowLabels = rows.getValue(Category.Window)
+        .dropWhile { it != "niri 工作区" }
+        .takeWhile { it != "窗口打开动画" }
+        .toSet() + DesktopCorner.entries.map { it.label }
 
     private val synonyms = mapOf(
         "内置插件" to "built-in plugins 模块 禁用 启用 恢复默认配置",
@@ -332,7 +337,14 @@ internal object SettingsSearch {
                 matches += rank to SettingsHit(page)
             }
             for (label in labels(context, page).distinct()) {
-                if (mode == DesktopDisplayMode.Desktop && page == Category.Window && label == "应用窗口顶栏") continue
+                if (mode == DesktopDisplayMode.Desktop) {
+                    if (label in listOf("应用窗口顶栏", "Android 应用启动方式") || label.startsWith("移动模式 ")) continue
+                } else {
+                    if (label in listOf("领航工作台", "后台桌面会话", "启用窗口吸附", "自动隐藏系统顶栏", "锁定横屏") ||
+                        label.startsWith("Windows 桌面 ")) continue
+                    if (page == Category.Window && label in desktopWindowLabels) continue
+                    if (page == Category.Account && (label == "热角" || DesktopCorner.entries.any { it.label == label })) continue
+                }
                 val title = normalized(label)
                 val translated = normalized(otherLanguage[label] ?: DesktopText.english(context, label))
                 val keys = "$title $translated " + synonyms[label].orEmpty()
