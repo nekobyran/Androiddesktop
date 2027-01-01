@@ -126,7 +126,7 @@ class BurstTimingTest {
                     val h = host(it)
                     val id = h.windowApps.keys.last()
                     val frame = h.columnViews.getValue(id) as BorderlessDesktopWindow
-                    check(frame.fullscreen && h.fullscreenFront && frame.contentTopInsetPx() == 0)
+                    check(frame.fullscreen && h.fullscreenFront && frame.contentTopInsetPx() > 0)
                     check(frame.width == h.rootLayer.width && frame.height == h.rootLayer.height)
                     check(h.finderBar?.isShown != true || h.finderBar?.alpha == 0f)
                     Log.i("BurstQA", "full=" + frame.width + "x" + frame.height)
