@@ -200,6 +200,5 @@
     <style name="ListThumbnailImageViewStyle" parent="">
         <item name="shapeAppearance">?attr/shapeAppearanceCornerSmall</item>
     </style>
-    <item type="id" name="files_ui_check" />
     <item type="id" name="files_ui_detail_columns" />
 </resources>

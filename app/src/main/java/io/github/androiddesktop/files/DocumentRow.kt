@@ -3,7 +3,6 @@ package io.github.androiddesktop.files
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Build
-import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -11,7 +10,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.google.android.material.checkbox.MaterialCheckBox
 import io.github.androiddesktop.Material3Tokens as M3
 import io.github.androiddesktop.R
 
@@ -48,18 +46,5 @@ internal fun LayoutInflater.documentRow(parent: ViewGroup, grid: Boolean): View 
         }
     }
 
-    val checkBox = MaterialCheckBox(row.context).apply {
-        id = R.id.files_ui_check
-        isClickable = false
-        isFocusable = false
-        minimumWidth = 0
-        minimumHeight = 0
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        visibility = View.GONE
-    }
-    val container = row.findViewById<FrameLayout>(if (grid) R.id.thumbnail else R.id.icon_wrapper)
-    val edge = res.getDimensionPixelSize(R.dimen.list_item_icon_size)
-    val position = if (grid) Gravity.TOP or Gravity.START else Gravity.CENTER
-    container.addView(checkBox, FrameLayout.LayoutParams(edge, edge, position))
     return row
 }

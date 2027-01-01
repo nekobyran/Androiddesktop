@@ -2450,8 +2450,10 @@ class DesktopSettingsPanel(
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Androiddesktop", identity.summary(mode)))
             DesktopFeedback.show(this, ui("已复制系统信息"))
         })
-        addView(sectionHeader(ui("软件更新")))
-        addView(SoftwareUpdateView(context))
+        addView(actionRow(ui("软件更新"), ui("一键更新 APK、更新通道和自动检查"), R.drawable.ic_refresh_24) {
+            val scroll = android.widget.ScrollView(context).apply { addView(SoftwareUpdateView(context)) }
+            AppWindowDialog(context).setTitle(ui("软件更新")).setView(scroll).setPositiveButton(ui("关闭"), null).show()
+        })
         addView(actionRow(ui("查看 API 文档"), ui("使用官方文档，离线时查看随应用附带的版本")) {
             loadApiDocs(DEFAULT_API_DOCS_URL)
         })

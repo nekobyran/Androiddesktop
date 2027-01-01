@@ -19,7 +19,6 @@ internal class SoftwareUpdateView(context: Context) : LinearLayout(context) {
 
     init {
         orientation = VERTICAL
-        background = Material3Tokens.surface(Material3Tokens.SurfaceContainer, dp(20))
         setPadding(dp(16), dp(12), dp(16), dp(14))
         addSoftwareDetails()
     }

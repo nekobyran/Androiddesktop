@@ -51,6 +51,14 @@ internal fun MainActivity.DesktopHost.debugWindowRouteTarget(): String? {
 
 internal fun MainActivity.DesktopHost.effectiveWindowRoute(): DesktopWindowRoute = with(hostActivity) { DebugWindowRouteOverride.route ?: customization.windowRoute }
 
+internal fun MainActivity.DesktopHost.prepareWallpaper() {
+    with(hostActivity) {
+        wallpaperHost = FrameLayout(this).apply { setBackgroundColor(Material3Tokens.Background) }
+        wallpaperController = DesktopWallpaperController(this, wallpaperHost, ::onWallpaperMonetSeedChanged)
+        wallpaperController.apply(customization, customization.wallpaperRenderSettings())
+    }
+}
+
 internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
     with(shellLayoutState) {
         with(hostActivity) {
@@ -105,15 +113,10 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
             // 只让壁纸控制器绘制背景，避免自选壁纸下透出默认波浪。
-            wallpaperHost = FrameLayout(this).apply {
-                setBackgroundColor(Material3Tokens.Background)
-            }
             wallpaperBlurTarget.addView(
                 wallpaperHost,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
-            wallpaperController = DesktopWallpaperController(this, wallpaperHost, ::onWallpaperMonetSeedChanged)
-            wallpaperController.apply(customization, customization.wallpaperRenderSettings())
             val main = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(
@@ -126,7 +129,6 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
             shellContent = main
 
             desktopBlurTarget.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            customization = customizationStore.load()
             // 纯色模式必须在解析任何图标之前生效，否则首帧还是彩色图标。
             DesktopAppearance.apply(customization)
             MonochromeIconTint.setEnabled(customization.monochromeIcons, customization.contentOnlyIcons)

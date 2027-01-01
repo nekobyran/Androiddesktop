@@ -15,15 +15,12 @@ import android.text.TextWatcher
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 
 
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import io.github.androiddesktop.KotlinDesignActionMenu
@@ -49,7 +46,6 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.checkbox.MaterialCheckBox
 
 
 import com.google.android.material.textfield.TextInputEditText
@@ -189,11 +185,8 @@ class FileManagerPanel(
     private val pickerSelection = selectionMode?.selectedEntries ?: linkedMapOf()
     /** 排序偏好存储：字段与方向各一个 key，面板重建时恢复。 */
     private val sortPrefs by lazy { activity.getSharedPreferences(SORT_PREFS, Context.MODE_PRIVATE) }
-    /** 批量操作条里的全选按钮，用于切换「全选 / 取消全选」文案。 */
-    private lateinit var selectAllButton: View
     /** 剪贴板：true=剪切，false=复制；路径列表。 */
     private var fileClipboard: Pair<Boolean, List<String>>? = null
-    private lateinit var batchBar: HorizontalScrollView
     private lateinit var pasteButton: View
     private lateinit var sortHeaders: MutableMap<TextView, AndroidFileManagerController.SortField>
     /** 列表 / 网格视图开关：只影响呈现层（布局管理器与条目布局），不改目录读取与排序逻辑。 */
@@ -901,6 +894,8 @@ class FileManagerPanel(
             if (!sortButton.isVisible || mobile && !phoneDock.isVisible) items += KotlinDesignActionMenu.Item(10, "排序", iconRes = R.drawable.ic_sort_24, children = sortItems())
             if (selectionMode == null) {
                 items += directoryActions()
+                val all = directoryAdapter.itemCount > 0 && selectedPaths.size == directoryAdapter.itemCount
+                items += KotlinDesignActionMenu.Item(36, if (all) "取消全选" else "全选", iconRes = R.drawable.ic_select_all_24) { toggleSelectAll() }
                 items += KotlinDesignActionMenu.Item(5, if (multiSelectMode) "取消多选" else "多选", iconRes = R.drawable.ic_select_all_24) {
                     if (multiSelectMode) exitMultiSelect() else enterMultiSelect()
                 }
@@ -1007,7 +1002,7 @@ class FileManagerPanel(
                 selectedPaths.clear()
                 selectedPaths.addAll(paths)
                 directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
-                updateBatchBarState()
+                updateSelectionCount()
             },
             drag = { view, path ->
                 directoryAdapter.currentList.firstOrNull { it.path == path }?.let { startDesktopDrag(view, it) } == true
@@ -1026,35 +1021,6 @@ class FileManagerPanel(
             gravity = Gravity.CENTER_VERTICAL
             setPaddingRelative(dp(16), dp(6), dp(16), dp(8))
         }
-        val batchActions = LinearLayout(activity).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            background = Material3Tokens.surface(Material3Tokens.SecondaryContainer, dp(16))
-            // 全选按钮的可用描述随选择状态切换；只统计当前列表可见条目，不含 ".." 返回项。
-            selectAllButton = iconAction(R.drawable.ic_select_all_24, "全选") { toggleSelectAll() }
-            addView(selectAllButton, LayoutParams(dp(48), dp(48), 1f))
-            addView(iconAction(R.drawable.ic_archive_24, "压缩选中项") {
-                val path = zipListingPath
-                if (path == null) DesktopFeedback.show(this@FileManagerPanel, "当前目录暂不可压缩") else openCompression(path, selectedPaths.toList())
-            }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_send_24, "发送选中项") {
-                FileShareTargets.send(activity, selectedPaths.toList())
-            }, LayoutParams(dp(48), dp(48), 1f))
-            addView(iconAction(R.drawable.ic_copy_24, "复制选中项") { copySelection(cut = false) }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_content_cut_24, "剪切选中项") { copySelection(cut = true) }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_paste_24, "粘贴到当前文件夹") { pasteClipboard() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_drive_file_move_24, "移动选中项") { moveSelectionTo() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_delete_24, "删除选中项") { confirmDeleteSelection() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
-            addView(iconAction(R.drawable.ic_close_24, "取消多选") { exitMultiSelect() }, LayoutParams(dp(48), dp(48), 1f).apply { leftMargin = dp(3) })
-        }
-        batchBar = HorizontalScrollView(activity).apply {
-            visibility = GONE
-            isFillViewport = true
-            batchActions.minimumWidth = dp(9 * 48 + 8 * 3 + 8)
-            addView(batchActions, FrameLayout.LayoutParams(-2, -2))
-        }
-        right.addView(batchBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(3) })
         phoneDock = LinearLayout(activity).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1480,7 +1446,7 @@ class FileManagerPanel(
             if (isRestrictedPath(currentPath)) append(" · Android 受限目录")
         }
         baseStatusText = statusView.text.toString()
-        if (multiSelectMode) updateBatchBarState()
+        if (multiSelectMode) updateSelectionCount()
     }
 
     private inner class FileListAdapter : ListAdapter<AndroidFileManagerController.FileEntry, RecyclerView.ViewHolder>(
@@ -1554,7 +1520,6 @@ class FileManagerPanel(
         private lateinit var entry: AndroidFileManagerController.FileEntry
         private val glyph = view.findViewById<ImageView>(if (grid) R.id.icon_mime_lg else R.id.icon_mime)
         private val thumbnail = view.findViewById<ImageView>(R.id.icon_thumb)
-        private val iconFrame = view.findViewById<View>(R.id.icon)
         private val title = view.findViewById<TextView>(android.R.id.title)
         private val metadata = view.findViewById<TextView>(if (grid) R.id.details else R.id.metadata)
         private val columns = view.findViewById<View>(R.id.files_ui_detail_columns)
@@ -1565,7 +1530,6 @@ class FileManagerPanel(
         private val date = view.findViewById<TextView>(R.id.files_ui_date)
         private val type = view.findViewById<TextView>(R.id.files_ui_type)
         private val size = view.findViewById<TextView>(R.id.files_ui_size)
-        private val check = view.findViewById<MaterialCheckBox>(R.id.files_ui_check)
         private val more = view.findViewById<FrameLayout>(R.id.preview_icon)
         private val card = glyph.parent as com.google.android.material.card.MaterialCardView
         private var thumbGeneration = 0
@@ -1631,10 +1595,6 @@ class FileManagerPanel(
                 if (!KotlinDesignActionMenu.isOpen) showEntryMenu(this, entry)
                 true
             }
-            var mouseDown = false
-            var startX = 0f
-            var startY = 0f
-            val slop = ViewConfiguration.get(activity).scaledTouchSlop
             setOnTouchListener { target, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -1648,21 +1608,6 @@ class FileManagerPanel(
                                 return@setOnTouchListener true
                             }
                         }
-                        mouseDown = selectionMode == null && event.isFromSource(InputDevice.SOURCE_MOUSE) &&
-                            event.buttonState and MotionEvent.BUTTON_PRIMARY != 0
-                        startX = event.rawX; startY = event.rawY
-                        if (mouseDown) target.parent.requestDisallowInterceptTouchEvent(true)
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (mouseDown && kotlin.math.hypot(event.rawX - startX, event.rawY - startY) > slop) {
-                            mouseDown = false
-                            target.parent.requestDisallowInterceptTouchEvent(false)
-                            return@setOnTouchListener startDesktopDrag(target, entry)
-                        }
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        mouseDown = false
-                        target.parent.requestDisallowInterceptTouchEvent(false)
                     }
                 }
                 false
@@ -1677,7 +1622,6 @@ class FileManagerPanel(
             val checked = value.path in selectedPaths || pickerSelected
             val selected = checked || singleSelected ||
                 (!multiSelectMode && previewVisible && selectionMode == null && previewEntry?.path == value.path)
-            val showCheck = multiSelectMode || (selectionMode?.multiple == true && !value.isDirectory)
             itemView.contentDescription = if (pickerSelected) activity.getString(R.string.app_file_picker_selected, value.name)
                 else "${if (value.isDirectory) "文件夹" else "文件"} ${value.name}"
             itemView.isActivated = checked || singleSelected
@@ -1689,14 +1633,11 @@ class FileManagerPanel(
                     more.layoutParams = more.layoutParams.apply { width = target; height = target }
                 }
             }
-            check.isVisible = showCheck
-            check.isChecked = checked
             gridChoice?.isVisible = singleSelected
             selectedIcon.alpha = if (singleSelected) 1f else 0f
             val showSource = if (singleSelected && !grid) 0f else 1f
             glyph.alpha = showSource
             thumbnail.alpha = showSource
-            iconFrame?.isVisible = !showCheck
             title.text = value.name
             title.alpha = if (value.hidden) 0.64f else 1f
             title.setTextColor(if (selected) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurface)
@@ -1967,21 +1908,21 @@ class FileManagerPanel(
 
     private fun enterMultiSelect() {
         multiSelectMode = true
+        multiSelectButton?.contentDescription = "取消多选"
         selectedPaths.clear()
-        batchBar.visibility = View.VISIBLE
         if (mobile) {
             syncSearchVisibility()
             syncPreviewLayout()
         }
         updatePasteButton()
-        updateBatchBarState()
+        updateSelectionCount()
         directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
     }
 
     private fun exitMultiSelect() {
         multiSelectMode = false
+        multiSelectButton?.contentDescription = "多选"
         selectedPaths.clear()
-        if (::batchBar.isInitialized) batchBar.visibility = View.GONE
         if (mobile) {
             syncSearchVisibility()
             syncPreviewLayout()
@@ -1994,7 +1935,7 @@ class FileManagerPanel(
         if (!multiSelectMode) enterMultiSelect()
         if (!selectedPaths.add(entry.path)) selectedPaths.remove(entry.path)
         directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
-        updateBatchBarState()
+        updateSelectionCount()
     }
 
     /** 一次选中当前列表全部可见条目（返回项 ".." 不会进入列表，天然排除）。 */
@@ -2005,18 +1946,10 @@ class FileManagerPanel(
         selectedPaths.clear()
         if (!allSelected) selectedPaths.addAll(allPaths)
         directoryAdapter.notifyItemRangeChanged(0, directoryAdapter.itemCount)
-        updateBatchBarState()
+        updateSelectionCount()
     }
 
-    /** 刷新全选按钮文案与状态行选择计数。 */
-    private fun updateBatchBarState() {
-        if (!::selectAllButton.isInitialized) return
-        val allPaths = directoryAdapter.currentList.map { it.path }
-        val allSelected = allPaths.isNotEmpty() && selectedPaths.containsAll(allPaths)
-        selectAllButton.contentDescription = if (allSelected) "取消全选" else "全选"
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            selectAllButton.tooltipText = selectAllButton.contentDescription
-        }
+    private fun updateSelectionCount() {
         if (multiSelectMode) {
             syncMobileTitle()
             statusView.text = when {

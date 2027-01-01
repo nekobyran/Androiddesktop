@@ -623,6 +623,46 @@ class DesktopFileDragIntegrationTest {
         }
     }
 
+    @Test fun startupWallpaperAndUpdateEntry() = preservingDesktop {
+        val store = DesktopCustomizationStore(context)
+        val image = File(context.cacheDir, "start-wallpaper.png")
+        val pixels = android.graphics.Bitmap.createBitmap(2560, 2560, android.graphics.Bitmap.Config.ARGB_8888)
+        pixels.eraseColor(android.graphics.Color.MAGENTA)
+        image.outputStream().use { assertTrue(pixels.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+        pixels.recycle()
+        val uri = android.net.Uri.fromFile(image).toString()
+        store.save(store.load().copy(wallpaperMode = DesktopWallpaperMode.Local, wallpaperActiveUri = uri,
+            wallpaperUris = listOf(uri), wallpaperRotationEnabled = false, wallpaperDayNightEnabled = false,
+            colorSource = DesktopColorSource.System))
+        val started = SystemClock.uptimeMillis()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var host: MainActivity.DesktopHost
+            scenario.onActivity { host = field(it, "desktopHost") }
+            await("startup wallpaper") { onMain {
+                val view = host.wallpaperHost.getChildAt(0) as android.widget.ImageView
+                val wallpaper = view.drawable as? android.graphics.drawable.BitmapDrawable
+                wallpaper?.bitmap?.getPixel(0, 0) == android.graphics.Color.MAGENTA && view.alpha == 1f
+            } }
+            android.util.Log.i("StartupAcceptance", "Wallpaper observed after " + (SystemClock.uptimeMillis() - started) + " ms")
+            lateinit var panel: DesktopSettingsPanel
+            scenario.onActivity { activity ->
+                panel = DesktopSettingsPanel(activity, store, {}, {}, onAddDesktopWidget = {},
+                    onShowAppWidgetPicker = {}, shortcutStore = DesktopShortcutStore(activity),
+                    onShortcutsChanged = {}, dialogHost = activity, onManageFileApplications = {})
+                activity.addContentView(panel, android.widget.FrameLayout.LayoutParams(-1, -1))
+                panel.openPage("Updates")
+            }
+            fun updateRow() = descendants(panel).filterIsInstance<PreferenceRow>().firstOrNull {
+                it.contentDescription?.startsWith(panel.context.desktopText("软件更新")) == true
+            }
+            await("update preference") { onMain { updateRow() != null } }
+            onMainAction { assertTrue(requireNotNull(updateRow()).performClick()) }
+            await("update options") { onMain {
+                descendants(host.hostActivity.window.decorView).any { it is SoftwareUpdateView && it.isShown }
+            } }
+        }
+    }
+
     @Test fun fileRectangleAndSelectedMenu() = preservingDesktop {
         val root = File(context.filesDir, "documents").canonicalFile
         val directory = File(root, "band-${UUID.randomUUID()}")
@@ -653,7 +693,6 @@ class DesktopFileDragIntegrationTest {
                     val end = center(fileRow(second))
                     val down = SystemClock.uptimeMillis()
                     inject(down, MotionEvent.ACTION_DOWN, start)
-                    SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 100L)
                     for (step in 1..8) {
                         val t = step / 8f
                         inject(down, MotionEvent.ACTION_MOVE, start.first + (end.first - start.first) * t to
@@ -665,6 +704,9 @@ class DesktopFileDragIntegrationTest {
                         row(panel, first.name)?.isActivated == true && row(panel, second.name)?.isActivated == true
                     } }
                     instrumentation.waitForIdleSync()
+                    onMainAction {
+                        assertFalse(descendants(panel).any { it is android.widget.CheckBox || it.contentDescription == "复制选中项" })
+                    }
                     val selected = center(fileRow(first))
                     val hold = SystemClock.uptimeMillis()
                     inject(hold, MotionEvent.ACTION_DOWN, selected)
