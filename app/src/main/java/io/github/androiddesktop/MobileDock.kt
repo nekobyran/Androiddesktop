@@ -56,10 +56,17 @@ internal class MobileNavigation(private val host: MainActivity.DesktopHost) {
     init {
         fun action(key: String, label: String, icon: Int, invoke: (View) -> Unit) {
             val name = activity.desktopText(label)
-            val button = host.taskbarButton(name, false, 1f, icon, invoke).apply {
+            val button = android.widget.ImageButton(activity).apply {
                 tag = "mobile-dock-$key"
                 contentDescription = name
+                setImageResource(icon)
+                applyEntryIconTint(this, Material3Tokens.OnSurface)
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                val padding = host.dp(13)
+                setPadding(padding, padding, padding, padding)
                 background = Material3Tokens.ripple(Color.TRANSPARENT, host.dp(24))
+                AppMotion.installPressFeedback(this)
+                setOnClickListener { invoke(this) }
             }
             bar.addView(button, LinearLayout.LayoutParams(host.dp(48), host.dp(48)))
         }
