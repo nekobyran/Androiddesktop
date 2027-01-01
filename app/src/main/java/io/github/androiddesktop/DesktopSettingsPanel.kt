@@ -1074,15 +1074,7 @@ class DesktopSettingsPanel(
     private fun addSurfaceControls(parent: LinearLayout) = with(parent) {
         val style = state.surfaces
         val defaults = DesktopCustomization.Default.surfaces
-        fun preview(next: PanelAppearance) {
-            fun applyRows(group: ViewGroup) {
-                for (i in 0 until group.childCount) when (val child = group.getChildAt(i)) {
-                    is PreferenceRow -> child.applyStyle(next)
-                    is LinearLayout -> applyRows(child)
-                }
-            }
-            applyRows(this)
-        }
+        fun preview(next: PanelAppearance) = parent.previewRows(next)
         fun commit(transform: PanelAppearance.() -> PanelAppearance) {
             update { copy(surfaces = surfaces.transform()) }
             preview(state.surfaces)
@@ -1117,13 +1109,7 @@ class DesktopSettingsPanel(
             renderCategory(Category.Appearance, animate = false, anchor = anchor)
         }
         addOverviewPaper(parent)
-        addView(sectionHeader(ui("终端背景")))
-        addView(sliderRow(ui("终端背景不透明度"), state.terminalBackgroundOpacity, 0, 100, "%", default = DesktopCustomization.Default.terminalBackgroundOpacity) {
-            update { copy(terminalBackgroundOpacity = it) }
-        })
-        addView(toggleRow(ui("模拟透明背景"), ui("开启后终端背景透出桌面壁纸"), state.terminalTransparentBackground, default = DesktopCustomization.Default.terminalTransparentBackground) {
-            update { copy(terminalTransparentBackground = it) }
-        })
+        addTerminalBackground(parent, state)
         addView(actionRow(ui("桌面壁纸"), ui("图片、视频与轮换"), R.drawable.ic_wallpaper_24) { openPage("Wallpaper") })
         addStudioSettings(parent, "Global")
         addView(sectionHeader(ui("形状与表面")))

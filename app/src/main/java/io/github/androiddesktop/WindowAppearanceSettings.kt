@@ -156,3 +156,22 @@ internal fun DesktopSettingsPanel.addSurfaceMaterials(
         visibility = if (state.bottomBarSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE
     })
 }
+
+internal fun LinearLayout.previewRows(next: PanelAppearance) {
+    for (i in 0 until childCount) when (val child = getChildAt(i)) {
+        is PreferenceRow -> child.applyStyle(next)
+        is PreferenceList -> child.previewRows(next)
+    }
+}
+
+internal fun DesktopSettingsPanel.addTerminalBackground(
+    parent: LinearLayout, state: DesktopCustomization,
+) = with(parent) {
+    addView(sectionHeader(ui("终端背景")))
+    addView(sliderRow(ui("终端背景不透明度"), state.terminalBackgroundOpacity, 0, 100, "%", default = DesktopCustomization.Default.terminalBackgroundOpacity) {
+        update { copy(terminalBackgroundOpacity = it) }
+    })
+    addView(toggleRow(ui("模拟透明背景"), ui("开启后终端背景透出桌面壁纸"), state.terminalTransparentBackground, default = DesktopCustomization.Default.terminalTransparentBackground) {
+        update { copy(terminalTransparentBackground = it) }
+    })
+}
