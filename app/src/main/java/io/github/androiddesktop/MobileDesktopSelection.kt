@@ -19,6 +19,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ImageView
+import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -42,8 +45,10 @@ class MobileDesktopSelection(
     private val dialogHost: DesktopMaterialDialogHost,
     private val onSelectionChanged: (Set<String>) -> Unit,
     private val onRefresh: () -> Unit,
+    private val onArrange: () -> Unit,
     private val onDelete: (List<DesktopItemRecord>) -> Unit,
     private val onAddMobileWidget: () -> Unit,
+    private val openHomeSettings: (String, String?) -> Unit,
     private val onBackdropBlurChanged: (Boolean) -> Unit,
 ) {
     var isActive: Boolean = false
@@ -54,7 +59,7 @@ class MobileDesktopSelection(
     private val capsules = mutableListOf<View>()
     private val exitingCapsules = mutableListOf<View>()
     private var doneButton: MaterialButton? = null
-    private var widgetButton: MaterialButton? = null
+    private val tools = mutableListOf<View>()
     private var selectAllButton: MaterialButton? = null
     private var mergeButton: MaterialButton? = null
     private var deleteButton: MaterialButton? = null
@@ -213,31 +218,43 @@ class MobileDesktopSelection(
     }
 
     private fun buildCapsules() {
-        val done = capsule(
-            label = "完成",
-            iconRes = R.drawable.ic_check_24,
-            background = Material3Tokens.Primary,
-            foreground = Material3Tokens.OnPrimary,
-            description = "完成桌面编辑",
-        ) { finish() }
+        val glass = ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 46)
+        val ink = Material3Tokens.OnSurface
+        val done = capsule("完成", null, glass, ink, "完成桌面编辑") { finish() }
         doneButton = done
-        val widget = capsule(
-            label = "小组件",
-            iconRes = R.drawable.ic_add_24,
-            background = Material3Tokens.SecondaryContainer,
-            foreground = Material3Tokens.OnSecondaryContainer,
-            description = "添加小组件",
-        ) {
-            finish()
-            onAddMobileWidget()
+        fun tool(label: String, icon: Int, action: () -> Unit) {
+            tools += LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                isFocusable = true
+                contentDescription = label
+                addView(ImageView(context).apply {
+                    setImageResource(icon)
+                    imageTintList = ColorStateList.valueOf(ink)
+                    background = Material3Tokens.surface(glass, dp(24))
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                addView(TextView(context).apply {
+                    text = label
+                    textSize = 11f
+                    setSingleLine()
+                    setTextColor(ink)
+                    gravity = Gravity.CENTER
+                }, LinearLayout.LayoutParams(-1, dp(22)))
+                setOnClickListener {
+                    finish()
+                    action()
+                }
+                AppMotion.installPressFeedback(this)
+            }
         }
-        val selectAll = capsule(
-            label = "全选",
-            iconRes = null,
-            background = ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 238),
-            foreground = Material3Tokens.OnSurface,
-            description = "全选桌面项目",
-        ) { toggleSelectAll() }
+        tool("卡片", R.drawable.ic_add_24, onAddMobileWidget)
+        tool("壁纸与个性化", R.drawable.ic_wallpaper_24) { openHomeSettings("Wallpaper", null) }
+        tool("布局", R.drawable.ic_view_grid_24) { openHomeSettings("Desktop", "桌面每行图标") }
+        tool("桌面设置", R.drawable.ic_settings_24) { openHomeSettings("Desktop", null) }
+        val selectAll = capsule("整理", null, glass, ink, "整理桌面") {
+            if (selected.isEmpty()) onArrange() else toggleSelectAll()
+        }
         val merge = capsule(
             label = "",
             iconRes = R.drawable.ic_folder_add_24,
@@ -253,11 +270,10 @@ class MobileDesktopSelection(
             description = "删除所选项目",
         ) { confirmDeleteSelected() }
 
-        widgetButton = widget
         selectAllButton = selectAll
         mergeButton = merge
         deleteButton = delete
-        listOf(done, widget, selectAll, merge, delete).forEachIndexed { index, view ->
+        (listOf(done, selectAll, merge, delete) + tools).forEachIndexed { index, view ->
             overlayLayer.addView(
                 view,
                 FrameLayout.LayoutParams(
@@ -320,7 +336,7 @@ class MobileDesktopSelection(
         val current = capsules.toList()
         capsules.clear()
         doneButton = null
-        widgetButton = null
+        tools.clear()
         selectAllButton = null
         mergeButton = null
         deleteButton = null
@@ -371,12 +387,12 @@ class MobileDesktopSelection(
         val choosing = selected.isNotEmpty()
         doneButton?.text = if (choosing) "完成 · ${selected.size}" else "完成"
         doneButton?.contentDescription = "完成桌面编辑，已选择 ${selected.size} 项"
-        widgetButton?.visibility = if (choosing) View.GONE else View.VISIBLE
+        tools.forEach { it.visibility = if (choosing) View.GONE else View.VISIBLE }
         mergeButton?.visibility = if (canMerge(records)) View.VISIBLE else View.GONE
         deleteButton?.visibility = if (choosing) View.VISIBLE else View.GONE
         selectAllButton?.apply {
-            text = if (allSelected) "取消" else "全选"
-            contentDescription = if (allSelected) "取消全选" else "全选桌面项目"
+            text = if (!choosing) "整理" else if (allSelected) "取消" else "全选"
+            contentDescription = if (!choosing) "整理桌面" else if (allSelected) "取消全选" else "全选桌面项目"
             visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
         }
     }
@@ -485,13 +501,13 @@ class MobileDesktopSelection(
         val safeLeft = insets?.left ?: 0
         val safeTop = insets?.top ?: 0
         val safeRight = insets?.right ?: 0
-        val margin = dp(12)
+        val margin = dp(24)
         val gap = dp(8)
-        val height = dp(44)
+        val height = dp(36)
         val left = safeLeft + margin
         val right = overlayWidth - safeRight - margin
         val top = safeTop + dp(6)
-        val actions = listOfNotNull(widgetButton, deleteButton, mergeButton, selectAllButton)
+        val actions = listOfNotNull(deleteButton, mergeButton)
             .filter { it.visibility == View.VISIBLE }
         var edge = right
         fun place(view: View, start: Boolean) {
@@ -506,8 +522,17 @@ class MobileDesktopSelection(
             }
             edge -= width + gap
         }
-        actions.forEach { place(it, false) }
-        doneButton?.let { place(it, true) }
+        doneButton?.let { place(it, false) }
+        selectAllButton?.let { place(it, true) }
+        val bottom = (insets?.bottom ?: 0) + dp(12)
+        val row = if (actions.isEmpty()) tools else actions
+        val toolWidth = minOf(dp(104), (right - left) / row.size)
+        row.forEachIndexed { index, action ->
+            action.layoutParams = FrameLayout.LayoutParams(toolWidth, dp(72), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = bottom
+            }
+            action.translationX = (index - (row.size - 1) / 2f) * toolWidth
+        }
         capsules.forEach(View::bringToFront)
     }
 
@@ -517,7 +542,7 @@ class MobileDesktopSelection(
         const val PAGE_SCALE = 0.90f
         const val MIN_PAGE_SCALE = 0.82f
         const val PAGE_CORNER_DP = 28
-        const val PAGE_TINT_ALPHA = 48
+        const val PAGE_TINT_ALPHA = 0
     }
 
     /**

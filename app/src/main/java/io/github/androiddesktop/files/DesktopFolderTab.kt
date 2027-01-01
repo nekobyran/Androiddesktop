@@ -1,6 +1,10 @@
 package io.github.androiddesktop.files
 
 import android.app.Activity
+import android.content.ClipData
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.Drawable
@@ -108,6 +112,13 @@ internal class DesktopFolderPanel(
         addView(statusView, LayoutParams(LayoutParams.MATCH_PARENT, dp(30)))
         contentDescription = "桌面文件夹 ${source.title}"
         refresh()
+    }
+
+    fun childAtScreen(x: Int, y: Int): DesktopItemRecord? {
+        val origin = IntArray(2)
+        listView.getLocationOnScreen(origin)
+        val row = listView.findChildViewUnder((x - origin[0]).toFloat(), (y - origin[1]).toFloat()) ?: return null
+        return adapter.currentList.getOrNull(listView.getChildAdapterPosition(row))
     }
 
     fun onTabShown() {
@@ -488,9 +499,39 @@ internal class DesktopFolderPanel(
             }
             more.contentDescription = "项目操作 ${record.title}"
             row.setOnClickListener { performOpen(record, row) }
-            row.setOnLongClickListener {
-                performMenu(record, row, haptic = true)
-                true
+            fun startDrag(): Boolean = when (record.kind) {
+                DesktopItemKind.App -> row.startDragAndDrop(
+                    ClipData.newPlainText(record.title, record.packageName),
+                    View.DragShadowBuilder(icon), record, 0,
+                )
+                DesktopItemKind.File -> DesktopFileDrag(requireNotNull(record.filePath), record.title, record.id).startFrom(icon)
+                DesktopItemKind.Folder -> false
+            }
+            row.setOnLongClickListener { startDrag() }
+            var mouseDown = false
+            var x = 0f
+            var y = 0f
+            val slop = ViewConfiguration.get(activity).scaledTouchSlop
+            row.setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        mouseDown = event.isFromSource(InputDevice.SOURCE_MOUSE) && event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)
+                        x = event.rawX
+                        y = event.rawY
+                        if (mouseDown) view.parent.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_MOVE -> if (mouseDown && kotlin.math.hypot(event.rawX - x, event.rawY - y) > slop) {
+                        mouseDown = false
+                        view.cancelLongPress()
+                        view.parent.requestDisallowInterceptTouchEvent(false)
+                        return@setOnTouchListener startDrag()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        mouseDown = false
+                        view.parent.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                false
             }
             row.setOnContextClickListener {
                 performMenu(record, row, haptic = false)

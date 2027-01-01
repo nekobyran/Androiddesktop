@@ -33,6 +33,79 @@ import java.util.concurrent.atomic.AtomicInteger
 class DesktopSelectionAndDropTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun folderDragDestinationsAndMobileResize() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val prefix = "folder-" + UUID.randomUUID()
+                val isolated = object : ContextWrapper(activity.applicationContext) {
+                    override fun getApplicationContext(): Context = this
+                    override fun getSharedPreferences(name: String, mode: Int) =
+                        super.getSharedPreferences(prefix + name, mode)
+                }
+                val layer = FrameLayout(activity)
+                val overlay = FrameLayout(activity)
+                fun layout(view: View) {
+                    val spec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+                    view.measure(spec, spec)
+                    view.layout(0, 0, 1080, 1080)
+                }
+                layout(layer)
+                layout(overlay)
+                val store = DesktopItemStore(isolated, DesktopItemStore.PROFILE_DESKTOP)
+                val app = DesktopApp("目标", "fixture.target", "A", "")
+                var opened = ""
+                val host = DesktopItemHost(activity, layer, overlay, BlurTarget(activity), BlurTarget(activity), store,
+                    { listOf(app) }, { app }, { ColorDrawable(Color.BLUE) }, { _, _ -> }, { _, _, _ -> }, activity,
+                    launchFileWithApp = { path, _, pkg -> opened = "$pkg/$path" },
+                    mobileDrag = { store.profile == DesktopItemStore.PROFILE_MOBILE })
+                val folder = store.addFolder("分类", 0, 0)
+                val child = store.addApp(app, folder, 0, 0)
+                val other = store.addApp(DesktopApp("其他", "fixture.second", "B", ""), null, 200, 0)
+                val file = store.addFile(File(activity.filesDir, "a.txt").apply { writeText("test") }.absolutePath, "a.txt", null, 400, 0)
+                val file2 = store.addFile(File(activity.filesDir, "b.txt").apply { writeText("test") }.absolutePath, "b.txt", null, 600, 0)
+                host.arrange()
+                host.refresh(false)
+                layout(layer)
+                fun onto(from: String, to: String) {
+                    val v = host.selectionViews().getValue(to)
+                    assertTrue(host.dropShortcut(from, v.x + v.width / 2f, v.y + v.height / 2f))
+                    layout(layer)
+                }
+                onto(file, other)
+                assertEquals("fixture.second/${activity.filesDir}/a.txt", opened)
+                assertTrue(host.dropShortcut(file, 0f, 0f, folder))
+                assertEquals(folder, store.load().single { it.id == file }.parentFolderId)
+                onto(child, other)
+                val merged = store.load().single { it.id == other }.parentFolderId
+                assertNotNull(merged)
+                assertEquals(merged, store.load().single { it.id == child }.parentFolderId)
+                onto(file, file2)
+                val docs = store.load().single { it.id == file2 }.parentFolderId
+                assertNotNull(docs)
+                assertEquals(docs, store.load().single { it.id == file }.parentFolderId)
+                assertTrue(host.switchProfile(DesktopItemStore.PROFILE_MOBILE))
+                val big = store.addFolder("大文件夹", 0, 0)
+                store.resizeFolder(big, FolderSpan(4, 4))
+                val one = store.addFile(File(activity.filesDir, "1.txt").apply { writeText("test") }.absolutePath, "一", big, 0, 0)
+                val two = store.addFile(File(activity.filesDir, "2.txt").apply { writeText("test") }.absolutePath, "二", big, 0, 0)
+                store.reorderChild(two, one)
+                assertEquals(listOf(two, one), store.load().filter { it.parentFolderId == big }.map { it.id })
+                host.refresh(false)
+                layout(layer)
+                val view = host.selectionViews().getValue(big)
+                assertTrue(view.width > 540 && view.height > 540)
+                val rect = android.graphics.Rect(view.left, view.top, view.right, view.bottom)
+                for (item in host.selectionViews().values) if (item !== view) {
+                    assertFalse(rect.intersects(item.left, item.top, item.right, item.bottom))
+                }
+                assertTrue(host.beginMobileSelection())
+                layout(overlay)
+                for (label in listOf("卡片", "布局", "壁纸与个性化", "桌面设置")) assertTrue(label, findText(overlay, label))
+                assertTrue(host.endMobileSelection())
+            }
+        }
+    }
+
     @Test fun emptyDesktopLongDragSelectsAndPreservesContextAndClick() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var desktop: FrameLayout
