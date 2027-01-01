@@ -1610,7 +1610,7 @@ private fun dmsDashText(
 private fun dmsDashCardBackground(context: Context): GradientDrawable =
     GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
-        setColor(Material3Tokens.SurfaceContainerHigh)
+        setColor(panelLayerColor())
         cornerRadius = dmsDashDp(context, DmsDashView.CardRadiusDp).toFloat()
     }
 

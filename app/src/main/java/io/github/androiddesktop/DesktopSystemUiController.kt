@@ -46,7 +46,6 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnNextLayout
 
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
 
 import com.google.android.material.divider.MaterialDivider
 
@@ -180,13 +179,16 @@ class DesktopSystemUiController(
     internal var dmsBarSurface: View? = null
         private set
     /** 整个顶栏布局（DesktopTopBarLayout），供弹层按段解析衔接底沿与边界。 */
-    private var dmsBarLayout: View? = null
+    private var dmsBarLayout: DesktopTopBarLayout? = null
     internal var dmsBarColor: Int = Material3Tokens.SurfaceContainer
         private set
     private var activePanelAnchor: View? = null
     private var activePanelTitle: String? = null
     private val topBarPopout by lazy {
-        DmsConnectedPopout(activity) {
+        DmsConnectedPopout(activity, { corner ->
+            topBarPanelSurface(activity, blurTarget, callbacks.customization(), corner)
+        }) {
+            inbox = null
             activePanelAnchor = null
             activePanelTitle = null
             dateTimeDashView = null
@@ -232,6 +234,8 @@ class DesktopSystemUiController(
     fun buildTopBar(): View {
         disposed = false
         val config = callbacks.customization()
+        bell = null
+        unreadDot = null
         val resourcesConfig = activity.resources.configuration
         taskbarEnabled = config.barWidgets.enabled(BarWidget.Tasks)
         compactRunningApps = resourcesConfig.screenWidthDp < 600
@@ -326,14 +330,14 @@ class DesktopSystemUiController(
         val launcherWorkspace = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(topBarRegion(launcherButton, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)))
+            addView(topBarRegion(launcherButton), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)))
             val strip = LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 contentDescription = activity.desktopText("工作区概览")
                 tag = "topbar-workspaces"
             }
             spaceStrip = strip
-            addView(topBarRegion(strip, config), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)))
+            addView(topBarRegion(strip), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)))
             refreshBarSpaces()
         }
         leftCluster.addView(launcherWorkspace, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -379,7 +383,7 @@ class DesktopSystemUiController(
                 FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
             )
         }.also { rail ->
-            val runningSurface = topBarRegion(rail, config)
+            val runningSurface = topBarRegion(rail)
             runningAppsRegion = runningSurface
             leftCluster.addView(
                 runningSurface,
@@ -389,14 +393,14 @@ class DesktopSystemUiController(
             )
         }
         val mediaButton = topBarIconButton(R.drawable.ic_music_note_24, activity.desktopText("媒体"), leftCapsuleOnColor) { liveIsland?.showBarMedia() }
-        mediaShortcut = topBarRegion(mediaButton, config).also { leftCluster.addView(it, LinearLayout.LayoutParams(dp(36), dp(28)).apply { marginStart = dp(4) }) }
+        mediaShortcut = topBarRegion(mediaButton).also { leftCluster.addView(it, LinearLayout.LayoutParams(dp(36), dp(28)).apply { marginStart = dp(4) }) }
         focusedAppLabel = label("", 12f, true, leftCapsuleOnColor).apply {
             DmsTypography.apply(this, 600)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
         }
-        val focusedTitleSurface = topBarRegion(focusedAppLabel!!, config).also { surface ->
+        val focusedTitleSurface = topBarRegion(focusedAppLabel!!).also { surface ->
             // 顶栏入口统一为圆形按钮；当前应用名不再占一条宽胶囊。
             surface.visibility = View.GONE
             leftCluster.addView(surface, LinearLayout.LayoutParams(dp(108), ViewGroup.LayoutParams.MATCH_PARENT).apply {
@@ -462,7 +466,7 @@ class DesktopSystemUiController(
             addView(View(activity).apply { visibility = View.GONE })
         }
         lastNotificationAppsSignature = ""
-        val traySurface = topBarRegion(notificationAppsHost!!, config).apply { visibility = View.GONE }
+        val traySurface = topBarRegion(notificationAppsHost!!).apply { visibility = View.GONE }
         rightCluster.addView(traySurface, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)))
         val widgets = config.barWidgets
         val controls = LinearLayout(activity).apply {
@@ -527,6 +531,20 @@ class DesktopSystemUiController(
         } else null
         item(BarWidget.Notifications, R.drawable.ic_notifications_24) { showNotificationCenter(it) }?.let {
             notificationCenterAnchor = it
+            bell = it
+            unreadDot = View(activity).apply {
+                background = DesktopCapsuleControls.capsuleDrawable(Material3Tokens.Primary, dp(6))
+                visibility = View.GONE
+            }.also { dot ->
+                it.addView(dot, FrameLayout.LayoutParams(dp(6), dp(6), Gravity.TOP or Gravity.START).apply {
+                    marginStart = dp(20)
+                    topMargin = dp(2)
+                })
+            }
+            it.setOnContextClickListener {
+                toggleSilent()
+                true
+            }
         }
         item(BarWidget.ControlCenter, R.drawable.ic_tune_24) { showControlCenter(it) }
         item(BarWidget.Power, R.drawable.ic_power_settings_new_24) { anchor ->
@@ -554,11 +572,11 @@ class DesktopSystemUiController(
         overflow.tag = "topbar-status-overflow"
         controls.addView(overflow)
         val priority = listOfNotNull(
-            buttons[BarWidget.Notifications], buttons[BarWidget.Network], buttons[BarWidget.Bluetooth],
-            buttons[BarWidget.Volume], batteryView, buttons[BarWidget.ControlCenter], buttons[BarWidget.Power],
+            buttons[BarWidget.ControlCenter], buttons[BarWidget.Notifications], buttons[BarWidget.Network], buttons[BarWidget.Bluetooth],
+            buttons[BarWidget.Volume], batteryView, buttons[BarWidget.Power],
             buttons[BarWidget.Microphone], buttons[BarWidget.Keyboard], buttons[BarWidget.Performance], coreView,
         )
-        val controlsSurface = topBarRegion(controls, config)
+        val controlsSurface = topBarRegion(controls)
         val trayParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, capsuleHeight)
         systemRow.addView(rightCluster, trayParams)
         val notificationGap = fixedSpacer(TOP_BAR_CAPSULE_GAP_DP)
@@ -665,29 +683,13 @@ class DesktopSystemUiController(
         return bar
     }
 
-    /** DMS widgets sit on the shared bar, with their own subtle rounded face. */
-    private fun topBarRegion(
-        content: View,
-        config: DesktopCustomization,
-        faceHeight: Int = dp(TOP_BAR_FACE_HEIGHT_DP),
-        regionHeight: Int = capsuleHeightPx(),
-        statusCapsule: Boolean = false,
-    ): FrameLayout = FrameLayout(activity).apply {
-        clipChildren = true
-        clipToPadding = false
-        val horizontalPadding = if (statusCapsule) 0 else dp(TOP_BAR_SURFACE_PADDING_DP)
-        setPadding(horizontalPadding, 0, horizontalPadding, 0)
-        val inset = ((regionHeight - faceHeight) / 2).coerceAtLeast(0)
-        if (config.barWidgets.face == BarFace.Fused) background = android.graphics.drawable.InsetDrawable(
-            Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 150),
-                if (statusCapsule || config.finderLayoutStyle == DesktopTopBarLayoutStyle.TripleSection)
-                    faceHeight / 2 else dp(DesktopShape.RADIUS_DP),
-            ), 0, inset, 0, inset,
-        )
-        val contentWidth = if (statusCapsule) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
-        addView(content, FrameLayout.LayoutParams(contentWidth, ViewGroup.LayoutParams.MATCH_PARENT))
+    // The lane paints the only material. Child containers own spacing and state layers.
+    private fun topBarRegion(content: View): FrameLayout = FrameLayout(activity).apply {
+        val padding = dp(TOP_BAR_SURFACE_PADDING_DP)
+        setPadding(padding, 0, padding, 0)
+        addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
+
     internal fun refreshRunningIcons(keys: Set<String>) {
         if (disposed || keys.isEmpty()) return
         for (app in callbacks.runningApps()) {
@@ -797,7 +799,7 @@ class DesktopSystemUiController(
         val overflow = runningAppsOverflowButton ?: label("", 10.5f, true, leftCapsuleOnColor).apply {
             gravity = Gravity.CENTER
             background = Material3Tokens.ripple(
-                ColorUtils.setAlphaComponent(leftCapsuleOnColor, 16),
+                Color.TRANSPARENT,
                 capsuleHeightPx() / 2,
             )
             tag = "topbar-running-overflow"
@@ -993,7 +995,7 @@ class DesktopSystemUiController(
                 minHeight = 0
                 minimumHeight = 0
                 shapeAppearanceModel = shapeAppearanceModel.withCornerSize(com.google.android.material.shape.RelativeCornerSize(0.5f))
-                backgroundTintList = ColorStateList.valueOf(ColorUtils.setAlphaComponent(rightCapsuleOnColor, 16))
+                backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
                 contentDescription = "${entry.appLabel} 有通知"
                 AppMotion.installPressFeedback(this)
                 setOnClickListener {
@@ -1097,7 +1099,9 @@ class DesktopSystemUiController(
         val iconPx = dp(18)
         val buttonWidth = (heightPx * widthRatio).toInt().coerceAtLeast(heightPx)
         val button = FrameLayout(activity).apply {
-            val fill = if (callbacks.customization().barWidgets.face == BarFace.Capsule) Material3Tokens.SurfaceContainerHigh else Color.TRANSPARENT
+            val config = callbacks.customization()
+            val fill = if (config.barWidgets.face == BarFace.Capsule && !config.finderSurfaceStyle.blurred)
+                ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 18) else Color.TRANSPARENT
             background = DesktopCapsuleControls.capsuleRipple(activity, fill, heightPx)
             minimumWidth = buttonWidth
             clipChildren = false
@@ -1351,11 +1355,18 @@ class DesktopSystemUiController(
 
     private fun refreshTopBarNotifications() {
         val notifications = DesktopNotificationRepository.snapshot()
-        readouts[BarWidget.Notifications]?.update(notifications.size.toString())
+        inbox?.takeIf { it.isShown && topBarPopout.isShowing }?.let {
+            val enabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
+            val visible = if (enabled) notifications else emptyList()
+            DesktopNotificationRepository.markRead(visible)
+            it.render(visible, enabled, silent)
+        }
+        updateBell(notifications)
+        if (activePanelAnchor === dmsBarLayout?.center) topBarPopout.refreshIslandHeader()
         refreshNotificationAppIcons(notifications)
         val islandPolicy = callbacks.customization()
         liveIsland?.update(notifications) { entry ->
-            entry.packageName !in islandPolicy.notificationIslandBlockedPackages &&
+            !silent && entry.packageName !in islandPolicy.notificationIslandBlockedPackages &&
                 (!islandPolicy.finderIslandAllowlistEnabled || entry.packageName in islandPolicy.finderIslandAllowedPackages)
         }
     }
@@ -1589,129 +1600,51 @@ class DesktopSystemUiController(
         val media = liveIsland?.dashMedia()
         dash.updateMedia(media)
     }
-    private fun showNotificationCenter(anchor: View? = null) {
-        val listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
-        val entries = if (listenerEnabled) DesktopNotificationRepository.snapshot() else emptyList()
-        showLargePanel(anchor, activity.desktopText("通知中心"), 416) { body ->
-            if (!listenerEnabled) {
-                body.gravity = Gravity.CENTER_HORIZONTAL
-                body.addView(label(activity.desktopText("暂无通知"), 20f, true, Material3Tokens.OnSurface))
-                body.addView(label(activity.desktopText("开启通知使用权后，Androiddesktop 会在这里显示当前系统通知。"), 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
-                body.addView(actionButton(activity.desktopText("前往设置")) {
-                    activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                })
-            } else if (entries.isEmpty()) {
-                body.gravity = Gravity.CENTER_HORIZONTAL
-                body.addView(label(activity.desktopText("暂无通知"), 20f, true, Material3Tokens.OnSurface))
-                body.addView(label(activity.desktopText("当前没有可显示的系统通知。"), 12f, false, Material3Tokens.OnSurfaceVariant), marginTop(8))
-            } else {
-                                entries.take(12).forEach { entry ->
-                    val card = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.TOP
-                        setPadding(dp(12), dp(11), dp(14), dp(11))
-                        background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(12))
-                        addView(MaterialCardView(activity).apply {
-                            radius = dp(2).toFloat()
-                            cardElevation = 0f
-                            setCardBackgroundColor(Material3Tokens.SurfaceContainerHighest)
-                            addView(ImageView(activity).apply {
-                                setImageDrawable(
-                                    MonochromeIconTint.appIcon(
-                                        "pkg:${entry.packageName}",
-                                        runCatching { activity.packageManager.getApplicationIcon(entry.packageName) }.getOrNull()
-                                            ?: ContextCompat.getDrawable(activity, R.drawable.ic_notifications_24),
-                                        Material3Tokens.OnSurface,
-                                        resources = activity.resources,
-                                    ),
-                                )
-                                scaleType = ImageView.ScaleType.FIT_CENTER
-                                setPadding(dp(8), dp(8), dp(8), dp(8))
-                            }, FrameLayout.LayoutParams(dp(44), dp(44)))
-                        }, LinearLayout.LayoutParams(dp(44), dp(44)))
-                        addView(LinearLayout(activity).apply {
-                            orientation = LinearLayout.VERTICAL
-                            addView(label(entry.appLabel, 10.5f, true, Material3Tokens.Primary))
-                            addView(label(entry.title, 13f, true, Material3Tokens.OnSurface), marginTop(3))
-                            val detail = entry.bigText.ifBlank { entry.text }
-                            if (detail.isNotBlank()) addView(label(detail, 11.5f, false, Material3Tokens.OnSurfaceVariant), marginTop(3))
-                            if (entry.subText.isNotBlank()) {
-                                addView(label(entry.subText, 10f, false, Material3Tokens.OnSurfaceVariant), marginTop(3))
-                            }
-                            val status = buildList {
-                                add(android.text.format.DateUtils.getRelativeTimeSpanString(
-                                    entry.postedAtMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
-                                ).toString())
-                                if (entry.groupKey != null) add(activity.getString(R.string.live_island_group))
-                                if (entry.isOngoing) add(activity.getString(R.string.live_island_ongoing))
-                            }.joinToString(" · ")
-                            addView(label(status, 10f, false, Material3Tokens.OnSurfaceVariant), marginTop(3))
-                            if (entry.progressMax > 0 || entry.progressIndeterminate) {
-                                addView(android.widget.ProgressBar(
-                                    activity,
-                                    null,
-                                    android.R.attr.progressBarStyleHorizontal,
-                                ).apply {
-                                    isIndeterminate = entry.progressIndeterminate
-                                    max = entry.progressMax.coerceAtLeast(1)
-                                    progress = entry.progress.coerceIn(0, max)
-                                    progressTintList = ColorStateList.valueOf(Material3Tokens.Primary)
-                                    progressBackgroundTintList = ColorStateList.valueOf(
-                                        ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 48),
-                                    )
-                                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply {
-                                    topMargin = dp(6)
-                                })
-                            }
-                            val actions = entry.actions.filter { it.title?.toString()?.isNotBlank() == true }.take(3)
-                            if (actions.isNotEmpty()) {
-                                addView(LinearLayout(activity).apply {
-                                    orientation = LinearLayout.HORIZONTAL
-                                    actions.forEachIndexed { index, action ->
-                                        addView(actionButton(action.title.toString()) {
-                                            val intent = action.actionIntent
-                                            if (intent == null) {
-                                                DesktopFeedback.show(activity.window.decorView, activity.getString(R.string.live_island_action_unavailable))
-                                            } else {
-                                                runCatching { intent.send() }.onFailure {
-                                                    DesktopFeedback.show(activity.window.decorView, activity.getString(R.string.live_island_open_failed))
-                                                }
-                                            }
-                                        }.apply {
-                                            textSize = 11f
-                                            minWidth = 0
-                                            minimumWidth = 0
-                                            maxLines = 1
-                                            ellipsize = TextUtils.TruncateAt.END
-                                            insetTop = 0
-                                            insetBottom = 0
-                                            setPadding(dp(4), 0, dp(4), 0)
-                                        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                                            if (index > 0) marginStart = dp(4)
-                                        })
-                                    }
-                                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                                    topMargin = dp(6)
-                                })
-                            }
-                        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
-                        if (entry.contentIntent != null) {
-                            isClickable = true
-                            isFocusable = true
-                            background = Material3Tokens.ripple(Material3Tokens.SurfaceContainerHigh, dp(12))
-                            setOnClickListener {
-                                runCatching { entry.contentIntent.send() }
-                                    .onFailure { DesktopFeedback.show(activity.window.decorView, activity.desktopText("通知已失效")) }
-                            }
-                        }
-                    }
+    private val notificationPrefs = activity.getSharedPreferences("desktop.inbox", Context.MODE_PRIVATE)
+    private var silent = notificationPrefs.getBoolean("silent", false)
+    private var inbox: NotificationInbox? = null
+    private var bell: FrameLayout? = null
+    private var unreadDot: View? = null
 
-                    body.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(8)
-                    })
-                }
-            }
+    private fun toggleSilent() {
+        silent = !silent
+        notificationPrefs.edit().putBoolean("silent", silent).apply()
+        refreshTopBarNotifications()
+    }
+
+    private fun updateBell(entries: List<DesktopNotificationRepository.Entry>) {
+        val unread = entries.count { it.revision > DesktopNotificationRepository.readThrough }
+        val icon = when {
+            silent -> R.drawable.ic_notifications_paused_24
+            unread > 0 -> R.drawable.ic_notifications_active_24
+            else -> R.drawable.ic_notifications_24
         }
+        (bell?.getChildAt(0) as? ImageView)?.setImageResource(icon)
+        unreadDot?.visibility = if (!silent && unread > 0) View.VISIBLE else View.GONE
+        readouts[BarWidget.Notifications]?.update(if (silent) activity.desktopText("静音") else unread.toString())
+    }
+
+    private fun showNotificationCenter(anchor: View? = null) {
+        val bar = dmsBarLayout ?: return
+        val title = activity.desktopText("通知中心")
+        val target = anchor ?: bell ?: bar
+        if (topBarPopout.isShowing && activePanelAnchor === target && activePanelTitle == title) {
+            topBarPopout.dismiss()
+            return
+        }
+        val center = NotificationInbox(activity, ::toggleSilent, {
+            handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        }, { topBarPopout.dismiss(false) })
+        val enabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
+        val entries = if (enabled) DesktopNotificationRepository.snapshot() else emptyList()
+        DesktopNotificationRepository.markRead(entries)
+        updateBell(entries)
+        center.render(entries, enabled, silent)
+        topBarPopout.show(bar, target, center, 416, dmsBarColor, requestedHeightPx = dp(536),
+            connectedRadiusDp = callbacks.customization().finderConnectedRadiusDp)
+        inbox = center
+        activePanelAnchor = target
+        activePanelTitle = title
     }
 
     private fun handoffFromActivePanel(action: () -> Unit) {
@@ -1873,6 +1806,7 @@ class DesktopSystemUiController(
             topBarPopout.dismiss()
             return
         }
+        inbox = null
         val targetAnchor = anchor ?: activePanelAnchor ?: barSurface
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1895,11 +1829,6 @@ class DesktopSystemUiController(
             setPadding(dp(16), dp(8), dp(8), dp(4))
             addView(label(title, 16f, true, Material3Tokens.OnSurface).apply { DmsTypography.apply(this, 600) },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (title == activity.desktopText("通知中心")) {
-                addView(islandIconButton(R.drawable.ic_settings_24, activity.desktopText("通知设置")) {
-                    handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                })
-            }
             addView(islandIconButton(R.drawable.ic_close_24, "关闭$title") { dismissTopBarPanel() })
         }
         val content = LinearLayout(activity).apply {

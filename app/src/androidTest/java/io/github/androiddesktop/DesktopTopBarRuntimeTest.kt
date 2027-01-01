@@ -205,7 +205,7 @@ class DesktopTopBarRuntimeTest {
                         if (style == DesktopTopBarLayoutStyle.TripleSection) {
                             check(bluetooth.isShown)
                             check(view.findViewWithTag<View>("topbar-Performance") == null)
-                            check(view.findViewWithTag<View>("topbar-ControlCenter") == null)
+                            check(view.findViewWithTag<View>("topbar-ControlCenter").isShown)
                         } else {
                             check(bluetooth == null)
                             check(wifi.width > wifi.height)
@@ -230,7 +230,10 @@ class DesktopTopBarRuntimeTest {
         }
     }
 
-    private fun withIslandDesktop(check: (MainActivity, DesktopCustomizationStore, DesktopSystemUiController) -> Unit) {
+    private fun withIslandDesktop(
+        configure: (DesktopCustomization) -> DesktopCustomization = { it },
+        check: (MainActivity, DesktopCustomizationStore, DesktopSystemUiController) -> Unit,
+    ) {
         val context = instrumentation.targetContext
         assumeTrue(context.packageName.endsWith(".nyxuribar"))
         val store = DesktopCustomizationStore(context)
@@ -238,8 +241,8 @@ class DesktopTopBarRuntimeTest {
         val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
         val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
         prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
-        store.save(original.copy(displayMode = DesktopDisplayMode.Desktop, finderEnabled = true,
-            windowMode = DesktopWindowMode.Rules, lockLandscape = false))
+        store.save(configure(original.copy(displayMode = DesktopDisplayMode.Desktop, finderEnabled = true,
+            windowMode = DesktopWindowMode.Rules, lockLandscape = false)))
         try {
             withMigrationWindow { scenario ->
                 lateinit var activity: MainActivity
@@ -320,6 +323,172 @@ class DesktopTopBarRuntimeTest {
     }
 
     @Test
+    fun islandInboxAndControlCenter() = withIslandDesktop(configure = {
+        it.copy(finderLayoutStyle = DesktopTopBarLayoutStyle.TripleSection, finderSurfaceStyle = DesktopSurfaceStyle.Gaussian,
+            surfaces = it.surfaces.copy(blurEnabled = true))
+    }) { activity, _, controller ->
+        val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+        val island = readField<DesktopLiveIsland>(controller, "liveIsland")
+        val popup = readField<Lazy<DmsConnectedPopout>>(controller, "topBarPopout\$delegate")
+        val target = readField<FrameLayout>(controller, "blurTarget")
+        fun panel() = readField<ViewGroup?>(popup.value, "contentHost")
+        fun contour() = readField<IslandContour?>(popup.value, "contour")
+        fun resting() = readField<android.animation.ValueAnimator?>(popup.value, "bodyAnimator") == null
+        fun blurred() = panel()?.findViewWithTag<View>("topbar-panel-blur")?.let {
+            it.isShown && it.isHardwareAccelerated && it.width == panel()?.width && it.height == panel()?.height
+        } == true
+        await("bar mounted") { onMainValue {
+            bar.translationY == 0f && bar.center.width > 0 && activity.hasWindowFocus()
+        } }
+        val control = bar.findViewWithTag<View>("topbar-ControlCenter")
+        val bell = bar.findViewWithTag<View>("topbar-Notifications")
+        val frames = mutableListOf("phase,time,left,top,width,height,surfaceScale")
+        val start = SystemClock.uptimeMillis()
+        var phase = "opening"
+        var smallest = Int.MAX_VALUE
+        var largest = 0
+        val captures = mutableListOf<Pair<Long, android.graphics.Bitmap>>()
+        var copying = false
+        val track = android.view.ViewTreeObserver.OnPreDrawListener {
+            contour()?.let { current ->
+                val box = readField<Rect>(current, "bounds")
+                frames.add("$phase,${SystemClock.uptimeMillis() - start},${box.left},${box.top},${box.width()},${box.height()},${panel()?.scaleX}")
+                if (phase == "opening" && !copying && captures.size < 35) {
+                    val elapsed = SystemClock.uptimeMillis() - start
+                    val p = requireNotNull(panel())
+                    val xy = IntArray(2).also(p::getLocationInWindow)
+                    val crop = Rect(xy[0], xy[1], xy[0] + p.width, xy[1] + (94 * bar.resources.displayMetrics.density).toInt())
+                    val image = android.graphics.Bitmap.createBitmap(720, 96, android.graphics.Bitmap.Config.ARGB_8888)
+                    copying = true
+                    android.view.PixelCopy.request(activity.window, crop, image, { result ->
+                        if (result == android.view.PixelCopy.SUCCESS) captures.add(elapsed to image)
+                        else image.recycle()
+                        copying = false
+                    }, android.os.Handler(android.os.Looper.getMainLooper()))
+                }
+                smallest = minOf(smallest, box.width())
+                largest = maxOf(largest, box.width())
+            }
+            true
+        }
+        val pattern = object : View(activity) {
+            val paint = android.graphics.Paint()
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                for (x in 0 until width step 14) {
+                    paint.color = if (x % 28 == 0) 0xff637be6.toInt() else 0xffffb88f.toInt()
+                    canvas.drawRect(x.toFloat(), 0f, x + 14f, height.toFloat(), paint)
+                }
+            }
+        }
+        fun capture(name: String, view: View) {
+            val bounds = Rect()
+            onMain {
+                val xy = IntArray(2)
+                view.getLocationInWindow(xy)
+                bounds.set(xy[0], xy[1], xy[0] + view.width, xy[1] + view.height)
+            }
+            val bitmap = android.graphics.Bitmap.createBitmap(bounds.width(), bounds.height(), android.graphics.Bitmap.Config.ARGB_8888)
+            val done = java.util.concurrent.CountDownLatch(1)
+            var result = -1
+            android.view.PixelCopy.request(activity.window, bounds, bitmap, {
+                result = it
+                done.countDown()
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            check(done.await(4, java.util.concurrent.TimeUnit.SECONDS) && result == android.view.PixelCopy.SUCCESS)
+            java.io.File(activity.filesDir, "inbox-$name.png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            bitmap.recycle()
+        }
+        try {
+            onMain {
+                check(bell.isShown && control.isShown)
+                check(listOf(bar.surfaceStart, bar.surfaceCenter, bar.surfaceEnd).all { it is eightbitlab.com.blurview.CroppedBlurView })
+                check(bar.controlsPill.background == null)
+                controller.setWorkspaceVisible(false)
+                target.addView(pattern, FrameLayout.LayoutParams(-1, -1))
+                bar.viewTreeObserver.addOnPreDrawListener(track)
+            }
+            island.tapIsland(0.5f)
+            await("expanded from capsule") { onMainValue { contour() != null && resting() && blurred() } }
+            onMain {
+                val box = readField<Rect>(requireNotNull(contour()), "bounds")
+                check(box.width() == panel()?.width && box.height() == panel()?.height)
+                check(smallest < largest && largest > bar.center.width)
+                assertEquals(0f, bar.center.alpha, 0.001f)
+                phase = "closing"
+                controller.dismissTopBarPanel()
+            }
+            await("reverse capsule") { onMainValue {
+                val shape = contour() ?: return@onMainValue false
+                val before = Rect(readField<Rect>(shape, "bounds"))
+                if (before.width() !in (bar.center.width + 2) until (largest - 4)) return@onMainValue false
+                phase = "reopening"
+                bar.center.performClick()
+                assertSame(shape, contour())
+                assertEquals(before, readField<Rect>(shape, "bounds"))
+                true
+            } }
+            await("resumed") { onMainValue { resting() && blurred() && contour() != null } }
+            island.tapIsland(0.5f)
+            await("capsule restored") { onMainValue { panel() == null && bar.center.alpha == 1f } }
+            onMain { control.performClick() }
+            await("control center visible with blur") { onMainValue { resting() && blurred() && contour() == null } }
+            onMain { bell.performClick() }
+            await("inbox opened") { onMainValue { resting() && blurred() && readField<NotificationInbox?>(controller, "inbox") != null } }
+            val inbox = readField<NotificationInbox>(controller, "inbox")
+            val now = System.currentTimeMillis()
+            val data = listOf("设计评审", "周会纪要", "项目资料", "下载完成", "日程提醒").mapIndexed { i, title ->
+                val app = if (i < 3) activity.packageName else if (i == 3) "com.android.settings" else "android"
+                val label = if (i < 3) "Androiddesktop" else if (i == 3) "文件" else "日历"
+                val detail = listOf("新版桌面已准备好预览", "周五上午十点", "共享文件已更新", "春日摄影集.zip", "半小时后开始")[i]
+                DesktopNotificationRepository.Entry("mock$i", app, label, title, detail,
+                    now - i * 180000L, now, (10 - i).toLong(), null)
+            }
+            onMain { inbox.render(data, true, false) }
+            fun inboxSettled() = onMainValue {
+                val card = requireNotNull(panel())
+                !AppMotion.isRunning(card) && !card.isLayoutRequested && inbox.height == card.height
+            }
+            instrumentation.waitForIdleSync()
+            await("collapsed group height") { inboxSettled() }
+            val foldedHeight = inbox.height
+            capture("groups", inbox)
+            onMain {
+                val list = readField<android.widget.LinearLayout>(inbox, "list")
+                assertEquals(3, list.childCount)
+                check(list.getChildAt(0).findViewWithTag<View>("inbox-expand").performClick())
+                check(list.getChildAt(0).isSelected)
+            }
+            await("expanded height") { inboxSettled() && inbox.height > foldedHeight }
+            instrumentation.waitForIdleSync()
+            capture("expanded", inbox)
+            onMain { inbox.render(emptyList(), true, false) }
+            instrumentation.waitForIdleSync()
+            await("empty height") { inboxSettled() && inbox.height == (292 * inbox.resources.displayMetrics.density).roundToInt() }
+            instrumentation.waitForIdleSync()
+            capture("empty", inbox)
+            onMain { controller.dismissTopBarPanel() }
+            await("clean dismissal") { onMainValue { panel() == null } }
+        } finally {
+            onMain {
+                bar.viewTreeObserver.removeOnPreDrawListener(track)
+                target.removeView(pattern)
+                controller.setWorkspaceVisible(true)
+            }
+            java.io.File(activity.filesDir, "inbox-contour.csv").writeText(frames.joinToString("\n"))
+            java.util.zip.ZipOutputStream(java.io.File(activity.filesDir, "inbox-motion.zip").outputStream()).use { zip ->
+                captures.forEachIndexed { i, (time, bitmap) ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("$i-$time.png"))
+                    check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, zip))
+                    zip.closeEntry()
+                    bitmap.recycle()
+                }
+            }
+        }
+    }
+
+    @Test
     fun segmentedCardMotion() = withIslandDesktop { activity, _, controller ->
         val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
         await("segmented layout") { onMainValue {
@@ -350,7 +519,8 @@ class DesktopTopBarRuntimeTest {
                 val gap = y(root) + panel.top - y(surface) - surface.height
                 rows.add("$phase,$elapsed,${panel.width},${panel.scaleX},${panel.alpha},${panel.translationY},$gap")
                 if (phase == "open") peak = maxOf(peak, panel.scaleX)
-                if (panel.translationY != 0f || gap < 7 * density || !bar.currentSectionEdges().contentEquals(bar.restingSectionEdges())) moved = true
+                if (phase != "switch" && (panel.translationY != 0f || gap < 7 * density ||
+                    !bar.currentSectionEdges().contentEquals(bar.restingSectionEdges()))) moved = true
                 if (phase != "switch" && (samples.lastOrNull()?.first ?: -10L) + 10 <= elapsed) {
                     val width = (410 * density).roundToInt()
                     val image = android.graphics.Bitmap.createBitmap(width, (286 * density).roundToInt(), android.graphics.Bitmap.Config.ARGB_8888)
@@ -400,7 +570,7 @@ class DesktopTopBarRuntimeTest {
             onMain {
                 phase = "switch"
                 bar.center.performClick()
-                check(requireNotNull(card()).scaleX < 1f)
+                check(readField<IslandContour?>(popup.value, "contour") != null)
             }
             await("island panel") { onMainValue { settled() } }
             onMain {
