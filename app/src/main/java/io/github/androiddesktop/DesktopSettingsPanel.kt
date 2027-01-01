@@ -2092,6 +2092,10 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDockPage(parent: LinearLayout) = with(parent) {
+        addView(toggleRow(ui("移动模式显示 Dock"), ui("在移动桌面和内置应用底部显示固定应用、运行窗口和导航键"), state.mobileDockEnabled,
+            default = DesktopCustomization.Default.mobileDockEnabled) {
+            update { copy(mobileDockEnabled = it) }
+        })
         addView(toggleRow(ui("智能隐藏 Dock"), ui("窗口工作时减少 Dock 遮挡"), state.autoHideDock, default = DesktopCustomization.Default.autoHideDock) { update { copy(autoHideDock = it) } })
         buildDockSettings(this)
     }
@@ -2102,7 +2106,7 @@ class DesktopSettingsPanel(
             renderCategory(Category.Dock, animate = false)
         })
         if (state.dockSurfaceStyle == DesktopSurfaceStyle.Liquid) addStudioSettings(parent, "Dock")
-        addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
+        addView(choiceRow(ui("桌面模式方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
         addView(sliderRow(ui("大小"), state.dockSizePercent, 70, 150, "%", default = DesktopCustomization.Default.dockSizePercent) { update { copy(dockSizePercent = it) } })
         val opacityRow = sliderRow(ui("透明度"), state.dockOpacityPercent, 12, 100, "%", default = DesktopCustomization.Default.dockOpacityPercent) { update { copy(dockOpacityPercent = it) } }.apply {
             visibility = if (state.dockSurfaceStyle == DesktopSurfaceStyle.Solid) View.GONE else View.VISIBLE

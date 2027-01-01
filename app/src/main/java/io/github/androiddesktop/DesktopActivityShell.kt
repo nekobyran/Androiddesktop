@@ -353,7 +353,13 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                             hideLauncher()
                         } else {
                             launcherPanel.alpha = 1f
-                            if (launcherPanel.isShown) applyLauncherBlur(true)
+                            if (launcherPanel.isShown) {
+                                if (customization.mobileDockActive) {
+                                    launcherChromeSuppressed = true
+                                    setDesktopChromeSuppressed(true)
+                                }
+                                applyLauncherBlur(true)
+                            }
                         }
                         true
                     }
@@ -524,7 +530,8 @@ internal fun MainActivity.DesktopHost.applyShellContentInsets() {
         if (isShellContentInitialized) {
             // A hosted mobile frame paints under the bars. Only its controls need safe insets.
             val immersive = fullscreenFront
-            columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyMobileInsets(desktopSafeInsets) }
+            val contentInsets = mobileContentInsets()
+            columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyMobileInsets(contentInsets) }
             val edgeToEdge = fullscreenFront || customization.displayMode == DesktopDisplayMode.Android
             val horizontal = if (edgeToEdge) 0 else dp(layoutMetrics.outerHorizontalDp)
             val vertical = if (edgeToEdge) 0 else dp(layoutMetrics.outerVerticalDp)
@@ -643,8 +650,8 @@ internal fun MainActivity.DesktopHost.measureDesktopChromeInsets(layer: View, in
     with(hostActivity) {
         val bars = buildList {
             finderBar?.let { add(it to DesktopBarDirection.Top) }
-            if (customization.dockEnabled && isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock)) {
-                add(dockGlass to customization.dockDirection)
+            if (customization.activeDockEnabled && isDockGlassInitialized && (includeAutoHiddenDock || !customization.autoHideDock || customization.mobileDockActive)) {
+                add(dockGlass to customization.activeDockDirection)
             }
             (bottomBar as? ViewGroup)?.let { holder ->
                 for (index in 0 until holder.childCount) {
@@ -718,7 +725,7 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         }
 
         dockHolder = buildDock()
-        if (customization.displayMode == DesktopDisplayMode.Desktop && customization.dockEnabled) {
+        if (customization.activeDockEnabled) {
             rootLayer.addView(
                 dockHolder,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -901,8 +908,14 @@ internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCus
                 return@apply
             }
             if (value.displayMode == DesktopDisplayMode.Android) {
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-                show(WindowInsetsCompat.Type.systemBars())
+                if (value.mobileDockActive && !barsState.chromeSuppressedByShell) {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    show(WindowInsetsCompat.Type.statusBars())
+                    hide(WindowInsetsCompat.Type.navigationBars())
+                } else {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                    show(WindowInsetsCompat.Type.systemBars())
+                }
                 return@apply
             }
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE

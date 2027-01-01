@@ -30,6 +30,85 @@ class DisplayModeLifecycleRegressionTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun mobileDockPinsSurviveRecreationAndHomeRetainsTheApp() = withDesktop(DesktopDisplayMode.Android) {
+        val store = DesktopCustomizationStore(context)
+        store.save(store.load().copy(mobileDockEnabled = true, dockEnabled = false,
+            dockDirection = DesktopBarDirection.Left, dockMinimizeAnimationEnabled = false))
+        val pins = context.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
+        val original = pins.getString("pinned_identities_v2", null)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        try {
+            assertTrue(pins.edit().putString("pinned_identities_v2", "").commit())
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    assertTrue(host.dockHolder.isShown)
+                    assertEquals(DesktopBarDirection.Bottom, host.customization.activeDockDirection)
+                    assertTrue(host.dockHolder.findViewWithTag<View>("mobile-dock-pin").isShown)
+                    host.togglePinnedDockApp(host.settingsApp())
+                }
+                scenario.recreate()
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    val dock = host.dockHolder
+                    val back = dock.findViewWithTag<View>("mobile-dock-back")
+                    val home = dock.findViewWithTag<View>("mobile-dock-home")
+                    val recent = dock.findViewWithTag<View>("mobile-dock-recents")
+                    assertTrue(back.isShown && home.isShown && recent.isShown)
+                    assertTrue(back.width > 0 && back.right <= home.left && home.right <= recent.left)
+                    assertTrue(host.desktopItemLayer.paddingBottom >= host.dockGlass.height)
+                    val app = host.settingsApp()
+                    val pin = host.pinnedDockViews.getValue(app.instanceKey)
+                    assertTrue(pin.isShown)
+                    pin.performClick()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    assertTrue(host.dockHolder.isShown)
+                    assertTrue(host.windowApps.values.any { it.instanceKey == host.settingsApp().instanceKey })
+                    host.dockHolder.findViewWithTag<View>("mobile-dock-home").performClick()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    val id = host.windowApps.entries.first { it.value.instanceKey == host.settingsApp().instanceKey }.key
+                    assertTrue(id in host.minimizedWindowIds)
+                    host.pinnedDockViews.getValue(host.settingsApp().instanceKey).performClick()
+                    assertFalse(id in host.minimizedWindowIds)
+                }
+            }
+        } finally {
+            assertTrue(pins.edit().putString("pinned_identities_v2", original).commit())
+        }
+    }
+
+    @Test
+    fun defaultHomeBackKeepsTheRootResumed() {
+        org.junit.Assume.assumeTrue(HomeRoleController.status(context).isDefaultHome)
+        for (mode in DesktopDisplayMode.entries) withDesktop(mode) {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                var paused = false
+                lateinit var first: MainActivity
+                scenario.onActivity { activity ->
+                    first = activity
+                    activity.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) paused = true
+                    })
+                }
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    assertSame(first, activity)
+                    assertFalse(paused || activity.isFinishing)
+                }
+            }
+        }
+    }
+
+    @Test
     fun promptsFollowTheActiveWindowMode() {
         for (mode in listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android)) withDesktop(mode) {
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->

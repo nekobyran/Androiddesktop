@@ -306,7 +306,7 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
             looks.action(label) { update(customization.copy(dockSurfaceStyle = style)) }
         }
         action("Dock 设置") { openSettingsPage("Dock") }
-        action("关闭 Dock") { update(customization.copy(dockEnabled = false)) }
+        action("关闭 Dock") { update(customization.withActiveDock(false)) }
     }
     popup.setOnDismissListener {
         if (dockWindowMenu === popup) dockWindowMenu = null

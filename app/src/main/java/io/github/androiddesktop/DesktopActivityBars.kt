@@ -318,6 +318,7 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
         with(hostActivity) {
             chromeSuppressedByShell = suppressed
             applyDesktopChromeSuppression()
+            if (customization.mobileDockActive) applySystemBarVisibility(customization)
         }
     }
 }
@@ -325,7 +326,8 @@ internal fun MainActivity.DesktopHost.setDesktopChromeSuppressed(suppressed: Boo
 internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
     with(barsState) {
         with(hostActivity) {
-            val suppressed = chromeSuppressedByShell || compactPickerExpanded || fullscreenFront
+            val suppressed = chromeSuppressedByShell || compactPickerExpanded ||
+                (fullscreenFront && !customization.mobileDockActive)
             chromeSuppressed = suppressed
             if (suppressed) {
                 bottomBarInfo?.dismiss()
@@ -409,7 +411,7 @@ private fun MainActivity.DesktopHost.currentBatteryText(): String {
      * 需求 13 托盘入口：把当前所有普通窗口收起，回到干净桌面。
      * 与 DesktopSystemUiController 的 showDesktop() 语义保持一致。
      */
-private fun MainActivity.DesktopHost.minimizeAllWindowsToDesktop() {
+internal fun MainActivity.DesktopHost.minimizeAllWindowsToDesktop() {
     with(hostActivity) {
             niriManager.snapshot().windows
                 .map { it.windowId }
@@ -550,7 +552,7 @@ internal fun MainActivity.DesktopHost.applyEntryIconTint(image: ImageView, iconR
     }
 }
 
-private fun MainActivity.DesktopHost.taskbarButton(label: String, vertical: Boolean, scale: Float, iconRes: Int, onClick: (View) -> Unit): View = with(hostActivity) {
+internal fun MainActivity.DesktopHost.taskbarButton(label: String, vertical: Boolean, scale: Float, iconRes: Int, onClick: (View) -> Unit): View = with(hostActivity) {
     LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
