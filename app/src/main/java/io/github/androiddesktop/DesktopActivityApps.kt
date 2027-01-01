@@ -27,6 +27,7 @@ import org.json.JSONObject
 
 internal class DesktopActivityAppsState {
     var drawerLibrary: MobileDrawerLibrary? = null
+    val stageEntry = DesktopStageEntry()
         val internalFileManagerPackage = "io.github.androiddesktop.internal.files"
                 val internalSettingsPackage = "io.github.androiddesktop.internal.settings"
     val internalBrowserPackage = "io.github.androiddesktop.internal.browser"
@@ -50,7 +51,7 @@ internal fun MainActivity.DesktopHost.openAppFromChrome(app: DesktopApp, launchA
     if (customization.displayMode == DesktopDisplayMode.Android) mobileLibrary.recordLaunch(app)
     with(hostActivity) {
         if (app.packageName == STAGE_PACKAGE) {
-            launchAndroidApp(app, launchAnchor, pseudoDirect = false)
+            applicationsState.stageEntry.open(this@openAppFromChrome, app, launchAnchor)
             toggleStartMenu(false)
             return
         }
@@ -108,11 +109,10 @@ internal fun MainActivity.DesktopHost.openAppInDesktopWindow(app: DesktopApp, la
     }
 }
 
-private fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAnchor: View?, pseudoDirect: Boolean) {
+internal fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAnchor: View?, pseudoDirect: Boolean) {
     with(hostActivity) {
         val intent = if (app.packageName == STAGE_PACKAGE) {
-            Intent(hostActivity, cn.paperfly.workbench.MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            cn.paperfly.workbench.ActivationHost.stageIntent(hostActivity)
         } else resolveAndroidLauncherIntent(app.packageName)
         if (intent == null) {
             DesktopFeedback.show(rootLayer, getString(R.string.android_app_launch_failed, app.label))

@@ -47,6 +47,7 @@ private fun MainActivity.DesktopHost.buildWirelessGuidePanel(): WirelessDebugGui
         onPrivilegeChannelChanged = ::applyPrivilegeChannelChoice,
         onClose = {
             coreGuideDismissedByUser = true
+            applicationsState.stageEntry.cancelPending()
             toggleWirelessGuide(false)
         },
         onSetupComplete = {
@@ -397,6 +398,7 @@ internal fun MainActivity.DesktopHost.markCoreReady(message: String, channel: St
             .putBoolean("core_setup_complete_v2", true)
             .apply()
         updateCoreStatusUi(true, message, channel)
+        applicationsState.stageEntry.resumePending(this@markCoreReady)
         WirelessPairingNotification.cancel(this)
         updateConsole("${buildNiriIntro()}\n\n$message")
         refreshManagedCloneCatalog()

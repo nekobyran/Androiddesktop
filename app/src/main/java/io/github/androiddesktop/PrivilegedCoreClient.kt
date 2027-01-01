@@ -110,6 +110,8 @@ class PrivilegedCoreClient(context: Context) {
         return null
     }
 
+    internal fun startStage(): Result = request("stage-start")
+
     fun ping(timeoutMs: Int = 1_500): Result =
         pingResult(request("ping", readTimeoutMs = pingTimeout(timeoutMs)))
 
@@ -708,7 +710,7 @@ class PrivilegedCoreClient(context: Context) {
             if (response.isEmpty()) null else Result(response.startsWith("OK"), response)
         }
 
-        const val CORE_PROTOCOL_VERSION = 28
+        const val CORE_PROTOCOL_VERSION = 29
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

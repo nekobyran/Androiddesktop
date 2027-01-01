@@ -682,8 +682,9 @@
     }
     private void returnHomeAfterHandoff(){
         legacyCloseDisconnected=false;
-        Intent home=new Intent(this,MainActivity.class).putExtra(MainActivity.EXTRA_SHOW_HOME,true)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        Intent home=getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if(home==null){leave();return;}
+        home.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         // Before first launch there is no member task to hand back. A stalled
         // helper must not delay navigation. release() still closes our token.
         if(!started&&windows.isEmpty()){

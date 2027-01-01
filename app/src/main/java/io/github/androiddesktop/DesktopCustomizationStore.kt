@@ -272,8 +272,6 @@ data class DesktopCustomization(
         val launcherRows: Int = 5,
     val launcherIconSizeDp: Int = 52,
     val launcherShowLabels: Boolean = true,
-    /** 启动台滑动期间暂卸整屏模糊采样，耗尽惯性滚动后无动画恢复。 */
-    val launcherScrollBlurSuspensionEnabled: Boolean = true,
     /** 移动模式桌面图标网格的列数与行数（用户可改，默认 6 × 6）。 */
     val desktopColumns: Int = 6,
     val desktopRows: Int = 6,
@@ -489,7 +487,6 @@ class DesktopCustomizationStore(context: Context) {
                 launcherRows = normalizedInt(PREF_LAUNCHER_ROWS, DesktopCustomization.Default.launcherRows, SETTING_LAUNCHER_ROWS),
         launcherIconSizeDp = normalizedInt(PREF_LAUNCHER_ICON_SIZE, DesktopCustomization.Default.launcherIconSizeDp, SETTING_LAUNCHER_ICON_SIZE_DP),
         launcherShowLabels = prefs.getBoolean(PREF_LAUNCHER_SHOW_LABELS, DesktopCustomization.Default.launcherShowLabels),
-        launcherScrollBlurSuspensionEnabled = prefs.getBoolean(PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION, DesktopCustomization.Default.launcherScrollBlurSuspensionEnabled),
         desktopColumns = normalizedInt(PREF_DESKTOP_COLUMNS, DesktopCustomization.Default.desktopColumns, SETTING_DESKTOP_COLUMNS),
         desktopRows = normalizedInt(PREF_DESKTOP_ROWS, DesktopCustomization.Default.desktopRows, SETTING_DESKTOP_ROWS),
         launcherBlurRadiusDp = normalizedInt(PREF_LAUNCHER_BLUR_RADIUS, DesktopCustomization.Default.launcherBlurRadiusDp, SETTING_LAUNCHER_BLUR_RADIUS_DP),
@@ -719,7 +716,6 @@ class DesktopCustomizationStore(context: Context) {
                         .putInt(PREF_LAUNCHER_ROWS, value.launcherRows)
             .putInt(PREF_LAUNCHER_ICON_SIZE, value.launcherIconSizeDp)
             .putBoolean(PREF_LAUNCHER_SHOW_LABELS, value.launcherShowLabels)
-            .putBoolean(PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION, value.launcherScrollBlurSuspensionEnabled)
             .putInt(PREF_DESKTOP_COLUMNS, value.desktopColumns)
             .putInt(PREF_DESKTOP_ROWS, value.desktopRows)
             .putInt(PREF_LAUNCHER_BLUR_RADIUS, value.launcherBlurRadiusDp)
@@ -1069,7 +1065,6 @@ class DesktopCustomizationStore(context: Context) {
                 const val PREF_LAUNCHER_ROWS = "launcher_rows"
         const val PREF_LAUNCHER_ICON_SIZE = "launcher_icon_size_dp"
         const val PREF_LAUNCHER_SHOW_LABELS = "launcher_show_labels"
-        const val PREF_LAUNCHER_SCROLL_BLUR_SUSPENSION = "launcher_scroll_blur_suspension"
         const val PREF_DESKTOP_COLUMNS = "desktop_columns"
         const val PREF_DESKTOP_ROWS = "desktop_rows"
         const val PREF_LAUNCHER_BLUR_RADIUS = "launcher_blur_radius_dp"

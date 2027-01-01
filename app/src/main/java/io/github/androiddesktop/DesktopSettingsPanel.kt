@@ -187,8 +187,7 @@ class DesktopSettingsPanel(
 
     private var narrowPanel = false
 
-    private fun compactSettings(): Boolean =
-        narrowPanel || state.displayMode == DesktopDisplayMode.Android
+    private fun compactSettings(): Boolean = narrowPanel
 
     internal fun visiblePage(): String? {
         if (compactSettings() && !compactDetailOpen) return null
@@ -302,7 +301,11 @@ class DesktopSettingsPanel(
     private fun navigationWidth(panelWidth: Int) = minOf(dp(480), (panelWidth + 2) / 4) + dp(32)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val narrow = MeasureSpec.getSize(widthMeasureSpec) < dp(600)
+        val widthPx = MeasureSpec.getSize(widthMeasureSpec)
+        val heightPx = MeasureSpec.getSize(heightMeasureSpec)
+        val narrow = if (state.displayMode == DesktopDisplayMode.Android) {
+            widthPx <= heightPx
+        } else widthPx < dp(600)
         if (narrowPanel != narrow) {
             narrowPanel = narrow
             applyAdaptiveLayout()
@@ -1957,7 +1960,6 @@ class DesktopSettingsPanel(
         addView(sliderRow(ui("每页行数"), state.launcherRows, 2, 8, "", default = DesktopCustomization.Default.launcherRows) { update { copy(launcherRows = it) } })
         addView(sliderRow(ui("图标大小"), state.launcherIconSizeDp, 40, 124, " dp", default = DesktopCustomization.Default.launcherIconSizeDp) { update { copy(launcherIconSizeDp = it) } })
         addView(toggleRow(ui("显示名称"), ui("关闭后启动台只显示应用图标"), state.launcherShowLabels, default = DesktopCustomization.Default.launcherShowLabels) { update { copy(launcherShowLabels = it) } })
-        addView(toggleRow(ui("滚动时暂停背景模糊"), ui("启动台滑动时暂时关闭整屏模糊采样，停止滑动后恢复，降低每帧的合成开销。"), state.launcherScrollBlurSuspensionEnabled, default = DesktopCustomization.Default.launcherScrollBlurSuspensionEnabled) { update { copy(launcherScrollBlurSuspensionEnabled = it) } })
         addView(infoRow(ui("默认分页"), "${state.launcherColumns} × ${state.launcherRows} = ${state.launcherColumns * state.launcherRows}" + ui(" 个应用/页；左右滑动换页")))
     }
 
