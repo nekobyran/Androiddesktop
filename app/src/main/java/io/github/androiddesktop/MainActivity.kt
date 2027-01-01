@@ -1063,7 +1063,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             finish()
             return
         }
-                corePlanner = ContainerCorePlanner(packageName, GlobalUiScale.effectiveDensityDpi(this))
+        desktopHost.prepareWallpaper()
+        corePlanner = ContainerCorePlanner(packageName, GlobalUiScale.effectiveDensityDpi(this))
 
         val columns = customization.columnLayout
         niriManager = NiriStyleWindowManager(dp(columns.gap)).apply {
@@ -1072,7 +1073,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
                 registerCoreStateReceiver()
         registerLauncherPackageReceiver()
-        customization = customizationStore.load()
         desktopHost.windowRecovery.prepare(savedInstanceState)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Material3Tokens.Background))
         setContentView(buildDesktopShell())

@@ -44,7 +44,8 @@ class DesktopWallpaperController(
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "AndroiddesktopWallpaper").apply { isDaemon = true }
     }
-            private val requestGeneration = AtomicLong(0L)
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val requestGeneration = AtomicLong(0L)
     private var motion: android.animation.ValueAnimator? = null
     private var pending: Drawable? = null
     private val remoteCache = File(context.filesDir, "wallpaper/remote-last.img")
@@ -107,6 +108,7 @@ class DesktopWallpaperController(
         requestGeneration.incrementAndGet()
         releaseRichWallpaper()
         executor.shutdownNow()
+        main.removeCallbacksAndMessages(null)
     }
 
     /** 渲染参数变更时全量下发：图片层直接重套，视频/HTML 走各自 setRenderSettings。 */
@@ -201,7 +203,7 @@ class DesktopWallpaperController(
                 val drawable = bitmap?.let { BitmapDrawable(context.resources, it) }
                 // 在后台线程校验覆盖文件是否已被切版本替换，避免主线程做文件 IO。
                 val stillCurrent = drawable != null && packWallpaperKeyOf(packWallpaperFile()) == key
-                host.post {
+                main.post {
                     // 成功才写位图缓存；失败记 failedKey，同一坏图不反复重试（文件变化后 key 变化会重试）。
                     if (drawable != null) {
                         packWallpaperKey = key
@@ -212,12 +214,12 @@ class DesktopWallpaperController(
                     }
                     if (packWallpaperLoadingKey == key) packWallpaperLoadingKey = null
                     // 用“当前生效覆盖文件是否仍是这张图”替代 generation 判断：切版本后旧图不会误显示。
-                    if (stillCurrent && drawable != null) {
+                    if (!executor.isShutdown && stillCurrent && drawable != null) {
                         when {
                             state.wallpaperMode == DesktopWallpaperMode.BuiltIn ->
-                                showDrawable(drawable, state.wallpaperCrossfadeMs)
+                                showDrawable(drawable, 0)
                             state.wallpaperMode == DesktopWallpaperMode.Local && localSelectionIsBuiltIn() ->
-                                showDrawable(drawable, state.wallpaperCrossfadeMs)
+                                showDrawable(drawable, 0)
                         }
                     }
                 }
@@ -298,11 +300,12 @@ class DesktopWallpaperController(
             WallpaperSourceKind.Image -> Unit
         }
         releaseRichWallpaper()
+        val nativeSize = renderSettings.scaleMode.nativeSize
         executor.execute {
-            val drawable = runCatching { decodeUri(uri) }
+            val drawable = runCatching { decodeUri(uri, nativeSize) }
                 .onFailure { Log.w(TAG, "Local wallpaper decode failed", it) }
                 .getOrNull()
-            host.post {
+            main.post {
                 if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Local) {
                     showDrawable(drawable ?: builtInWallpaper(), state.wallpaperCrossfadeMs)
                 }
@@ -423,7 +426,7 @@ class DesktopWallpaperController(
         executor.execute {
             val bitmap = BitmapFactory.decodeFile(remoteCache.absolutePath)
             val drawable = bitmap?.let { BitmapDrawable(context.resources, it) }
-            host.post {
+            main.post {
                 if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Remote) {
                     if (drawable == null) Log.w(TAG, "远程壁纸缓存无法解码")
                     showDrawable(drawable ?: builtInWallpaper(), state.wallpaperCrossfadeMs)
@@ -449,14 +452,14 @@ class DesktopWallpaperController(
                 runCatching { remoteCache.writeBytes(bytes) }
                 val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 val drawable = bitmap?.let { BitmapDrawable(context.resources, it) }
-                host.post {
+                main.post {
                     if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Remote) {
                         showDrawable(drawable ?: builtInWallpaper(), state.wallpaperCrossfadeMs)
                     }
                     scheduleRemoteRefresh()
                 }
             } else {
-                host.post {
+                main.post {
                     if (generation == requestGeneration.get() && state.wallpaperMode == DesktopWallpaperMode.Remote && !remoteCache.isFile) {
                         showDrawable(builtInWallpaper(), state.wallpaperCrossfadeMs)
                     }
@@ -502,8 +505,13 @@ class DesktopWallpaperController(
         }
     }
 
-    private fun decodeUri(uri: Uri): Drawable? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        ImageDecoder.decodeDrawable(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, _, _ ->
+    private fun decodeUri(uri: Uri, nativeSize: Boolean): Drawable? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        ImageDecoder.decodeDrawable(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+            if (!nativeSize) {
+                val screen = context.resources.displayMetrics
+                val sample = minOf(info.size.width / screen.widthPixels, info.size.height / screen.heightPixels)
+                if (sample > 1) decoder.setTargetSampleSize(sample)
+            }
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
     } else {

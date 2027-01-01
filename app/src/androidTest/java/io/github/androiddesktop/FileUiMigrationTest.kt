@@ -682,6 +682,17 @@ class FileUiMigrationTest {
         }
     }
 
+    private fun swipeSelect(list: RecyclerView, file: View) {
+        val start = SystemClock.uptimeMillis()
+        val x = file.x + file.width / 3f
+        val y = file.y + file.height / 2f
+        listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP).forEachIndexed { i, action ->
+            val event = MotionEvent.obtain(start, start + 16L * i, action, if (i == 0) x else x + dp(24), y, 0)
+            list.dispatchTouchEvent(event)
+            event.recycle()
+        }
+    }
+
     private fun manager(folder: File) {
         val tabs = main {
             val files = FileManagerPanel(activity, controller, activity, {}, { _, _, _ -> }, folder.path)
@@ -722,13 +733,13 @@ class FileUiMigrationTest {
                 assertFalse(file.isFocusableInTouchMode)
                 assertNear(dp(128), file.findViewById<View>(R.id.thumbnail).width)
                 assertNear(dp(112), file.findViewById<View>(R.id.icon_wrapper).width)
-                assertTrue(file.performLongClick())
+                swipeSelect(list, file)
                 layout(tabs, 1040, 640)
             }
             await("grid transition") { list.alpha == 1f && list.translationY == 0f }
             main {
                 layout(tabs, 1040, 640)
-                assertTrue(row(list, "出行清单.txt").findViewById<MaterialCheckBox>(R.id.files_ui_check).isChecked)
+                assertTrue(row(list, "出行清单.txt").isActivated)
                 capture(tabs, "files-ui-grid.png")
                 find(tabs, "取消多选").performClick()
                 find(tabs, "切换为列表视图").performClick()
@@ -863,14 +874,11 @@ class FileUiMigrationTest {
                 layout(tabs, 392, 760)
                 assertTrue(visible(list))
                 assertEquals(folder.path, tabs.locationPath)
-                assertTrue(row(list, "出行清单.txt").performLongClick())
+                swipeSelect(list, row(list, "出行清单.txt"))
                 layout(tabs, 392, 760)
                 val chosen = row(list, "出行清单.txt")
-                val mark = chosen.findViewById<MaterialCheckBox>(R.id.files_ui_check)
-                assertTrue("selection not bound, pending=" + list.hasPendingAdapterUpdates() +
-                    ", activated=" + chosen.isActivated + ", selected=" + chosen.isSelected +
-                    ", marked=" + mark.isChecked, chosen.isActivated && chosen.isSelected && mark.isChecked)
-                assertTrue(visible(mark))
+                assertTrue(chosen.isActivated && chosen.isSelected)
+                assertFalse(descendants(chosen).any { it is android.widget.CheckBox })
                 capture(tabs, "files-ui-mobile-selection.png")
 
                 tabs.applyBuiltinMode(DesktopDisplayMode.Desktop)
