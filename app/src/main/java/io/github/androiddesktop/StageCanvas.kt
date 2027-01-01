@@ -243,6 +243,22 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         val first = host.panes[index]
         val original = first.bounds.width()
         val savedFraction = board.splits[key]
+        val margin = if (vertical) minOf(host.dp(6).toFloat(), maxOf(0, extent - 2) / 2f) else 0f
+        val gap = minOf(host.dp(4).toFloat(), maxOf(0f, extent - 2 * margin - 2))
+        val thirds = if (vertical) preset == 6 || preset == 8 || preset == 9 else preset == 10 || preset == 11
+        val second = key == 3 || key == 4
+        val usable = maxOf(1f, extent - 2 * margin - gap * if (thirds) 2 else 1)
+        val offset = margin + gap * if (second) 1.5f else .5f
+        val anchor = (start - offset) / usable
+        val cross = if (vertical) {
+            host.panes.maxOfOrNull { pane ->
+                val bounds = pane.bounds
+                if (abs(bounds.right - x) <= gap || abs(bounds.left - x) <= gap) bounds.height() else 0
+            } ?: 0
+        } else if (preset in listOf(1, 4, 5, 8, 9)) width - host.dp(6) * 2 else first.bounds.width()
+        val limit = (cross / usable / 3f).coerceIn(.28f, .38f)
+        val lower = minOf(limit, anchor)
+        val upper = maxOf(1f - limit, anchor)
         val id = first.app.instanceKey
         val oldWidth = board.ribbonWidth(id)
         val members = if (board.mode == StageMode.Stage)
@@ -277,15 +293,13 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                         board.setGroupWeights(ids, weights)
                         delta = (left - before[slot]) * span
                     } else {
-                        val thirds = if (vertical) preset == 6 || preset == 8 || preset == 9 else preset == 10 || preset == 11
-                        val second = key == 3 || key == 4
-                        val gap = host.dp(4)
-                        val margin = if (vertical) host.dp(6) else 0
-                        val usable = maxOf(1, extent - 2 * margin - gap * if (thirds) 2 else 1)
-                        val offset = margin + gap * if (second) 1.5f else .5f
                         val fraction = (start + delta - offset) / usable
                         board.splits[key] = when {
-                            !thirds -> fraction.coerceIn(.28f, .72f)
+                            !thirds -> {
+                                val bounded = fraction.coerceIn(.28f, .72f)
+                                val edge = bounded.coerceIn(lower, upper)
+                                edge + (bounded - edge) * .4f
+                            }
                             second -> {
                                 val firstKey = if (vertical) 0 else if (preset == 10) 2 else 1
                                 val firstShare = board.splits[firstKey].takeIf { it.isFinite() } ?: (1f / 3)
@@ -307,7 +321,7 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                     val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
                     val tiled = board.mode == StageMode.Tiles
                     if (cancelled && tiled && board.splits[key].isFinite() && !AppMotion.reducedMotion(context)) {
-                        val origin = start.toFloat() / extent
+                        val origin = anchor
                         val destination = if (savedFraction.isFinite()) savedFraction else origin
                         grip.isEnabled = false
                         android.animation.ValueAnimator.ofFloat(board.splits[key], destination).apply {
@@ -316,7 +330,7 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                             addUpdateListener {
                                 val fraction = it.animatedValue as Float
                                 board.splits[key] = fraction
-                                val delta = fraction * extent - start
+                                val delta = offset + fraction * usable - start
                                 if (vertical) grip.translationX = delta else grip.translationY = delta
                                 host.arrange(false, interactive = true)
                             }
