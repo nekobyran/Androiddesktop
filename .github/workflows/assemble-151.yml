@@ -1,0 +1,52 @@
+name: Assemble Androiddesktop 1.5.1 release assets
+on:
+  push:
+    branches: ['release-staging/desktop-151']
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: nekobyran/Androiddesktop
+    steps:
+      - name: Assemble and verify signed packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/releases/506708742"
+          gh api "$api" > draft.json
+          jq -e '.draft and .tag_name=="v1.5.1" and .target_commitish=="5e8d6f3358bdbde46ea112d8b791aec850876a3e"' draft.json
+          gh api "$api/assets?per_page=100" > assets.json
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          while read -r file expected
+          do
+            if jq -e --arg n "$file" --argjson s "$expected" 'any(.[]; .name==$n and .state=="uploaded" and .size==$s)' assets.json >/dev/null
+            then
+              echo "$file already present"
+              continue
+            fi
+            for ((i=0;i*2097152<expected;i++))
+            do
+              printf -v part '%s.part%02d' "$file" "$i"
+              asset=$(jq -er --arg n "$part" '.[]|select(.name==$n and .state=="uploaded")|.id' assets.json)
+              gh api --allow-escape-sequences -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "$part"
+              cat "$part" >> "$file"
+            done
+            test "$(stat -c %s "$file")" -eq "$expected"
+            if [[ "$file" == *.apk ]]
+            then
+              "$signer" verify --verbose "$file"
+            else
+              unzip -tq "$file"
+            fi
+            gh release upload v1.5.1 "$file" --repo "$GH_REPO"
+          done <<'PACKAGES'
+          Androiddesktop-1.5.1-vc262-arm64-v8a.apk 29921663
+          Androiddesktop-1.5.1-vc262-armeabi-v7a.apk 27980106
+          Androiddesktop-1.5.1-vc262-x86.apk 31637699
+          Androiddesktop-1.5.1-vc262-x86_64.apk 31346970
+          AndroiddesktopRemote-1.5.1-windows-x64.zip 38960177
+          PACKAGES
