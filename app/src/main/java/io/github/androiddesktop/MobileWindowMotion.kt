@@ -3,15 +3,27 @@ package io.github.androiddesktop
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.graphics.Outline
+import android.graphics.Rect
 import android.graphics.RectF
+import android.view.ViewOutlineProvider
+import android.view.animation.LinearInterpolator
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import android.view.View
 import android.view.ViewGroup
 
 /** Opens a hosted mobile window from the selected icon along a quadratic curve. */
 internal object MobileWindowMotion {
-    private const val LaunchDurationMs = 210L
+    private class Reveal : ViewOutlineProvider() {
+        val bounds = Rect()
+        var radius = 0f
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(bounds, radius)
+        }
+    }
 
-    fun open(view: View, origin: RectF, root: ViewGroup, finished: () -> Unit = {}) {
+    fun open(view: View, origin: RectF, root: ViewGroup, icon: View? = null, finished: () -> Unit = {}) {
         AppMotion.cancel(view)
         if (AppMotion.reducedMotion(view.context) || view.width <= 0 || view.height <= 0) {
             settle(view)
@@ -29,34 +41,57 @@ internal object MobileWindowMotion {
         val startY = origin.centerY()
         val endX = left + width / 2f
         val endY = top + height / 2f
-        val controlX = (startX + endX) / 2f
-        val controlY = startY - kotlin.math.abs(endX - startX) * 0.25f
-        view.pivotX = 0f
-        view.pivotY = 0f
+        val density = view.resources.displayMetrics.density
+        val lift = minOf(88f * density, abs(endX - startX) * 0.24f + abs(endY - startY) * 0.13f + 18f * density)
+        val oldOutline = view.outlineProvider
+        val oldClip = view.clipToOutline
+        val reveal = Reveal()
+        view.pivotX = width / 2f
+        view.pivotY = height / 2f
         view.visibility = View.VISIBLE
+        view.outlineProvider = reveal
+        view.clipToOutline = true
 
-        val animation = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = LaunchDurationMs
-            interpolator = MotionTokens.Underdamped
-            addUpdateListener {
-                val scaleProgress = it.animatedValue as Float
-                // Only the size overshoots. Continuing the arc would pull a fullscreen edge offscreen.
-                val t = scaleProgress.coerceAtMost(1f)
-                val inverse = 1f - t
-                val centerX = inverse * inverse * startX + 2f * inverse * t * controlX + t * t * endX
-                val centerY = inverse * inverse * startY + 2f * inverse * t * controlY + t * t * endY
-                val currentWidth = origin.width() + (width - origin.width()) * scaleProgress
-                val currentHeight = origin.height() + (height - origin.height()) * scaleProgress
-                view.scaleX = currentWidth / width
-                view.scaleY = currentHeight / height
-                view.translationX = centerX - currentWidth / 2f - left
-                view.translationY = centerY - currentHeight / 2f - top
-                view.alpha = 0.72f + 0.28f * t
+        fun drawFrame(time: Float) {
+            // Brake the trajectory independently. Only the size spring overshoots.
+            val t = (time / 0.56f).coerceAtMost(1f)
+            val travel = t * t * (3f - 2f * t)
+            val centerX = startX + (endX - startX) * travel
+            val centerY = startY + (endY - startY) * travel - 4f * lift * travel * (1f - travel)
+            val spring = MotionTokens.Underdamped.getInterpolation(time)
+            val w = origin.width() + (width - origin.width()) * spring
+            val h = origin.height() + (height - origin.height()) * spring
+            // Reveal a centered crop instead of stretching text or the launch icon.
+            val scale = maxOf(w / width, h / height)
+            val dx = ((width - w / scale) * 0.5f).roundToInt().coerceAtLeast(0)
+            val dy = ((height - h / scale) * 0.5f).roundToInt().coerceAtLeast(0)
+            reveal.bounds.set(dx, dy, view.width - dx, view.height - dy)
+            reveal.radius = minOf(minOf(w, h) * 0.26f, 32f * density) * (1f - travel) / scale
+            view.invalidateOutline()
+            view.scaleX = scale
+            view.scaleY = scale
+            view.translationX = centerX - endX
+            view.translationY = centerY - endY
+            view.alpha = 0.84f + 0.16f * travel
+            if (icon != null && icon.width > 0) {
+                val initial = minOf(origin.width(), origin.height())
+                val iconScale = (initial + (icon.width - initial) * travel) / (scale * icon.width)
+                icon.scaleX = iconScale
+                icon.scaleY = iconScale
             }
+        }
+        drawFrame(0f)
+        val animation = ValueAnimator.ofFloat(0f, 1f).apply {
+            // An external intent waits for its overlay. Do not extend its launch delay.
+            duration = if (icon != null) 210L else 320L
+            interpolator = LinearInterpolator()
+            addUpdateListener { drawFrame(it.animatedFraction) }
             addListener(object : AnimatorListenerAdapter() {
                 private var canceled = false
                 override fun onAnimationCancel(animation: Animator) { canceled = true }
                 override fun onAnimationEnd(animation: Animator) {
+                    view.outlineProvider = oldOutline
+                    view.clipToOutline = oldClip
                     if (canceled) return
                     settle(view)
                     finished()

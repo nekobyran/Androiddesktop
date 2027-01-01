@@ -50,10 +50,8 @@ internal fun MainActivity.DesktopHost.openAppFromChrome(app: DesktopApp, launchA
     if (customization.displayMode == DesktopDisplayMode.Android) mobileLibrary.recordLaunch(app)
     with(hostActivity) {
         if (app.packageName == STAGE_PACKAGE) {
-            toggleLauncher(false)
+            launchAndroidApp(app, launchAnchor, pseudoDirect = false)
             toggleStartMenu(false)
-            startActivity(Intent(hostActivity, cn.paperfly.workbench.MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return
         }
         if (app.userId != android.os.Process.myUid() / 100_000) {
@@ -112,7 +110,10 @@ internal fun MainActivity.DesktopHost.openAppInDesktopWindow(app: DesktopApp, la
 
 private fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAnchor: View?, pseudoDirect: Boolean) {
     with(hostActivity) {
-        val intent = resolveAndroidLauncherIntent(app.packageName)
+        val intent = if (app.packageName == STAGE_PACKAGE) {
+            Intent(hostActivity, cn.paperfly.workbench.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else resolveAndroidLauncherIntent(app.packageName)
         if (intent == null) {
             DesktopFeedback.show(rootLayer, getString(R.string.android_app_launch_failed, app.label))
             return
@@ -172,7 +173,9 @@ private fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAnc
         }
         if (mobile) {
             overlay.doOnPreDraw {
-                if (overlay.parent === rootLayer) MobileWindowMotion.open(overlay, origin, rootLayer, launch)
+                if (overlay.parent === rootLayer) {
+                    MobileWindowMotion.open(overlay, origin, rootLayer, overlay.getChildAt(0), launch)
+                }
             }
         } else {
             rootLayer.postOnAnimation {

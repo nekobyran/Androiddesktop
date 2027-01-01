@@ -495,14 +495,15 @@ internal fun MainActivity.DesktopHost.showDesktopFileError(error: Throwable) {
 internal fun MainActivity.DesktopHost.applyShellContentInsets() {
     with(hostActivity) {
         if (isShellContentInitialized) {
+            val immersive = fullscreenFront && customization.displayMode == DesktopDisplayMode.Desktop
             val edgeToEdge = fullscreenFront || customization.displayMode == DesktopDisplayMode.Android
             val horizontal = if (edgeToEdge) 0 else dp(layoutMetrics.outerHorizontalDp)
             val vertical = if (edgeToEdge) 0 else dp(layoutMetrics.outerVerticalDp)
             shellContent.setPadding(
-                if (fullscreenFront) 0 else horizontal + desktopSafeInsets.left,
-                if (fullscreenFront) 0 else vertical + desktopSafeInsets.top,
-                if (fullscreenFront) 0 else horizontal + desktopSafeInsets.right,
-                if (fullscreenFront) 0 else vertical + desktopSafeInsets.bottom,
+                if (immersive) 0 else horizontal + desktopSafeInsets.left,
+                if (immersive) 0 else vertical + desktopSafeInsets.top,
+                if (immersive) 0 else horizontal + desktopSafeInsets.right,
+                if (immersive) 0 else vertical + desktopSafeInsets.bottom,
             )
             (if (isDesktopLayerInitialized) desktopLayer.layoutParams as? LinearLayout.LayoutParams else null)?.let { params ->
                 val margin = if (edgeToEdge) 0 else dp(desktopLayerVerticalMarginDp)
@@ -865,7 +866,7 @@ internal fun MainActivity.DesktopHost.applyUiDisplayProfile(profile: GlobalUiSca
 internal fun MainActivity.DesktopHost.applySystemBarVisibility(value: DesktopCustomization) {
     with(hostActivity) {
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            if (fullscreenFront) {
+            if (fullscreenFront && value.displayMode == DesktopDisplayMode.Desktop) {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 hide(WindowInsetsCompat.Type.systemBars())
                 return@apply

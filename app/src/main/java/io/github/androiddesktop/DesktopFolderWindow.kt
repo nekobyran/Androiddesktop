@@ -4,7 +4,8 @@ import io.github.androiddesktop.files.DesktopFolderSource
 import io.github.androiddesktop.files.FileTabTransfer
 import io.github.androiddesktop.files.desktopFolderTab
 
-internal fun MainActivity.DesktopHost.openDesktopFolder(folder: DesktopItemRecord) {
+internal fun MainActivity.DesktopHost.openDesktopFolder(folder: DesktopItemRecord, preview: android.view.View?) {
+    val origin = preview?.let { NiriWindowMotion.anchorRect(it, rootLayer) }
     val source = DesktopFolderSource(
         id = folder.id,
         title = folder.title,
@@ -27,6 +28,7 @@ internal fun MainActivity.DesktopHost.openDesktopFolder(folder: DesktopItemRecor
         note = folder.title,
         allowDuplicate = true,
         fileInitialTab = desktopFolderTab(source),
+        launchOriginRect = origin,
     )
 }
 
