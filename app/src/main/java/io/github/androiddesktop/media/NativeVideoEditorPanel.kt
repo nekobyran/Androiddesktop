@@ -72,7 +72,7 @@ class NativeVideoEditorPanel(
     }
     private val aspect = AspectRatioFrameLayout(activity).apply { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT }
     private val preview = FrameLayout(activity).apply { setBackgroundColor(Material3Tokens.SurfaceContainerLowest) }
-    private val workbench = MediaWorkbench(activity, preview)
+    internal override val workbench = MediaWorkbench(activity, preview)
     private val workspace = mediaColumn(activity)
     private val timeline = mediaColumn(activity).apply {
         setBackgroundColor(Material3Tokens.SurfaceContainer)

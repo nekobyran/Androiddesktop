@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
 @RunWith(AndroidJUnit4::class)
 class WindowTitleEffectsClipTest {
     @Test
-    fun titleEffectsDoNotCoverContentBelowIntegratedControls() {
+    fun titleEffectsDoNotCoverContentBelowTitleBar() {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         lateinit var frame: BorderlessDesktopWindow
@@ -42,8 +42,7 @@ class WindowTitleEffectsClipTest {
                     onBoundsChanged = { _, _ -> },
                     onMoveFinished = { _, _ -> },
                     onResizeFinished = { _, _ -> },
-                    integratedControls = true,
-                    integratedControlsInset = true,
+                    chromeStyle = DesktopWindowChromeStyle.TitleBar,
                 )
                 frame.setContent(View(activity).apply { setBackgroundColor(Color.RED) })
                 root.addView(frame, FrameLayout.LayoutParams((240 * density).roundToInt(), (180 * density).roundToInt()))

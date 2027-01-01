@@ -24,7 +24,7 @@ object SvgAppIconRenderer {
     private const val INTERNAL_PACKAGE_PREFIX = "io.github.androiddesktop.internal."
 
     /** 24×24 viewport 的 SVG path 数据，风格统一为一笔实心字形（仅用 M/L/C/Q/H/V/Z，无弧线）。 */
-    private data class Glyph(val paths: List<String>)
+    private data class Glyph(val paths: List<String>, val rotations: Int = 1)
 
     /** 圆路径（四段三次贝塞尔近似圆），供 globe/note 等使用。 */
     private fun circle(cx: Float, cy: Float, r: Float): String {
@@ -37,9 +37,14 @@ object SvgAppIconRenderer {
     }
 
     private val SETTINGS = Glyph(listOf(
-        "M4,7 h9 v2 h-9 Z " + circle(16f, 8f, 2.4f),
-        "M4,11 h4 v2 h-4 Z " + circle(10f, 12f, 2.4f) + " M15,11 h5 v2 h-5 Z",
-        "M4,15 h9 v2 h-9 Z " + circle(16f, 16f, 2.4f),
+        "M10.6,2 Q10,2 9.9,2.6 L9.5,4.55 Q8,5 6.95,6 L5,5.35 Q4.45,5.15 4.15,5.7 " +
+            "L2.75,8.15 Q2.45,8.7 2.9,9.1 L4.45,10.45 Q4.15,12 4.45,13.55 L2.9,14.9 " +
+            "Q2.45,15.3 2.75,15.85 L4.15,18.3 Q4.45,18.85 5,18.65 L6.95,18 Q8,19 9.5,19.45 " +
+            "L9.9,21.4 Q10,22 10.6,22 H13.4 Q14,22 14.1,21.4 L14.5,19.45 Q16,19 17.05,18 " +
+            "L19,18.65 Q19.55,18.85 19.85,18.3 L21.25,15.85 Q21.55,15.3 21.1,14.9 " +
+            "L19.55,13.55 Q19.85,12 19.55,10.45 L21.1,9.1 Q21.55,8.7 21.25,8.15 " +
+            "L19.85,5.7 Q19.55,5.15 19,5.35 L17.05,6 Q16,5 14.5,4.55 L14.1,2.6 Q14,2 13.4,2 Z " +
+            circle(12f, 12f, 3.6f),
     ))
     private val FILES = Glyph(listOf(
         "M10,4 H5 C3.9,4 3,4.9 3,6 v12 c0,1.1 0.9,2 2,2 h14 c1.1,0 2,-0.9 2,-2 V9 h-9 Z",
@@ -87,11 +92,12 @@ object SvgAppIconRenderer {
         "M3,4 H21 V6 H3 Z M3,7 H5 V20 H3 Z M19,7 H21 V20 H19 Z M3,20 H21 V22 H3 Z",
         "M9,9 L6,13 L9,17 L10.5,15.8 L8.4,13 L10.5,10.2 Z M15,9 L18,13 L15,17 L13.5,15.8 L15.6,13 L13.5,10.2 Z M13,8 L10.7,18 H12.5 L14.8,8 Z",
     ))
-    /** NEKO AGENT：四角星智能体。 */
+    // Hegimi 的六瓣折带共用一片轮廓，中心留出星形。
     private val AGENT = Glyph(listOf(
-        "M12,2 l2.1,6.3 L20.5,10.5 14.1,12.6 12,19 9.9,12.6 3.5,10.5 9.9,8.3 Z",
-        "M18.5,15 l0.9,2.6 2.6,0.9 -2.6,0.9 -0.9,2.6 -0.9,-2.6 -2.6,-0.9 2.6,-0.9 Z",
-    ))
+        "M11.5,1.2 Q12,0.85 12.55,1.25 L15.15,3.3 Q16,4 16,5.1 L15.8,7.9 " +
+            "L12.15,2.2 L15.05,8 Q15.65,9.1 14.2,11.15 Q12.55,11.4 12,9.65 " +
+            "C11.4,8.1 10.1,7.1 9,6.65 L9,4.85 Q9,3.6 9.85,2.85 Z",
+    ), rotations = 6)
     /** 无线调试：同心弧 + 圆点。 */
     private val WIRELESS = Glyph(listOf(
         "M4,16 h3 v5 h-3 Z M9,12 h3 v9 h-3 Z M14,8 h3 v13 h-3 Z M19,4 h3 v17 h-3 Z",
@@ -212,7 +218,16 @@ object SvgAppIconRenderer {
             style = Paint.Style.FILL
             isAntiAlias = true
         }
-        private val paths = glyph.paths.map { data -> Path().apply { parseSvgPath(data) } }
+        private val paths = glyph.paths.map { data ->
+            val path = Path().apply { parseSvgPath(data) }
+            if (glyph.rotations == 1) path else Path().apply {
+                val rotation = android.graphics.Matrix()
+                repeat(glyph.rotations) { index ->
+                    rotation.setRotate(360f * index / glyph.rotations, 12f, 12f)
+                    addPath(path, rotation)
+                }
+            }
+        }
 
         override fun draw(canvas: Canvas) {
             val b = bounds

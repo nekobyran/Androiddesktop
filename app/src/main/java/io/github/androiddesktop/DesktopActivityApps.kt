@@ -852,12 +852,17 @@ internal fun MainActivity.DesktopHost.refreshInterfaceLanguage(previous: List<De
     if (isDesktopItemHostInitialized) desktopItemHost.refresh(animate = false)
 }
 
+internal fun MainActivity.DesktopHost.windowTitle(app: DesktopApp): String {
+    val name = builtinDisplayApp(app).label
+    return if (app.label == name || app.label.isBlank()) name else "$name · ${app.label}"
+}
+
 internal fun MainActivity.DesktopHost.updateBuiltinWindowTitle(id: Int, title: String) {
     with(hostActivity) {
         val app = windowApps[id]?.copy(label=title) ?: return
         windowApps[id] = app
         desktopWindows[id]?.let { desktopWindows[id] = it.copy(app=app) }
-        (columnViews[id] as? BorderlessDesktopWindow)?.updateTitle(title)
+        (columnViews[id] as? BorderlessDesktopWindow)?.updateTitle(windowTitle(app))
         (mediaPanels[id] as? MediaStartPanel)?.updateTitle(title)
         if (dockPreviewWindowId == id) dockPreviewTitle?.text = title
         refreshDockApps()

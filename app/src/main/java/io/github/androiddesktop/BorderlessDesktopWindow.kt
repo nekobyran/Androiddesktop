@@ -36,11 +36,8 @@ class BorderlessDesktopWindow(
     private val dialogStyle: Boolean = false,
     private var title: String = "",
     private val icon: Drawable? = null,
-    private val chromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
-    private val titleBarHeightDp: Int = 44,
-    private val integratedControls: Boolean = false,
-    private val integratedControlsInset: Boolean = false,
-    private val immersiveControls: Boolean = false,
+    private var chromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
+    private var titleBarHeightDp: Int = 44,
     private val onUserResize: (Int, Int, Int) -> Unit = { _, _, _ -> },
     private val edgeResizeAllowed: () -> Boolean = { true },
     private val onSecondaryWake: ((Int) -> Unit)? = null,
@@ -106,25 +103,20 @@ class BorderlessDesktopWindow(
         val frame = triggerFrame ?: return
         if (canResize) frame.draw(canvas, width, height, edgeHitPx, resizeTrigger.blur, handleHalfWidth, handleHitHeight)
     }
-    /** 36dp 窗控胶囊上下各留 5dp，会话栏和工作区从胶囊下方开始。 */
-    private val chromeHeightPx: Int get() = when {
-        integratedControls && integratedControlsInset -> dp(titleBarHeightDp.coerceIn(46, 72))
-        !integratedControls && (chromeStyle == DesktopWindowChromeStyle.TitleBar || fullscreen) ->
-            dp(titleBarHeightDp.coerceIn(32, 72))
-        else -> 0
-    }
-    fun contentTopInsetPx(): Int = if (mobileFullscreenActive || !dialogChromeVisible) 0 else chromeHeightPx
+    private val chromeHeightPx get() = dp(titleBarHeightDp.coerceIn(32, 72))
+    private var mediaToolsVisible = true
+    fun contentTopInsetPx(): Int =
+        if (chromeStyle == DesktopWindowChromeStyle.TitleBar && mediaToolsVisible &&
+            !mobileFullscreenActive && dialogChromeVisible) chromeHeightPx else 0
     private var mobileFullscreenActive = false
     private var dialogChromeVisible = true
     private val handle = FrameLayout(context)
     private var titleBar: View? = null
     private var titleIcon: ImageView? = null
     private var titleEffects: WindowTitleEffects? = null
-    private var windowControls: LinearLayout? = null
     private var fullscreenButton: ImageButton? = null
     private var minimizeButton: ImageButton? = null
     private var closeButton: ImageButton? = null
-    private var controlsFocused = true
     private var titleLabel: TextView? = null
         private var actionMenu: KotlinDesignActionMenu.Handle? = null
     private var handleDownRawX = 0f
@@ -172,10 +164,31 @@ class BorderlessDesktopWindow(
         }
         clipToOutline = true
 
-        val chromeHeight = chromeHeightPx
-        addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply { topMargin = chromeHeight })
+        addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+            topMargin = contentTopInsetPx()
+        })
+        val pill = View(context).apply {
+            background = Material3Tokens.surface(ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 164), dp(4))
+        }
+        handle.apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = context.desktopText("窗口操作：拖动移动，点击打开最小化、全屏、关闭菜单")
+            addView(pill, LayoutParams(dp(68), dp(5), Gravity.CENTER))
+            setOnClickListener { showActionMenu() }
+            setOnTouchListener { view, event -> handleTouch(view, event) }
+        }
+        addView(handle, LayoutParams(dp(96), dp(24), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(4)
+        })
+        if (chromeStyle == DesktopWindowChromeStyle.TitleBar) installTitleBar()
+        updateImmersiveControls()
+        buildResizeHud()
+    }
 
-        if (chromeHeight > 0 && !dialogStyle) {
+    private fun installTitleBar() {
+        val chromeHeight = chromeHeightPx
+        if (!dialogStyle) {
             titleEffects = WindowTitleEffects(context, contentHost).also {
                 // RenderEffect can extend beyond its view's drawing bounds. Clip the finished
                 // effect at the title strip so it cannot cover the application's content.
@@ -189,47 +202,28 @@ class BorderlessDesktopWindow(
                 addView(clippedTitle, LayoutParams(LayoutParams.MATCH_PARENT, chromeHeight, Gravity.TOP))
             }
         }
-        if (chromeHeight > 0 && !integratedControls) {
-            titleBar = buildTitleBar(chromeHeight).also {
-                addView(it, LayoutParams(LayoutParams.MATCH_PARENT, chromeHeight, Gravity.TOP))
-            }
+        titleBar = buildTitleBar().also {
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, chromeHeight, Gravity.TOP))
         }
-
-        val pill = View(context).apply {
-            background = Material3Tokens.surface(ColorUtils.setAlphaComponent(Material3Tokens.OnSurfaceVariant, 164), dp(4))
-        }
-        handle.apply {
-            isClickable = true
-            isFocusable = true
-            contentDescription = context.desktopText("窗口操作：拖动移动，点击打开最小化、全屏、关闭菜单")
-            addView(pill, LayoutParams(dp(68), dp(5), Gravity.CENTER))
-            setOnClickListener { showActionMenu() }
-            setOnTouchListener { view, event -> handleTouch(view, event) }
-        }
-        if (chromeHeight == 0 || integratedControls) {
-            addView(
-                handle,
-                LayoutParams(dp(96), dp(24), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                    topMargin = if (chromeHeight > 0) (chromeHeight - dp(24)) / 2 else dp(4)
-                }
-            )
-        }
-        if (integratedControls) {
-            val controls = LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(DesktopShape.RADIUS_DP))
-                addWindowButtons()
-            }
-            windowControls = controls
-            addView(controls, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36), Gravity.TOP or Gravity.END).apply {
-                topMargin = if (chromeHeight > 0) (chromeHeight - dp(36)) / 2 else dp(5)
-                marginEnd = dp(6)
-            })
-        }
-        buildResizeHud()
     }
 
-    /** Shows dimensions while resizing. */
+    fun setWindowChrome(style: DesktopWindowChromeStyle, heightDp: Int) {
+        if (dialogStyle || (chromeStyle == style && titleBarHeightDp == heightDp)) return
+        chromeStyle = style
+        titleBarHeightDp = heightDp
+        if (style == DesktopWindowChromeStyle.TitleBar) {
+            if (titleBar == null) {
+                installTitleBar()
+                titleEffects?.contentReplaced()
+                refreshLanguage()
+            }
+            titleBar?.layoutParams?.height = chromeHeightPx
+            (titleEffects?.parent as? View)?.layoutParams?.height = chromeHeightPx
+        }
+        fitWindowContent()
+        updateImmersiveControls()
+    }
+
     private fun buildResizeHud() {
         resizeHud.apply {
             visibility = View.GONE
@@ -305,7 +299,7 @@ class BorderlessDesktopWindow(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun buildTitleBar(heightPx: Int): View = LinearLayout(context).apply {
+    private fun buildTitleBar(): View = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12), 0, dp(8), 0)
@@ -343,7 +337,7 @@ class BorderlessDesktopWindow(
                 contentDescription = "androiddesktop-window-title"
             }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
-        addView(titleArea, LinearLayout.LayoutParams(0, heightPx, 1f))
+        addView(titleArea, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addWindowButtons()
     }
 
@@ -381,7 +375,7 @@ class BorderlessDesktopWindow(
         val effects = titleEffects ?: return
         effects.setEffects(blurEnabled, blurRadiusDp, reflectionEnabled)
         val enabled = effects.hasEffects()
-        effects.visibility = if (enabled && !mobileFullscreenActive) View.VISIBLE else View.GONE
+        updateImmersiveControls()
         titleBar?.background = Material3Tokens.surface(
             if (enabled) Color.TRANSPARENT else Material3Tokens.SurfaceContainerHigh,
             dp(DesktopShape.RADIUS_DP), Material3Tokens.OutlineVariant, 1,
@@ -519,11 +513,6 @@ class BorderlessDesktopWindow(
         if (fullscreen == value) return
         pendingResizeEdges = 0
         fullscreen = value
-        if (value && !mobileFullscreenActive && !integratedControls && titleBar == null && !dialogStyle) {
-            titleBar = buildTitleBar(chromeHeightPx).also {
-                addView(it, LayoutParams(LayoutParams.MATCH_PARENT, chromeHeightPx, Gravity.TOP))
-            }
-        }
         fitWindowContent()
         invalidate()
         fullscreenButton?.contentDescription = context.desktopText(if (value) "退出全屏" else "全屏")
@@ -531,9 +520,10 @@ class BorderlessDesktopWindow(
         updateHandleDescription()
     }
 
-    fun setWindowControlsFocused(focused: Boolean) {
-        if (controlsFocused == focused) return
-        controlsFocused = focused
+    fun setMediaToolsVisible(visible: Boolean) {
+        if (mediaToolsVisible == visible) return
+        mediaToolsVisible = visible
+        fitWindowContent()
         updateImmersiveControls()
     }
 
@@ -568,16 +558,10 @@ class BorderlessDesktopWindow(
 
     private fun updateImmersiveControls() {
         val visible = !mobileFullscreenActive && dialogChromeVisible
-        val showTitle = visible && chromeHeightPx > 0
+        val showTitle = contentTopInsetPx() > 0
         titleBar?.visibility = if (showTitle) View.VISIBLE else View.GONE
         titleEffects?.let { it.visibility = if (showTitle && it.hasEffects()) View.VISIBLE else View.GONE }
-        val controls = when {
-            !visible -> View.GONE
-            immersiveControls && !fullscreen && !controlsFocused -> View.INVISIBLE
-            else -> View.VISIBLE
-        }
-        windowControls?.visibility = controls
-        handle.visibility = if (showTitle && !integratedControls) View.GONE else controls
+        handle.visibility = if (visible && chromeStyle == DesktopWindowChromeStyle.Handle) View.VISIBLE else View.GONE
     }
 
     fun setFreeformEnabled(value: Boolean) {

@@ -798,24 +798,27 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         onUserResize = { windowId, width, height -> remoteHostViews[windowId]?.requestRemoteResize(width, height) },
         edgeResizeAllowed = ::edgeResizeAllowed,
         windowActionItems = ::buildWindowActionItems,
-        title = windowApps[id]?.label.orEmpty(),
+        title = windowApps[id]?.let(::windowTitle).orEmpty(),
         icon = windowApps[id]?.let(::resolveLauncherIconFast),
-        chromeStyle = if (desktopWindowModeActive()) DesktopWindowChromeStyle.TitleBar else customization.windowChromeStyle,
+        chromeStyle = customization.windowChromeStyle,
         titleBarHeightDp = customization.windowTitleBarHeightDp,
-        integratedControls = windowApps[id]?.let(::isHostedToolApp) == true && id !in aswViews && id !in remoteHostViews,
-        // The same window may be opened on the phone and restored to desktop later.
-        // Mobile fullscreen temporarily removes this inset together with the window buttons.
-        integratedControlsInset = windowApps[id]?.let { app ->
-            isAgentApp(app) || isIdeApp(app) || isFileManagerApp(app) || isBrowserApp(app) ||
-                isOfficeApp(app) || isMarketApp(app) || isTerminalApp(app) || mediaKind(app) != null ||
-                app.packageName == capturePackage || app.packageName == aswPackage || app.packageName == remoteHostPackage
-        } == true,
-        immersiveControls = windowApps[id]?.let(::mediaKind) in setOf(BuiltinMediaKind.Image, BuiltinMediaKind.Video),
     ).apply {
         tag = id
         tiledMove = tileDrag
         content.applyBuiltinDisplayMode(customization.displayMode)
         setContent(content)
+        mediaPanels[id]?.let { panel ->
+            val kind = windowApps[id]?.let(::mediaKind)
+            if (kind == BuiltinMediaKind.Image || kind == BuiltinMediaKind.Video) {
+                val bench = panel.workbench
+                setMediaToolsVisible(bench?.toolsVisible == true)
+                if (bench != null) {
+                    bench.onToolsVisibilityChanged = ::setMediaToolsVisible
+                } else if (panel is MediaStartPanel) {
+                    panel.setOnClickListener { setMediaToolsVisible(contentTopInsetPx() == 0) }
+                }
+            }
+        }
         if (settingsPanels.containsKey(id)) background.alpha = 0
         setTitleBarEffects(
             customization.windowTitleBarBlurEnabled,

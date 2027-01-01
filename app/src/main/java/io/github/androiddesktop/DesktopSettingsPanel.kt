@@ -1851,27 +1851,24 @@ class DesktopSettingsPanel(
         addView(choiceRow(ui("Dock / 运行栏恢复动画"), DesktopWindowRestoreStyle.entries, state.windowRestoreAnimation, ::windowRestoreLabel, default = DesktopCustomization.Default.windowRestoreAnimation) {
             update { copy(windowRestoreAnimation = it) }
         })
-        if (state.displayMode == DesktopDisplayMode.Desktop) {
-            addView(infoRow(ui("应用窗口顶栏"), ui("桌面模式使用标准标题栏，提供最小化、最大化和关闭按钮")))
-        } else {
-            addView(choiceRow(ui("应用窗口顶栏"), DesktopWindowChromeStyle.entries, state.windowChromeStyle, ::windowChromeStyleLabel, default = DesktopCustomization.Default.windowChromeStyle) {
-                update { copy(windowChromeStyle = it) }
+        addView(choiceRow(ui("应用窗口顶栏"), DesktopWindowChromeStyle.entries, state.windowChromeStyle, ::windowChromeStyleLabel, default = DesktopCustomization.Default.windowChromeStyle) {
+            update { copy(windowChromeStyle = it) }
+            renderCategory(selectedCategory, animate = false)
+        })
+        if (state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) {
+            addView(sliderRow(ui("标题栏高度"), state.windowTitleBarHeightDp, 32, 72, " dp", default = DesktopCustomization.Default.windowTitleBarHeightDp) { update { copy(windowTitleBarHeightDp = it) } })
+            val titleBlurRadiusRow = sliderRow(ui("标题栏模糊半径"), state.windowTitleBarBlurRadiusDp, 4, 32, " dp", default = DesktopCustomization.Default.windowTitleBarBlurRadiusDp) {
+                update { copy(windowTitleBarBlurRadiusDp = it) }
+            }.apply { visibility = if (state.windowTitleBarBlurEnabled) View.VISIBLE else View.GONE }
+            addView(toggleRow(ui("应用窗口标题栏高斯模糊"), ui("模糊标题栏下方靠近上沿的窗口内容"), state.windowTitleBarBlurEnabled, default = DesktopCustomization.Default.windowTitleBarBlurEnabled) { enabled ->
+                update { copy(windowTitleBarBlurEnabled = enabled) }
+                animateSettingsRowVisibility(titleBlurRadiusRow, enabled)
+            })
+            addView(titleBlurRadiusRow)
+            addView(toggleRow(ui("应用窗口标题栏倒影"), ui("将标题栏下方的窗口内容上下翻转后显示在标题栏"), state.windowTitleBarReflectionEnabled, default = DesktopCustomization.Default.windowTitleBarReflectionEnabled) {
+                update { copy(windowTitleBarReflectionEnabled = it) }
             })
         }
-        addView(sliderRow(ui("标题栏高度"), state.windowTitleBarHeightDp, 32, 72, " dp", default = DesktopCustomization.Default.windowTitleBarHeightDp) { update { copy(windowTitleBarHeightDp = it) } }.apply {
-            visibility = if (state.displayMode == DesktopDisplayMode.Desktop || state.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) View.VISIBLE else View.GONE
-        })
-        val titleBlurRadiusRow = sliderRow(ui("标题栏模糊半径"), state.windowTitleBarBlurRadiusDp, 4, 32, " dp", default = DesktopCustomization.Default.windowTitleBarBlurRadiusDp) {
-            update { copy(windowTitleBarBlurRadiusDp = it) }
-        }.apply { visibility = if (state.windowTitleBarBlurEnabled) View.VISIBLE else View.GONE }
-        addView(toggleRow(ui("应用窗口标题栏高斯模糊"), ui("模糊标题栏下方靠近上沿的窗口内容"), state.windowTitleBarBlurEnabled, default = DesktopCustomization.Default.windowTitleBarBlurEnabled) { enabled ->
-            update { copy(windowTitleBarBlurEnabled = enabled) }
-            animateSettingsRowVisibility(titleBlurRadiusRow, enabled)
-        })
-        addView(titleBlurRadiusRow)
-        addView(toggleRow(ui("应用窗口标题栏倒影"), ui("将标题栏下方的窗口内容上下翻转后显示在标题栏"), state.windowTitleBarReflectionEnabled, default = DesktopCustomization.Default.windowTitleBarReflectionEnabled) {
-            update { copy(windowTitleBarReflectionEnabled = it) }
-        })
         addResizeTriggerSettings(this, state.resizeTrigger)
         addView(infoRow(ui("窗口资源策略"), ui("限帧作用于托管的 Android / Windows 窗口；最小化释放编码器仅作用于 Android 托管应用。")))
         addView(sliderRow(ui("托管窗口失焦帧率（5–60）"), state.unfocusedWindowFps, 5, 60, " fps", default = DesktopCustomization.Default.unfocusedWindowFps) { update { copy(unfocusedWindowFps = it) } })

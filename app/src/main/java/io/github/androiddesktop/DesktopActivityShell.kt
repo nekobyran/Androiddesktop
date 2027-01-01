@@ -930,7 +930,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 (updated.colorSource == DesktopColorSource.Custom && previous.customColorSeedArgb != updated.customColorSeedArgb)
                             val displayModeChanged = previous.displayMode != updated.displayMode
             val windowModeChanged = previous.windowMode != updated.windowMode
-            val titleBarEffectsChanged = previous.windowTitleBarBlurEnabled != updated.windowTitleBarBlurEnabled ||
+            val titleBarEffectsChanged = previous.windowChromeStyle != updated.windowChromeStyle ||
+                previous.windowTitleBarHeightDp != updated.windowTitleBarHeightDp ||
+                previous.windowTitleBarBlurEnabled != updated.windowTitleBarBlurEnabled ||
                 previous.windowTitleBarBlurRadiusDp != updated.windowTitleBarBlurRadiusDp ||
                 previous.windowTitleBarReflectionEnabled != updated.windowTitleBarReflectionEnabled
             val wallpaperChanged = previous.wallpaperMode != updated.wallpaperMode ||
@@ -1047,7 +1049,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             }
             if (titleBarEffectsChanged) {
                 columnViews.values.forEach { view ->
-                    (view as? BorderlessDesktopWindow)?.setTitleBarEffects(
+                    if (view !is BorderlessDesktopWindow) return@forEach
+                    view.setWindowChrome(updated.windowChromeStyle, updated.windowTitleBarHeightDp)
+                    view.setTitleBarEffects(
                         updated.windowTitleBarBlurEnabled,
                         updated.windowTitleBarBlurRadiusDp,
                         updated.windowTitleBarReflectionEnabled,
