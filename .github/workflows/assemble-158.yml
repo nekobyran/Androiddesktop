@@ -1,0 +1,52 @@
+name: Assemble Androiddesktop 1.5.8 release assets
+on:
+  push:
+    branches: ['release-staging/desktop-158']
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: nekobyran/Androiddesktop
+    steps:
+      - name: Assemble and verify signed packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/releases/506797453"
+          gh api "$api" > draft.json
+          jq -e '.draft and .tag_name=="v1.5.8" and .target_commitish=="5525c31ed4ebd57a819fa881c0344112a1bc56f4"' draft.json
+          gh api "$api/assets?per_page=100" > assets.json
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          while read -r file expected
+          do
+            if jq -e --arg n "$file" --argjson s "$expected" 'any(.[]; .name==$n and .state=="uploaded" and .size==$s)' assets.json >/dev/null
+            then
+              echo "$file already present"
+              continue
+            fi
+            for ((i=0;i*2097152<expected;i++))
+            do
+              printf -v part '%s.part%02d' "$file" "$i"
+              asset=$(jq -er --arg n "$part" '.[]|select(.name==$n and .state=="uploaded")|.id' assets.json)
+              gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "$part"
+              cat "$part" >> "$file"
+            done
+            test "$(stat -c %s "$file")" -eq "$expected"
+            if [[ "$file" == *.apk ]]
+            then
+              "$signer" verify --verbose "$file"
+            else
+              unzip -tq "$file"
+            fi
+            gh release upload v1.5.8 "$file" --repo "$GH_REPO"
+          done <<'PACKAGES'
+          Androiddesktop-1.5.8-vc269-arm64-v8a.apk 29942143
+          Androiddesktop-1.5.8-vc269-armeabi-v7a.apk 28000586
+          Androiddesktop-1.5.8-vc269-x86.apk 31654083
+          Androiddesktop-1.5.8-vc269-x86_64.apk 31367450
+          AndroiddesktopRemote-1.5.6-windows-x64.zip 38960179
+          PACKAGES
