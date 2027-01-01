@@ -15,59 +15,120 @@ internal val DesktopCustomization.mobileDockActive: Boolean
 internal val DesktopCustomization.activeDockEnabled: Boolean
     get() = if (displayMode == DesktopDisplayMode.Android) mobileDockEnabled else dockEnabled
 
+internal val DesktopCustomization.mobileCoreWindows: Boolean
+    get() = displayMode == DesktopDisplayMode.Android && pseudoWindowEnabled
+
+internal val DesktopCustomization.takeOverNavigation: Boolean
+    get() = mobileCoreWindows && navigationTakeoverEnabled
+
 internal val DesktopCustomization.activeDockDirection: DesktopBarDirection
-    get() = if (mobileDockActive) DesktopBarDirection.Bottom else dockDirection
+    get() = dockDirection
 
 internal val DesktopCustomization.dockScale: Float
-    get() = if (mobileDockActive) (dockSizePercent * .0064f).coerceIn(.56f, .8f) else dockSizePercent / 100f
+    get() = dockSizePercent / 100f
 
 internal fun DesktopCustomization.withActiveDock(enabled: Boolean): DesktopCustomization =
     if (displayMode == DesktopDisplayMode.Android) copy(mobileDockEnabled = enabled) else copy(dockEnabled = enabled)
 
-private const val MobileGapDp = 8
+internal fun MainActivity.DesktopHost.navigationHeight() = if (customization.takeOverNavigation) dp(52) else 0
 
-internal fun MainActivity.DesktopHost.mobileContentInsets(): Rect {
-    if (!customization.mobileDockActive) return desktopSafeInsets
-    return Rect(desktopSafeInsets).apply {
-        bottom += dockSurfaceThicknessPx() + dp(MobileGapDp * 2)
-    }
-}
+internal fun MainActivity.DesktopHost.mobileContentInsets() =
+    Rect(desktopSafeInsets).apply { bottom += navigationHeight() }
 
-/** Only the app strip scrolls. Navigation remains reachable with any number of pins. */
-internal fun MainActivity.DesktopHost.attachMobileDock(holder: FrameLayout, viewport: View, height: Int) {
-    val gap = dp(MobileGapDp)
-    fun bottomParams() = FrameLayout.LayoutParams(-1, height, Gravity.BOTTOM).apply {
-        setMargins(gap, 0, gap, gap)
+internal class MobileNavigation(private val host: MainActivity.DesktopHost) {
+    private val activity = host.hostActivity
+    private val strip = MaterialSurfaceControls.iconActionRow(activity)
+    private val viewport = android.widget.HorizontalScrollView(activity).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(strip)
     }
-    holder.addView(dockGlass, bottomParams())
-    val row = MaterialSurfaceControls.iconActionRow(hostActivity).apply {
-        elevation = dockGlass.elevation + dp(1)
-        setPaddingRelative(0, 0, gap, 0)
+    private var keys: List<String> = emptyList()
+    val bar = LinearLayout(activity).apply {
+        tag = "mobile-navigation"
+        gravity = Gravity.CENTER
+        orientation = LinearLayout.HORIZONTAL
+        setBackgroundColor(Material3Tokens.SurfaceContainer)
+        isClickable = true
+        layoutParams = FrameLayout.LayoutParams(-1, host.navigationHeight(), Gravity.BOTTOM)
         addView(viewport, LinearLayout.LayoutParams(0, -1, 1f))
     }
-    fun action(key: String, label: String, icon: Int, invoke: (View) -> Unit) {
-        val name = hostActivity.desktopText(label)
-        val button = taskbarButton(name, false, 1f, icon, invoke).apply {
-            tag = "mobile-dock-$key"
-            contentDescription = name
-            background = Material3Tokens.ripple(Color.TRANSPARENT, dp(24))
+
+    init {
+        fun action(key: String, label: String, icon: Int, invoke: (View) -> Unit) {
+            val name = activity.desktopText(label)
+            val button = android.widget.ImageButton(activity).apply {
+                tag = "mobile-dock-$key"
+                contentDescription = name
+                setImageResource(icon)
+                applyEntryIconTint(this, Material3Tokens.OnSurface)
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                val padding = host.dp(13)
+                setPadding(padding, padding, padding, padding)
+                background = Material3Tokens.ripple(Color.TRANSPARENT, host.dp(24))
+                AppMotion.installPressFeedback(this)
+                setOnClickListener { invoke(this) }
+            }
+            bar.addView(button, LinearLayout.LayoutParams(host.dp(48), host.dp(48)))
         }
-        row.addView(button, LinearLayout.LayoutParams(dp(48), dp(48)))
+        action("back", "返回", R.drawable.ic_browser_back_24) {
+            activity.onBackPressedDispatcher.onBackPressed()
+        }
+        action("home", "主页", R.drawable.ic_browser_home_24) {
+            host.dismissTopmostDesktopOverlay()
+            host.desktopItemHost.endMobileSelection()
+            host.minimizeAllWindowsToDesktop()
+        }
+        action("recents", "多任务", R.drawable.ic_view_grid_24) { host.showMobileTasks(it) }
+        insets()
+        refresh()
     }
-    action("back", "返回", R.drawable.ic_browser_back_24) {
-        hostActivity.onBackPressedDispatcher.onBackPressed()
+
+    fun insets() {
+        val safe = host.desktopSafeInsets
+        bar.setPadding(safe.left, 0, safe.right, safe.bottom)
+        val height = host.navigationHeight() + safe.bottom
+        if (bar.layoutParams.height != height) bar.layoutParams = bar.layoutParams.apply { this.height = height }
     }
-    action("home", "主页", R.drawable.ic_browser_home_24) {
-        dismissTopmostDesktopOverlay()
-        desktopItemHost.endMobileSelection()
-        minimizeAllWindowsToDesktop()
+
+    fun refresh() {
+        val active = host.fullscreenFront && !host.barsState.chromeSuppressedByShell
+        val apps = if (active) buildList<DesktopApp> {
+            for (key in host.pinnedDockIdentities) {
+                val app = host.resolveDockEntry(key) ?: continue
+                if (host.mobileLibrary.visibleInDock(app)) add(app)
+            }
+            for (id in host.dockWindowPlan().running) {
+                val app = host.windowApps[id] ?: continue
+                if (!app.packageName.startsWith(host.internalDialogPackagePrefix)) add(host.builtinDisplayApp(app))
+            }
+        }.distinctBy { it.instanceKey } else emptyList()
+        viewport.visibility = if (apps.isEmpty()) View.GONE else View.VISIBLE
+        val next = apps.map { it.instanceKey }
+        if (keys == next) return
+        keys = next
+        strip.removeAllViews()
+        for (app in apps) {
+            val button = android.widget.ImageButton(activity).apply {
+                tag = "mobile-nav-" + app.instanceKey
+                contentDescription = app.label
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                setImageDrawable(host.resolveAppIcon(app))
+                val inset = host.dp(5)
+                setPadding(inset, inset, inset, inset)
+                background = Material3Tokens.ripple(Color.TRANSPARENT, host.dp(24))
+                setOnClickListener { host.activateDockItem(app, it, host.niriManager.focusedId) }
+                setOnLongClickListener {
+                    host.showDockMenu(it, app)
+                    true
+                }
+            }
+            strip.addView(button, LinearLayout.LayoutParams(host.dp(48), host.dp(48)))
+        }
     }
-    action("recents", "多任务", R.drawable.ic_view_grid_24) { showMobileTasks(it) }
-    holder.addView(row, bottomParams())
 }
 
 private fun MainActivity.DesktopHost.showMobileTasks(anchor: View) {
-    if (DesktopWindowAccessibilityService.showRecentsFromDock()) return
+    if (!customization.mobileCoreWindows && DesktopWindowAccessibilityService.showRecentsFromDock()) return
     val windows = windowApps.filter { (id, app) ->
         id in columnViews && id !in closingWindowIds && !app.packageName.startsWith(internalDialogPackagePrefix)
     }

@@ -29,7 +29,7 @@ internal class AccountWallpaperGrid(
 
                 override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                     super.onSizeChanged(w, h, oldw, oldh)
-                    val corner = dp(2).toFloat()
+                    val corner = dp(12).toFloat()
                     mask.rewind()
                     mask.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), corner, corner, Path.Direction.CW)
                 }
@@ -47,7 +47,7 @@ internal class AccountWallpaperGrid(
                 showWallpaperPreview(id, 216)
             }
             addView(MaterialCardView(context).apply {
-                radius = dp(2).toFloat()
+                radius = dp(12).toFloat()
                 cardElevation = 0f
                 setCardBackgroundColor(Material3Tokens.SurfaceContainer)
                 rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 26))

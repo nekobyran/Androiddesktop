@@ -18,7 +18,7 @@
     flex: none;
     width: 36px;
     height: 36px;
-    border-radius: 2px;
+    border-radius: 999px;
     background: var(--primary-container);
   }
   .brand::before, .office-glyph::before {
@@ -39,7 +39,7 @@
     margin: 0 8px 5px;
     align-items: center;
     border: none;
-    border-radius: 2px;
+    border-radius: 24px;
     flex-wrap: nowrap;
     gap: 2px;
     overflow-x: auto;
@@ -52,7 +52,7 @@
     margin: 0;
     min-height: var(--tool-height);
     border-color: transparent;
-    border-radius: 2px;
+    border-radius: 999px;
     color: var(--ink);
   }
   .jtoolbar-item.icon { min-width: var(--tool-height); }
@@ -68,7 +68,7 @@
   .sheets.jtabs { padding-block: 2px; }
   .sheets .tabs.jtabs-headers { overflow-x: auto; }
   .tabs .tab {
-    border-radius: 2px 2px 0 0;
+    border-radius: 18px 18px 0 0;
     padding: 8px 20px;
     margin: 0 1px;
   }
@@ -110,7 +110,7 @@
     height: 64px;
     display: grid;
     place-items: center;
-    border-radius: 2px;
+    border-radius: 999px;
   }
   .app :is(.home, .empty) h1 {
     margin: 12px auto 20px;
@@ -151,7 +151,7 @@
   .sheets .tab { padding-inline: 12px; }
 }
 @media screen and (max-height: 350px) {
-  .office-glyph { width: 40px; height: 40px; border-radius: 2px; }
+  .office-glyph { width: 40px; height: 40px; border-radius: 999px; }
   .app :is(.home, .empty) h1 { font-size: 1.25rem; margin: 6px auto 12px; }
 }
 @media (prefers-reduced-motion: reduce) {

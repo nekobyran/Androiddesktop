@@ -38,7 +38,7 @@
 .project-heading { justify-content:space-between; }
 .project-heading h2 { margin:0; font-size:20px; }
 .project-dialog label:not(.project-name) { display:block; margin:20px 0 8px; }
-.project-name,.project-folders { padding:10px 14px; border-radius:2px; background:var(--surface); }
+.project-name,.project-folders { padding:10px 14px; border-radius:24px; background:var(--surface); }
 .project-name:focus-within { outline:1px solid var(--accent); }
 .project-name input:not([type=checkbox]) { border:0; outline:0; padding:0; background:transparent; min-height:24px; }
 .project-folders { display:flex; flex-direction:column; align-items:center; justify-content:safe center; min-height:116px; max-height:36vh; overflow:auto; gap:8px; }
@@ -68,7 +68,7 @@ dialog.skill-dialog { width:100vw; height:100dvh; max-height:100%; max-width:100
 dialog.skill-details { width:min(750px,94%); max-height:94dvh; padding:24px; }
 .skill-details[open] { display:flex; flex-direction:column; }
 .skill-details h2 { margin:16px 0 2px; }
-.skill-instructions { margin:24px 0; padding:20px; border-radius:2px; background:var(--active); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+.skill-instructions { margin:24px 0; padding:20px; border-radius:24px; background:var(--active); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
 .skill-instructions h4 { margin:14px 0 6px; }
 .skill-details .primary { margin-left:auto; margin-right:0!important; }
 [data-window-backdrop] dialog:is(.skill-dialog,.settings-dialog,.skill-details,.project-dialog) {
@@ -200,7 +200,7 @@ dialog.skill-details { width:min(750px,94%); max-height:94dvh; padding:24px; }
 .add-menu {
   position:absolute; bottom:calc(100% + 8px); left:0; right:0; z-index:10;
   max-height:min(46dvh,410px); overflow:auto; overscroll-behavior:contain;
-  border:1px solid var(--border); border-radius:2px; padding:8px;
+  border:1px solid var(--border); border-radius:24px; padding:8px;
   background:color-mix(in srgb,var(--panel) 82%,transparent);
   backdrop-filter:var(--hegimi-glass); box-shadow:0 6px 26px #0002;
 }
@@ -213,13 +213,13 @@ dialog.skill-details { width:min(750px,94%); max-height:94dvh; padding:24px; }
 .add-entry span { flex:none; max-width:52%; }
 .add-entry small { font-size:14px; color:var(--muted); }
 .add-entry kbd { margin-left:auto; flex:none; background:var(--active); border-radius:999px; padding:2px 8px; }
-.sketch-pad { width:100%; max-height:60vh; touch-action:none; border-radius:2px; }
+.sketch-pad { width:100%; max-height:60vh; touch-action:none; border-radius:24px; }
 
 #context-ring { position:relative; overflow:visible; }
 .usage-popover {
   position:absolute; bottom:calc(100% + 4px); left:50%; transform:translateX(-50%) translateY(4px);
   background:color-mix(in srgb,var(--panel) 82%,transparent); backdrop-filter:var(--hegimi-glass);
-  color:var(--text); white-space:pre; text-align:center; border-radius:2px;
+  color:var(--text); white-space:pre; text-align:center; border-radius:24px;
   box-shadow:0 6px 20px #0002; padding:10px 16px; font:400 14px/1.65 system-ui;
   pointer-events:none; z-index:20; opacity:0; visibility:hidden; transition:opacity .15s,transform .15s;
 }
@@ -370,18 +370,19 @@ dialog.skill-details { width:min(750px,94%); max-height:94dvh; padding:24px; }
 .composer-shortcuts button[aria-pressed=true] { color:var(--nahida-start,#087961); background:color-mix(in srgb,currentColor 12%,transparent); }
 .composer-shortcuts button:disabled { opacity:.4; cursor:default; }
 .composer-shortcuts svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-dialog.project-dialog { border:0; border-radius:2px; padding:24px; color:var(--text); background:color-mix(in srgb,var(--surface) 55%,transparent); backdrop-filter:var(--hegimi-glass); box-shadow:0 12px 46px #0003; }
+dialog.project-dialog { border:0; border-radius:24px; padding:24px; color:var(--text); background:color-mix(in srgb,var(--surface) 55%,transparent); backdrop-filter:var(--hegimi-glass); box-shadow:0 12px 46px #0003; }
 .project-dialog::backdrop { background:#0003; }
 .project-dialog .project-heading h2 { font-size:22px; font-weight:500; }
-.project-dialog .project-name,.project-dialog .project-folders { background:color-mix(in srgb,var(--panel) 65%,transparent); border-radius:2px; }
+.project-dialog .project-name,.project-dialog .project-folders { background:color-mix(in srgb,var(--panel) 65%,transparent); border-radius:24px; }
+dialog.project-dialog .project-name,dialog.project-dialog .project-folders { border-radius:2px; }
 .project-dialog .project-name:focus-within { outline:2px solid var(--accent); }
 .project-dialog > .primary { border-radius:999px; min-height:40px; padding-inline:20px; }
 
-.prompt-polish { width:100%; min-height:200px; padding:12px; border-radius:999px; font:inherit; color:var(--text); background:var(--hover); }
+.prompt-polish { width:100%; min-height:200px; padding:12px; border-radius:24px; font:inherit; color:var(--text); background:var(--hover); }
 .memory-pane .settings-row-label { overflow-wrap:anywhere; }
 
 .ask-user { width:min(540px,94vw); max-height:86vh; overflow:auto; backdrop-filter:var(--hegimi-glass); }
 .ask-field { display:grid; gap:8px; margin-bottom:16px; }
-.ask-choice,.ask-field textarea { text-align:start; border-radius:2px; padding:12px; background:var(--hover); color:var(--text); font:inherit; }
+.ask-choice,.ask-field textarea { text-align:start; border-radius:24px; padding:12px; background:var(--hover); color:var(--text); font:inherit; }
 .ask-choice small { display:block; color:var(--muted); }
 .ask-choice[aria-pressed=true] { outline:2px solid var(--accent); }

@@ -81,7 +81,7 @@ export function menuAt(ui,x,y,rows) {
   menu.onclose=()=>{menu.remove();if(popup===menu)popup=null;};
   paint(rows);
   document.body.append(menu);
-  menu.showModal();
+  window.showAppWindow(menu);
   place();
 }
 

@@ -14,6 +14,8 @@ internal object HegimiPageResources {
         "official-commands.js", "official-session-tools.js", "official-replies.js", "official-replies.css",
         "plugin-frame.html", "plugin-frame.js",
     ).associate { "/agent/$it" to "neko-agent/$it" } + mapOf(
+        "/agent/app-window.js" to "app-window.js",
+        "/agent/app-window.css" to "app-window.css",
         "/agent/InterVariable.ttf" to "dms/InterVariable.ttf",
         "/agent/dms/InterVariable.ttf" to "dms/InterVariable.ttf",
     )

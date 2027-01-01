@@ -131,10 +131,10 @@ internal fun MainActivity.DesktopHost.addWindow(
         if (webAppEntry != null) pendingWebAppEntries[id] = webAppEntry
         val view = buildColumnView(window, initialDocument, openRequestedAt, restored, archiveInitial)
         attachManagedWindow(id, view, initialBounds)
-        if (restored != null) return
-        if (builtIn && customization.displayMode == DesktopDisplayMode.Android) {
+        if (customization.displayMode == DesktopDisplayMode.Android && (builtIn || customization.mobileCoreWindows)) {
             setMobileHostedFullscreen(id, view, true)
         }
+        if (restored != null) return
 
         // applyWorkspaceState updates the dock once, after the final geometry is known.
         // Opening motion cancels bounds motion, so settle this new frame before animating its entrance.
@@ -915,11 +915,11 @@ internal fun MainActivity.DesktopHost.updateMobileHostedWindows(enabled: Boolean
     with(hostActivity) {
         columnViews.forEach { (id, view) ->
             val app = windowApps[id]
-            if (app != null && isHostedToolApp(app)) {
-                view.applyBuiltinDisplayMode(customization.displayMode)
-                if (!app.packageName.startsWith(internalDialogPackagePrefix)) {
-                    (view as? BorderlessDesktopWindow)?.let { setMobileHostedFullscreen(id, it, enabled) }
-                }
+            if (app == null || app.packageName.startsWith(internalDialogPackagePrefix)) return@forEach
+            val builtIn = isHostedToolApp(app)
+            if (builtIn) view.applyBuiltinDisplayMode(customization.displayMode)
+            (view as? BorderlessDesktopWindow)?.let {
+                setMobileHostedFullscreen(id, it, enabled && (builtIn || customization.mobileCoreWindows))
             }
         }
         windowLayer.post {

@@ -86,7 +86,7 @@ class _WindowHostState extends State<_WindowHost> {
               child: Material(
                 key: panel,
                 elevation: 10,
-                borderRadius: BorderRadius.circular(2),
+                borderRadius: BorderRadius.circular(24),
                 clipBehavior: Clip.antiAlias,
                 color: Theme.of(context).colorScheme.surfaceContainerHigh,
                 child: widget.child,

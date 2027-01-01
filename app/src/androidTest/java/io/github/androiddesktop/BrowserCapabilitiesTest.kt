@@ -20,6 +20,110 @@ import java.util.concurrent.TimeUnit
 class BrowserCapabilitiesTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun browserPluginSettingsAndConcentricSurfaces() {
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".browserqa"))
+        val prefs = context.getSharedPreferences("androiddesktop.browser", 0)
+        val store = NekoAgentPluginStore(context)
+        val manifest = """{"id":"browser-qa","browser":{"homeTitle":"QA title","shortcutTitle":"Docs","shortcutUrl":"https://example.org","siteOrigin":"https://example.org","textZoom":125}}"""
+        val plugin = store.commit(store.prepare(manifest.byteInputStream()))
+        try {
+            withMigrationWindow { scenario ->
+                lateinit var panel: AndroidDesktopBrowserPanel
+                lateinit var shell: WebView
+                scenario.onActivity { activity ->
+                    panel = AndroidDesktopBrowserPanel(activity, activity, {}, onDetachTab = {}, onOpenNewWindow = {}, onCloseWindow = {})
+                    activity.setContentView(panel)
+                    shell = shellView(panel)
+                    val outer = android.widget.FrameLayout(activity)
+                    val inner = View(activity)
+                    val frame = DesktopWindowSurface(1f, 1f)
+                    val child = DesktopWindowSurface(1f, 1f)
+                    outer.background = frame
+                    inner.background = child
+                    outer.addView(inner)
+                    outer.layout(0, 0, 320, 200)
+                    frame.setBounds(0, 0, 320, 200)
+                    inner.layout(8, 8, 312, 192)
+                    child.setBounds(0, 0, 304, 184)
+                    assertEquals(24f, frame.cornerRadius, 0f)
+                    assertEquals(16f, child.cornerRadius, 0f)
+                    inner.layout(12, 8, 308, 192)
+                    child.setBounds(0, 0, 296, 184)
+                    assertEquals(2f, child.cornerRadius, 0f)
+                }
+                await { js(shell, "document.getElementById('browser-engine-title')?.textContent === 'QA title' && !!document.querySelector('.plugin-link')") == "true" }
+                recordWebApp(shell, "browser-plugin-home")
+                NekoSharedPlugins.setEnabled(store, plugin.id, false)
+                NekoSharedPlugins.notifyChanged()
+                await { js(shell, "!document.querySelector('.plugin-link')") == "true" }
+                js(shell, "document.querySelector('[data-browser-command=\\\"browser.settings\\\"]').click()")
+                await {
+                    var opened = false
+                    scenario.onActivity { opened = panel.descendants.any { it is io.github.androiddesktop.browser.BrowserSettingsPage && it.isShown && it.width > 0 && it.height > 0 } }
+                    opened
+                }
+                scenario.onActivity {
+                    val page = panel.descendants.filterIsInstance<io.github.androiddesktop.browser.BrowserSettingsPage>().first()
+                    val image = android.graphics.Bitmap.createBitmap(page.width, page.height, android.graphics.Bitmap.Config.ARGB_8888)
+                    page.draw(android.graphics.Canvas(image))
+                    File(context.filesDir, "browser-plugin-settings.png").outputStream().use {
+                        check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    image.recycle()
+                    val toggle = panel.descendants.first { it.contentDescription == "下载管理" }
+                    toggle.performClick()
+                    assertTrue(panel.handleBack())
+                }
+                await { js(shell, "document.getElementById('download-button').hidden && state.features.downloads === false") == "true" }
+                assertEquals("true", js(shell, "document.querySelectorAll('.tab').length === 1"))
+                scenario.onActivity { panel.dispose() }
+            }
+        } finally {
+            prefs.edit().remove("plugin.downloads").commit()
+            store.remove(plugin.id)
+        }
+    }
+
+    @Test fun originScopedVaultAndCookieTool() {
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".browserqa"))
+        val vault = io.github.androiddesktop.browser.BrowserPasswordVault
+        val site = "https://example.invalid"
+        val secret = java.util.UUID.randomUUID().toString()
+        vault.save(context, site, "test", secret)
+        try {
+            assertTrue(vault.decrypt(context, "$site:443/path", "test") == secret)
+            assertNull(vault.decrypt(context, "$site:444", "test"))
+            assertNull(vault.decrypt(context, "https://sub.example.invalid", "test"))
+            assertNull(vault.origin("http://example.invalid"))
+        } finally {
+            assertTrue(vault.delete(context, site, "test"))
+        }
+        val dir = File(context.cacheDir, "file_manager_open")
+        check(dir.isDirectory || dir.mkdirs())
+        val file = File.createTempFile("cookie-fixture-", ".txt", dir)
+        try {
+            file.writeText("example.invalid\tFALSE\t/\tTRUE\t0\tfixture\tok\nwrong.invalid\tFALSE\t/\tTRUE\t0\tother\tno")
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            val latch = CountDownLatch(1)
+            var ok = false
+            io.github.androiddesktop.browser.BrowserCookieImport.preview(context, uri, site) { result ->
+                val preview = result.getOrNull()
+                if (preview == null || preview.count != 1 || preview.rejected != 1) latch.countDown()
+                else preview.confirm { report ->
+                    ok = report.getOrNull()?.imported == 1
+                    latch.countDown()
+                }
+            }
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            assertTrue(ok)
+        } finally {
+            check(file.canonicalFile.parentFile == dir.canonicalFile && file.name.startsWith("cookie-fixture-"))
+            check(file.delete())
+        }
+    }
+
     @Test fun toolPagesUseHtmlAndPreserveTheLiveRenderer() {
         val context = instrumentation.targetContext
         check(context.packageName != "io.github.androiddesktop")

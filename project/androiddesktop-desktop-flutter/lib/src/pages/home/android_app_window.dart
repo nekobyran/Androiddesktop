@@ -426,7 +426,7 @@ class _AndroidAppWindowState extends State<AndroidAppWindow> {
     return Material(
       color: scheme.errorContainer,
       elevation: 3,
-      borderRadius: BorderRadius.circular(2),
+      borderRadius: BorderRadius.circular(16),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
         child: Row(
@@ -475,7 +475,7 @@ class _AndroidAppWindowState extends State<AndroidAppWindow> {
     return Material(
       color: scheme.errorContainer,
       elevation: 3,
-      borderRadius: BorderRadius.circular(2),
+      borderRadius: BorderRadius.circular(16),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
         child: Row(

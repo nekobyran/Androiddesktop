@@ -503,7 +503,7 @@ class FileApplicationRouter(
         val density = context.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
         val card = MaterialCardView(context).apply {
-            radius = dp(2).toFloat()
+            radius = dp(16).toFloat()
             cardElevation = 0f
             strokeWidth = dp(1)
             strokeColor = Material3Tokens.OutlineVariant

@@ -222,7 +222,7 @@ class AppMarketPanel(
         val nameLayout = TextInputLayout(context).apply {
             hint = "应用名称"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val radius = dp(2).toFloat()
+            val radius = dp(14).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
             addView(nameInput)
         }
@@ -393,7 +393,7 @@ class AppMarketPanel(
         val pathLayout = TextInputLayout(context).apply {
             hint = "相对路径（如 backend/server.py）"
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            val radius = dp(2).toFloat()
+            val radius = dp(14).toFloat()
             setBoxCornerRadii(radius, radius, radius, radius)
             addView(pathInput)
         }

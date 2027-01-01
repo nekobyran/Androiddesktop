@@ -43,10 +43,10 @@ final class WorkbenchUi {
     }
     private static Drawable glass(Context c,float radius,int startTint,int endTint,int rim,int highlight){
         GradientDrawable base=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{startTint,endTint});
-        base.setCornerRadius(dp(c, radius > 0 ? 2 : 0));
+        base.setCornerRadius(dp(c,radius));
         if(rim!=0)base.setStroke(Math.max(1,dp(c,.75f)),rim);
         GradientDrawable sheen=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{highlight,0x06ffffff,0x00ffffff});
-        sheen.setCornerRadius(dp(c, radius > 0 ? 2 : 0));
+        sheen.setCornerRadius(dp(c,radius));
         return new LayerDrawable(new Drawable[]{base,sheen});
     }
     static Drawable panel(Context c,float radius){

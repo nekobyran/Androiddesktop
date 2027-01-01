@@ -73,7 +73,7 @@ internal class DockArrival(private val host: MainActivity.DesktopHost) {
                 if (host.customization.activeDockDirection.vertical) slide.dy.velocity = velocity
                 else slide.dx.velocity = velocity
             }
-            glass.arrive(items, offsets, host.customization.mobileDockActive, state.dockMinimizedRow)
+            glass.arrive(items, offsets, state.dockMinimizedRow)
         }
     }
 }

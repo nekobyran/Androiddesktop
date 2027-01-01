@@ -873,6 +873,6 @@ export function installQuestions({make,button,send}) {
     footer.append(button("取消",()=>respond(true)),button("提交回答",()=>respond(false),"small primary"));
     box.append(footer);
     if (request.async) box.show();
-    else box.showModal();
+    else window.showAppWindow(box);
   };
 }

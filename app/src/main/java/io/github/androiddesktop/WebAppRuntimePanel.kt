@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.webkit.CookieManager
-import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -155,7 +154,7 @@ class WebAppRuntimePanel(
                 publishState()
             }
         }
-        webView.webChromeClient = object : WebChromeClient() {
+        webView.webChromeClient = object : io.github.androiddesktop.AppWindowChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 loadProgress = newProgress
                 publishState()

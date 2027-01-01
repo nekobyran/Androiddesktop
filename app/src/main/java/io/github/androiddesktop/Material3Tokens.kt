@@ -154,17 +154,9 @@ object Material3Tokens {
     }
 
     fun surface(color: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
-        object : GradientDrawable() {
-            private val factor = if (radiusDp == 0) 0f else surfaces.roundness.coerceIn(0, 100) / 100f
-            init { cornerRadius = 2 * Material3Tokens.density * factor }
-
-            override fun onBoundsChange(bounds: android.graphics.Rect) {
-                super.onBoundsChange(bounds)
-                val side = minOf(bounds.width(), bounds.height())
-                val unit = Material3Tokens.density
-                if (side > 0) cornerRadius = (if (side <= 64 * unit) side / 2f else 2 * unit) * factor
-            }
-        }.apply {
+        DesktopWindowSurface(
+            density, if (radiusDp == 0) 0f else surfaces.roundness.coerceIn(0, 100) / 100f,
+        ).apply {
             setColor(color)
             if (color == SurfaceContainer) stylePanel(this)
             if (strokeColor != null) setStroke(strokeDp, strokeColor)

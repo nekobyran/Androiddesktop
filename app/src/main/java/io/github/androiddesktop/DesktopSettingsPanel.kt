@@ -940,7 +940,7 @@ class DesktopSettingsPanel(
             update { copy(menuRadiusDp = it) }
         })
         addView(sectionHeader(ui("应用窗口")))
-        addView(sliderRow(ui("窗口圆角"), state.windowRadiusDp, 0, 40, " dp", default = 16,
+        addView(sliderRow(ui("窗口圆角"), state.windowRadiusDp, 0, 40, " dp", default = DesktopShape.RADIUS_DP,
             zeroLabel = ui("关闭")) { update { copy(windowRadiusDp = it) } })
         addView(sectionHeader(ui("Super 键外观")))
         addView(preferenceRow().apply {
@@ -1299,7 +1299,7 @@ class DesktopSettingsPanel(
             update { store.load(mode) }
             renderCategory(Category.Desktop, animate = false)
         })
-        if (state.displayMode == DesktopDisplayMode.Android) {
+        if (state.displayMode == DesktopDisplayMode.Android && !state.pseudoWindowEnabled) {
             addView(choiceRow(ui("Android 应用启动方式"), AndroidAppLaunchStyle.entries, state.androidLaunchStyle, ::androidLaunchStyleLabel, default = DesktopCustomization.Default.androidLaunchStyle) {
                 update { copy(androidLaunchStyle = it) }
             })
@@ -2147,10 +2147,20 @@ class DesktopSettingsPanel(
     }
 
     private fun buildDockPage(parent: LinearLayout) = with(parent) {
-        addView(toggleRow(ui("移动模式显示 Dock"), ui("在移动桌面和内置应用底部显示固定应用、运行窗口和导航键"), state.mobileDockEnabled,
-            default = DesktopCustomization.Default.mobileDockEnabled) {
-            update { copy(mobileDockEnabled = it) }
-        })
+        if (state.displayMode == DesktopDisplayMode.Android) {
+            addView(toggleRow(ui("移动模式显示 Dock"), ui("使用与桌面模式相同的 Dock 布局和操作"), state.mobileDockEnabled,
+                default = DesktopCustomization.Default.mobileDockEnabled) {
+                update { copy(mobileDockEnabled = it) }
+            })
+            addView(toggleRow(ui("伪窗口"), ui("由已授权的核心在移动桌面内全屏显示应用，替代直接启动"), state.pseudoWindowEnabled, default = false) { enabled ->
+                update { copy(pseudoWindowEnabled = enabled, navigationTakeoverEnabled = enabled && navigationTakeoverEnabled) }
+                renderCategory(Category.Dock, animate = false)
+            })
+            addView(toggleRow(ui("接管底栏"), if (state.pseudoWindowEnabled) ui("桌面只显示三个导航键，应用内同步 Dock 快捷项") else ui("需先开启伪窗口"),
+                state.navigationTakeoverEnabled, default = false) { enabled ->
+                update { copy(navigationTakeoverEnabled = enabled && pseudoWindowEnabled) }
+            }.apply { isEnabled = state.pseudoWindowEnabled })
+        }
         addView(toggleRow(ui("智能隐藏 Dock"), ui("窗口工作时减少 Dock 遮挡"), state.autoHideDock, default = DesktopCustomization.Default.autoHideDock) { update { copy(autoHideDock = it) } })
         buildDockSettings(this)
     }
@@ -2158,7 +2168,7 @@ class DesktopSettingsPanel(
     private fun buildDockSettings(parent: LinearLayout) = with(parent) {
         addView(actionRow(ui("Dock材质"), ui("在外观中设置区域背景")) { openPage("Appearance", "Dock材质") })
 
-        addView(choiceRow(ui("桌面模式方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
+        addView(choiceRow(ui("方向"), DesktopBarDirection.entries, state.dockDirection, ::directionLabel, default = DesktopCustomization.Default.dockDirection) { update { copy(dockDirection = it) } })
         addView(sliderRow(ui("大小"), state.dockSizePercent, 70, 150, "%", default = DesktopCustomization.Default.dockSizePercent) { update { copy(dockSizePercent = it) } })
 
         addView(sliderRow(ui("偏移距离"), state.dockOffsetDp, 0, 48, " dp", default = DesktopCustomization.Default.dockOffsetDp) { update { copy(dockOffsetDp = it) } })
@@ -2352,7 +2362,7 @@ class DesktopSettingsPanel(
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(56)
                 addView(MaterialCardView(context).apply {
-                    radius = dp(2).toFloat()
+                    radius = dp(22).toFloat()
                     cardElevation = 0f
                     setCardBackgroundColor(themeColor(com.google.android.material.R.attr.colorSurfaceContainer, Material3Tokens.SurfaceContainer))
                     addView(ImageView(context).apply {
@@ -2405,7 +2415,7 @@ class DesktopSettingsPanel(
                 clipToOutline = true
                 outlineProvider = object : android.view.ViewOutlineProvider() {
                     override fun getOutline(view: View, outline: android.graphics.Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(2).toFloat())
+                        outline.setRoundRect(0, 0, view.width, view.height, minOf(view.width, view.height) / 2f)
                     }
                 }
             }, LayoutParams(dp(48), dp(48)))
@@ -2652,7 +2662,7 @@ class DesktopSettingsPanel(
                 else -> ui("壁纸 %d").format(if (candidates.firstOrNull() == WINDOW_DESKTOP) index - 1 else index)
             }
             val card = MaterialCardView(context).apply {
-                radius = dp(2).toFloat()
+                radius = dp(18).toFloat()
                 strokeWidth = dp(if (selected) 3 else 1)
                 strokeColor = if (selected) {
                     themeColor(androidx.appcompat.R.attr.colorPrimary, Material3Tokens.Primary)

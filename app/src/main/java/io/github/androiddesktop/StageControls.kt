@@ -29,6 +29,7 @@ internal class StageControls(private val host: StageActivity, private val area: 
         setOnClickListener { picker() }
     }
     private var overlay: FrameLayout? = null
+    private var sheetWindow: DesktopMaterialDialogHandle? = null
     private var allApps: List<DesktopApp> = emptyList()
     private val icons = android.util.LruCache<String, android.graphics.drawable.Drawable>(96)
 
@@ -161,14 +162,53 @@ internal class StageControls(private val host: StageActivity, private val area: 
 
     fun dismiss(): Boolean {
         val view = overlay ?: return false
+        sheetWindow?.let {
+            it.dismiss()
+            return true
+        }
         overlay = null
         AppMotion.cancel(view)
         area.removeView(view)
         return true
     }
 
+    private fun addSheetHeading(body: LinearLayout, title: String, closeButton: Boolean) {
+        val heading = LinearLayout(host).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        heading.addView(TextView(host).apply {
+            text = title
+            textSize = 18f
+            setTextColor(Material3Tokens.OnSurface)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (closeButton) action(heading, R.drawable.ic_close_24, "关闭") { dismiss() }
+        body.addView(heading, LinearLayout.LayoutParams(-1, dp(46)))
+    }
+
     private fun sheet(title: String): LinearLayout {
         dismiss()
+        val owner = host.desktopDialogOwner()
+        if (owner != null) {
+            val card = FrameLayout(host)
+            val body = panel(card, DesktopShape.RADIUS_DP, true)
+            addSheetHeading(body, title, closeButton = false)
+            overlay = card
+            sheetWindow = owner.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+                title = title,
+                content = card,
+                contentFillsDialog = true,
+                preferredWidthDp = 600,
+                preferredHeightDp = 510,
+                onDismiss = {
+                    if (overlay === card) {
+                        overlay = null
+                        sheetWindow = null
+                    }
+                },
+            ))
+            return body
+        }
         val outside = FrameLayout(host).apply {
             isClickable = true
             setBackgroundColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerLowest, 90))
@@ -179,17 +219,7 @@ internal class StageControls(private val host: StageActivity, private val area: 
         val maxHeight = maxOf(1, area.height - area.paddingTop - area.paddingBottom - dp(24))
         outside.addView(card, FrameLayout.LayoutParams(minOf(dp(600), maxWidth), minOf(dp(510), maxHeight), Gravity.CENTER))
         val body = panel(card, 26, true)
-        val heading = LinearLayout(host).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, 0, 0)
-        }
-        heading.addView(TextView(host).apply {
-            text = title
-            textSize = 18f
-            setTextColor(Material3Tokens.OnSurface)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        action(heading, R.drawable.ic_close_24, "关闭") { dismiss() }
-        body.addView(heading, LinearLayout.LayoutParams(-1, dp(46)))
+        addSheetHeading(body, title, closeButton = true)
         overlay = outside
         area.addView(outside, FrameLayout.LayoutParams(-1, -1))
         AppMotion.showModal(card)

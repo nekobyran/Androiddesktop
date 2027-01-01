@@ -311,7 +311,7 @@ data class DesktopCustomization(
     val dockIdleDelayMs: Int = 600,
     val dockPreviewWidthDp: Int = 200,
     val dockPreviewHeightDp: Int = 124,
-    val dockPreviewRadiusDp: Int = 2,
+    val dockPreviewRadiusDp: Int = 20,
     val dockPreviewAnimationMs: Int = 180,
     val dockMinimizeToDock: Boolean = true,
     val dockMinimizeAnimationEnabled: Boolean = true,
@@ -350,12 +350,14 @@ data class DesktopCustomization(
     val workbenchEnabled: Boolean = true,
     val dockEnabled: Boolean = false,
     val mobileDockEnabled: Boolean = true,
+    val pseudoWindowEnabled: Boolean = false,
+    val navigationTakeoverEnabled: Boolean = false,
     val mobileFileSplit: Boolean = false,
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val appIconShape: AppIconShape = AppIconShape.Circle,
     val menuRadiusDp: Int = 8,
-    val windowRadiusDp: Int = 16,
+    val windowRadiusDp: Int = DesktopShape.RADIUS_DP,
     val launchBackgroundBlur: Boolean = true,
     val monochromeIcons: Boolean = false,
     val contentOnlyIcons: Boolean = false,
@@ -580,11 +582,13 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, DesktopCustomization.Default.dockEnabled),
         mobileDockEnabled = prefs.getBoolean(PREF_MOBILE_DOCK_ENABLED, DesktopCustomization.Default.mobileDockEnabled),
+        pseudoWindowEnabled = prefs.getBoolean(PREF_PSEUDO_WINDOW, false),
+        navigationTakeoverEnabled = prefs.getBoolean(PREF_PSEUDO_WINDOW, false) && prefs.getBoolean(PREF_NAVIGATION_TAKEOVER, false),
         mobileFileSplit = prefs.getBoolean(PREF_MOBILE_FILE_SPLIT, DesktopCustomization.Default.mobileFileSplit),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
         appIconShape = AppIconShape.entries.firstOrNull { it.name == prefs.getString("appIconShape", null) }
             ?: AppIconShape.Circle,
-        windowRadiusDp = prefs.getInt("windowRadiusDp", 16).coerceIn(0, 40),
+        windowRadiusDp = prefs.getInt("windowRadiusDp", DesktopShape.RADIUS_DP).coerceIn(0, 40),
         launchBackgroundBlur = prefs.getBoolean("launchBackgroundBlur", true),
         menuRadiusDp = prefs.getInt("menuRadiusDp", 8).coerceIn(0, 32),
         monochromeIcons = prefs.getBoolean(PREF_MONOCHROME_ICONS, DesktopCustomization.Default.monochromeIcons),
@@ -830,6 +834,8 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_DOCK_ENABLED, value.dockEnabled)
             .putBoolean(PREF_MOBILE_DOCK_ENABLED, value.mobileDockEnabled)
+            .putBoolean(PREF_PSEUDO_WINDOW, value.pseudoWindowEnabled)
+            .putBoolean(PREF_NAVIGATION_TAKEOVER, value.pseudoWindowEnabled && value.navigationTakeoverEnabled)
             .putBoolean(PREF_MOBILE_FILE_SPLIT, value.mobileFileSplit)
             .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
             .putString("appIconShape", value.appIconShape.name)
@@ -1190,6 +1196,8 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
         const val PREF_DOCK_ENABLED = "dock_enabled"
         const val PREF_MOBILE_DOCK_ENABLED = "mobile_dock_enabled"
+        const val PREF_PSEUDO_WINDOW = "mobile_pseudo_window"
+        const val PREF_NAVIGATION_TAKEOVER = "mobile_navigation_takeover"
         const val PREF_MOBILE_FILE_SPLIT = "mobile_file_split"
         const val PREF_DESKTOP_CARDS_ENABLED = "desktop_cards_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"

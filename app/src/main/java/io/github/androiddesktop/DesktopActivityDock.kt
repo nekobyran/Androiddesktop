@@ -115,7 +115,6 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             dockSharedIconBitmaps.clear()
             dockLauncherIcon = null
             val vertical = customization.activeDockDirection.vertical
-            val mobile = customization.mobileDockActive
             val scale = customization.dockScale
             val unit = resources.displayMetrics.density * scale
             fun scaled(value: Int): Int = (value * unit).roundToInt()
@@ -167,8 +166,6 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                             contextPress = false
                         return true
                     }
-                    // A finger swipe belongs to the mobile app strip, including when it starts on an icon.
-                    if (mobile) return super.dispatchTouchEvent(event)
                     if (dockDrag.touch(this, event)) return true
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                         pressedItem = if ((dockGlass as DockMagnifyingSurface).containsExpansion(event.rawX, event.rawY)) {
@@ -204,11 +201,7 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             }.apply {
                 clipChildren = false
                 clipToPadding = false
-                contentDescription = if (customization.displayMode == DesktopDisplayMode.Android) {
-                    hostActivity.desktopText("Android 桌面任务栏")
-                } else {
-                    hostActivity.desktopText("桌面 Dock")
-                }
+                contentDescription = hostActivity.desktopText("桌面 Dock")
             }
 
                     dockContentBar = LinearLayout(this).apply {
@@ -311,14 +304,6 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 },
             )
 
-            if (mobile) {
-                dockContentBar.addView(taskbarButton(desktopText("固定应用"), false, 1f, R.drawable.ic_add_24) {
-                    chooseMobileDockApps()
-                }.apply {
-                    tag = "mobile-dock-pin"
-                    contentDescription = hostActivity.desktopText("固定应用")
-                })
-            }
 
             val viewport: View = if (vertical) {
                             ScrollView(this).apply {
@@ -336,8 +321,8 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
             } else {
                             HorizontalScrollView(this).apply {
                     isHorizontalScrollBarEnabled = false
-                    isFillViewport = mobile
-                    clipChildren = mobile
+                    isFillViewport = false
+                    clipChildren = false
                     clipToPadding = false
                     overScrollMode = View.OVER_SCROLL_NEVER
 
@@ -387,13 +372,9 @@ internal fun MainActivity.DesktopHost.buildDock(): View {
                 if (vertical) minimumMain else thickness,
                 dockGravity(customization.activeDockDirection),
             )
-            if (mobile) {
-                attachMobileDock(holder, dockViewport, thickness)
-            } else {
-                applyDockOffset(dockParams, customization.activeDockDirection, customization.dockOffsetDp)
-                holder.addView(dockGlass, dockParams)
-                holder.addView(dockViewport, FrameLayout.LayoutParams(dockParams))
-            }
+            applyDockOffset(dockParams, customization.activeDockDirection, customization.dockOffsetDp)
+            holder.addView(dockGlass, dockParams)
+            holder.addView(dockViewport, FrameLayout.LayoutParams(dockParams))
             feedback = DockFeedback(holder, customization.activeDockDirection, dockMagnificationItems) {
                 customization.notificationIslandBlockedPackages
             }
@@ -439,7 +420,7 @@ internal fun MainActivity.DesktopHost.updateTopDockOffsets() {
 internal fun MainActivity.DesktopHost.updateDockOffsets() {
     with(dockState) {
         with(hostActivity) {
-            if (customization.mobileDockActive || !isDockGlassInitialized || !isDockViewportInitialized) return
+            if (!isDockGlassInitialized || !isDockViewportInitialized) return
             val direction = customization.activeDockDirection
             for (view in listOf(dockGlass, dockViewport)) {
                 val params = view.layoutParams as? FrameLayout.LayoutParams ?: continue
@@ -493,12 +474,8 @@ internal fun MainActivity.DesktopHost.refreshDockLayout() {
                 dockRunningDivider.visibility = dividerVisibility
                 dockContentBar.requestLayout()
             }
-            if (customization.mobileDockActive) {
-                applyDesktopItemChromeInsets()
-                return
-            }
             dockContentBar.doOnLayout { content ->
-                if (content !== dockContentBar || !isDockGlassInitialized || customization.mobileDockActive) return@doOnLayout
+                if (content !== dockContentBar || !isDockGlassInitialized) return@doOnLayout
                 val vertical = customization.activeDockDirection.vertical
                 val scale = customization.dockScale
                 val minimumMain = dp(((48 + customization.dockIconSizeDp) * scale).roundToInt())
@@ -681,6 +658,7 @@ internal fun MainActivity.DesktopHost.refreshDockApps() {
             refreshDockMinimizedPreviews(plan = plan)
             refreshDockLayout()
             refreshBottomBarApps()
+            barsState.navigation?.refresh()
             updateDockAutoVisibility()
         }
     }
@@ -772,7 +750,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
         val size = dockMinimizedPreviewSize()
         val thumbHeight = size.height
         val thumbWidth = size.width
-        val radius = dp(2)
+        val radius = minOf(dp(customization.dockPreviewRadiusDp), thumbHeight / 2, thumbWidth / 2)
         val holder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -801,7 +779,7 @@ private fun MainActivity.DesktopHost.dockMinimizedPreview(id: Int, app: DesktopA
                 setImageBitmap(dockSharedIconBitmap(app, badgeSize))
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(2).toFloat()
+                    cornerRadius = badgeSize / 2f
                     setColor(ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHighest, 235))
                     setStroke(dp(1), ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 140))
                 }
@@ -895,8 +873,8 @@ internal fun MainActivity.DesktopHost.hideDockWindowPreview() {
 
 internal fun MainActivity.DesktopHost.trackDockEdge(event: MotionEvent) {
     with(hostActivity) {
-        if (!customization.dockEnabled || !isDockHolderInitialized || !customization.autoHideDock || chromeSuppressed ||
-            customization.displayMode != DesktopDisplayMode.Desktop || dockWindowMenu != null
+        if (!customization.activeDockEnabled || !isDockHolderInitialized || !customization.autoHideDock || chromeSuppressed ||
+            dockWindowMenu != null
         ) return
         val vertical = customization.activeDockDirection.vertical
         val across = if (vertical) event.y else event.x
@@ -923,7 +901,7 @@ internal fun MainActivity.DesktopHost.updateDockAutoVisibility(knownVisibleWindo
         val hasVisibleWindow = knownVisibleWindow || niriManager.snapshot().windows.any { column ->
             column.windowId !in minimizedWindowIds && columnViews[column.windowId]?.visibility == View.VISIBLE
         }
-        val hide = !customization.mobileDockActive && customization.autoHideDock && hasVisibleWindow && !dockState.edgeRevealed &&
+        val hide = customization.autoHideDock && hasVisibleWindow && !dockState.edgeRevealed &&
             dockWindowMenu == null && !dockDrag.active && !dockHolder.hasFocus()
         val targetAlpha = if (hide) 0f else 1f
         dockIdleHideToken += 1
@@ -1046,12 +1024,8 @@ private fun MainActivity.DesktopHost.dockGeometry(): DockGeometry {
             resources.displayMetrics.density * scale,
         )
         val itemSizePx = dockSurfaceThicknessPx()
-        val iconSizePx = if (customization.mobileDockActive) {
-            values[1].roundToInt().coerceIn(dp(32), itemSizePx - dp(16))
-        } else values[1].roundToInt().coerceAtLeast(1)
-        val iconSpacingPx = values[3].roundToInt().coerceAtLeast(
-            if (customization.mobileDockActive) (dp(48) - iconSizePx).coerceAtLeast(0) else 0
-        )
+        val iconSizePx = values[1].roundToInt().coerceAtLeast(1)
+        val iconSpacingPx = values[3].roundToInt().coerceAtLeast(0)
         val iconInsetPx = (itemSizePx - iconSizePx) / 2
         var reflectionGapPx = 0
         var reflectionSizePx = 0
@@ -1387,7 +1361,7 @@ private fun MainActivity.DesktopHost.registerDockMagnificationItem(
         container.isFocusable = true
         container.setOnFocusChangeListener { _, focused ->
             if (customization.autoHideDock) container.post { updateDockAutoVisibility() }
-            if (customization.displayMode != DesktopDisplayMode.Desktop || dockState.dockHoverActive) {
+            if (dockState.dockHoverActive) {
                 return@setOnFocusChangeListener
             }
             if (!focused) {
@@ -1409,7 +1383,6 @@ private fun MainActivity.DesktopHost.registerDockMagnificationItem(
 private fun MainActivity.DesktopHost.handleDockMagnificationHover(event: MotionEvent) {
     with(dockState) {
         with(hostActivity) {
-            if (customization.displayMode == DesktopDisplayMode.Android) return
             when (event.actionMasked) {
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE,

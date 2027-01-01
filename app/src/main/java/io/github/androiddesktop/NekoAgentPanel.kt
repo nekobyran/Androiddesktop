@@ -1183,20 +1183,7 @@ class NekoAgentPanel(
         }
         val plugins = runCatching { pluginStore.list() }.getOrDefault(emptyList())
         plugins.forEach { plugin ->
-            array.put(
-                JSONObject()
-                    .put("id", plugin.id)
-                    .put("name", plugin.name)
-                    .put("version", plugin.version)
-                    .put("description", plugin.description)
-                    .put("enabled", plugin.enabled)
-                    .put("canRollback", pluginStore.hasSnapshot(plugin.id))
-                    .put("theme", plugin.theme)
-                    .put("html", plugin.html)
-                    .put("script", plugin.script)
-                    .put("tools", plugin.tools)
-                    .put("webSearch", plugin.webSearch).put("provider", plugin.provider),
-            )
+            array.put(pluginJson(plugin).put("canRollback", pluginStore.hasSnapshot(plugin.id)))
         }
         return array
     }
@@ -2161,6 +2148,7 @@ class NekoAgentPanel(
         .put("description", plugin.description).put("enabled", plugin.enabled)
         .put("theme", plugin.theme).put("html", plugin.html).put("script", plugin.script)
         .put("tools", plugin.tools).put("webSearch", plugin.webSearch).put("provider", plugin.provider)
+        .put("browser", plugin.browser)
 
     private fun parseRuntimePlugin(obj: JSONObject): NekoAgentPlugin = NekoAgentPlugin(
         id = obj.getString("id"), name = obj.getString("name"), version = obj.getString("version"),
@@ -2168,6 +2156,7 @@ class NekoAgentPanel(
         theme = obj.optJSONObject("theme") ?: JSONObject(), html = obj.optString("html"),
         script = obj.optString("script"), tools = obj.optJSONArray("tools") ?: JSONArray(),
         webSearch = obj.optBoolean("webSearch", false), provider = obj.optJSONObject("provider"),
+        browser = BrowserManifest.read(obj),
     )
 
     private fun setRuntimePlugin(plugin: NekoAgentPlugin) {
@@ -2333,7 +2322,7 @@ class NekoAgentPanel(
             Triple("agent_plugin_list", "列出可管理的插件", "{}"),
             Triple(
                 "agent_plugin_install",
-                "创建或更新插件：必须实际调用并传入完整 package；theme 仅扁平颜色键，tools 每项为对象",
+                "创建或更新并应用 hegimi 自身插件或浏览器插件。传入完整 package，浏览器插件可仅含 id 和 browser。禁止向插件提供网页凭证。",
                 "{}",
             ),
             Triple("agent_plugin_toggle", "启用或停用插件", "{\"id\":{\"type\":\"string\"},\"enabled\":{\"type\":\"boolean\"}}"),
@@ -2397,6 +2386,7 @@ class NekoAgentPanel(
             """.trimIndent(),
         )
         val properties = packageSchema.getJSONObject("properties")
+        properties.put("browser", BrowserManifest.schema())
         properties.getJSONObject("id").put("pattern", NekoAgentPluginStore.ID_RE.pattern)
         properties.getJSONObject("provider").getJSONObject("properties").getJSONObject("models")
             .getJSONObject("items").put("pattern", NekoAgentConfigStore.MODEL_ID.pattern)

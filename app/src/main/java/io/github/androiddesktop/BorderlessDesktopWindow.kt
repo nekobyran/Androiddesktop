@@ -60,7 +60,7 @@ class BorderlessDesktopWindow(
     private val minWidthPx get() = dp(if (fitMediaWindow) 48 else 280)
     private val minHeightPx get() = dp(if (fitMediaWindow) 48 else 170)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var appRadiusDp = 16
+    private var appRadiusDp = DesktopShape.RADIUS_DP
     internal var updateBackdrop: ((DesktopCustomization) -> Unit)? = null
     internal var backdropBlur: View? = null
     private var recordingForeground = false

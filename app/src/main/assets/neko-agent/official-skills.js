@@ -201,7 +201,7 @@ export function skillsPage(ui) {
     dialog.append(tools,title,make("p","",skill.description),instructions,footer);
     dialog.onclose=()=>dialog.remove();
     document.body.append(dialog);
-    dialog.showModal();
+    window.showAppWindow(dialog);
   }
   function rows(state) {
     switch (current) {
@@ -249,7 +249,7 @@ export function skillsPage(ui) {
     dialog.append(top,content,footer);
     dialog.onclose=()=>dialog.remove();
     document.body.append(dialog);
-    dialog.showModal();
+    window.showAppWindow(dialog);
   }
   let previous;
   function render() {

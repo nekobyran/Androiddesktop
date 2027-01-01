@@ -301,7 +301,7 @@ class _HomePageState extends State<HomePage> with DesktopWindows<HomePage> {
       color: scheme.surfaceContainerLow,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(2),
+        borderRadius: BorderRadius.circular(24),
         side: BorderSide(
           color: connected ? scheme.primary : scheme.outlineVariant,
           width: connected ? 1.4 : 1,

@@ -1,0 +1,13 @@
+dialog.app-window-frame[open] {
+  position:fixed; margin:0; inset:auto; max-width:calc(100vw - 16px); max-height:calc(100dvh - 16px);
+  overflow:auto; box-sizing:border-box; border-radius:24px;
+}
+.app-window-bar {
+  position:sticky; top:0; z-index:5; background:inherit; display:flex; align-items:center;
+  grid-column:1/-1; min-height:40px; padding:2px 6px 2px 16px; gap:4px;
+  touch-action:none; user-select:none; cursor:move;
+}
+.app-window-bar span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+.app-window-bar button { border:0; color:inherit; background:transparent; padding:0; min-width:36px; height:36px; font-size:20px; border-radius:50%; }
+.app-window-bar button:hover { background:color-mix(in srgb,currentColor 12%,transparent); }
+button.app-window-restore { position:fixed; left:8px; z-index:2147483646; padding:8px 16px; border-radius:999px; max-width:75vw; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }

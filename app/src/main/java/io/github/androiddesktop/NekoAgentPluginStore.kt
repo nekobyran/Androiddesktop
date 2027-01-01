@@ -32,6 +32,7 @@ internal data class NekoAgentPlugin(
     val tools: JSONArray,
     val webSearch: Boolean,
     val provider: JSONObject? = null,
+    val browser: JSONObject? = null,
 )
 
 /** Installed user plugins available to the trusted Web application host. */
@@ -79,6 +80,7 @@ object NekoSharedPlugins {
                 .put("theme", plugin.theme).put("html", plugin.html).put("script", plugin.script)
                 .put("tools", plugin.tools).put("webSearch", plugin.webSearch)
             plugin.provider?.let { item.put("provider", it) }
+            plugin.browser?.let { item.put("browser", it) }
             array.put(item)
         }
     }
@@ -119,6 +121,7 @@ internal class NekoAgentPluginStore(context: Context) {
             .put("html", it.html).put("script", it.script).put("tools", it.tools)
             .put("webSearch", it.webSearch)
         it.provider?.let { provider -> value.put("provider", provider) }
+        it.browser?.let { browser -> value.put("browser", browser) }
         value.toString()
     }
 
@@ -200,6 +203,7 @@ internal class NekoAgentPluginStore(context: Context) {
         val content = JSONObject().put("id", plugin.id).put("name", plugin.name).put("version", plugin.version)
             .put("description", plugin.description).put("enabled", plugin.enabled).put("theme", plugin.theme)
             .put("html", plugin.html).put("script", plugin.script).put("tools", plugin.tools)
+            .put("browser", plugin.browser)
             .put("webSearch", plugin.webSearch).apply { plugin.provider?.let { put("provider", it) } }.toString()
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
@@ -314,8 +318,9 @@ internal class NekoAgentPluginStore(context: Context) {
         val theme = validateTheme(obj.optJSONObject("theme"))
         val tools = validateTools(obj.optJSONArray("tools"))
         val provider = if (obj.has("provider")) validateProvider(obj.opt("provider")) else null
-        require(html.isNotBlank() || script.isNotBlank() || tools.length() > 0 || theme.length() > 0 || provider != null) {
-            "插件至少需要 html、script、tools、theme 或 provider 之一"
+        val browser = BrowserManifest.read(obj)
+        require(browser != null || html.isNotBlank() || script.isNotBlank() || tools.length() > 0 || theme.length() > 0 || provider != null) {
+            "插件至少需要 html、script、tools、theme、browser 或 provider 之一"
         }
         return NekoAgentPlugin(
             id = id,
@@ -329,6 +334,7 @@ internal class NekoAgentPluginStore(context: Context) {
             tools = tools,
             webSearch = obj.optBoolean("webSearch", false),
             provider = provider,
+            browser = browser,
         )
     }
 
@@ -441,6 +447,7 @@ internal class NekoAgentPluginStore(context: Context) {
             .put("script", plugin.script)
             .put("tools", plugin.tools)
             .put("webSearch", plugin.webSearch)
+            .put("browser", plugin.browser)
             .apply { plugin.provider?.let { put("provider", it) } }
         val atomic = AtomicFile(pluginFile(plugin.id)!!)
         val stream = atomic.startWrite()
@@ -471,6 +478,7 @@ internal class NekoAgentPluginStore(context: Context) {
             tools = obj.optJSONArray("tools") ?: JSONArray(),
             webSearch = obj.optBoolean("webSearch", false),
             provider = if (obj.has("provider")) validateProvider(obj.opt("provider")) else null,
+            browser = BrowserManifest.read(obj),
         )
     }.getOrNull()
 

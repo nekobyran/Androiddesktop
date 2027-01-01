@@ -14,10 +14,22 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
-internal fun Context.desktopDialogOwner(): MainActivity? {
+internal fun Context.promptActivity(): Activity? {
     var owner = this
-    while (owner is ContextWrapper && owner !is MainActivity) owner = owner.baseContext
-    return (owner as? MainActivity)?.takeIf { it.usesDesktopWindows }
+    while (owner is ContextWrapper && owner !is Activity) owner = owner.baseContext
+    return owner as? Activity
+}
+
+internal fun Context.desktopDialogOwner(): DesktopMaterialDialogHost? {
+    val activity = promptActivity()
+    val desktop = when (activity) {
+        is MainActivity -> activity.usesDesktopWindows
+        is StageActivity -> activity.config.displayMode == DesktopDisplayMode.Desktop
+        else -> GlobalUiScale.mode(this) == DesktopDisplayMode.Desktop
+    }
+    if (!desktop) return null
+    checkNotNull(activity) { "桌面弹窗需要当前页面的 Activity 上下文" }
+    return activity as? DesktopMaterialDialogHost ?: ActivityWindowHost(activity)
 }
 
 internal class AppWindowDialog(private val context: Context, private val platform: Boolean = false) : DialogInterface {
@@ -32,6 +44,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
     private var shown: (() -> Unit)? = null
     private var closed: (() -> Unit)? = null
     private var cancelled: (() -> Unit)? = null
+    private var completed = false
     private var mobile: Dialog? = null
     private var desktop: DesktopMaterialDialogHandle? = null
 
@@ -62,8 +75,10 @@ internal class AppWindowDialog(private val context: Context, private val platfor
         setItems(labels, click).apply { checked = index }
 
     fun show() = apply {
+        completed = false
         val owner = context.desktopDialogOwner()
         if (owner == null) {
+            desktop = null
             val dialog = if (platform) platformDialog() else materialDialog()
             mobile = dialog
             val config = DesktopCustomizationStore(context).load()
@@ -91,6 +106,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
             dialog.setOnDismissListener { closed?.invoke() }
             dialog.show()
         } else {
+            mobile = null
             desktop = owner.showDesktopMaterialDialog(spec())
             shown?.invoke()
         }
@@ -112,8 +128,13 @@ internal class AppWindowDialog(private val context: Context, private val platfor
 
     private fun platformDialog() = android.app.AlertDialog.Builder(context).also { builder ->
         builder.setTitle(title)
+        message?.let { builder.setMessage(it) }
         content?.let { builder.setView(it) }
-        items?.let { builder.setItems(it, choose) }
+        items?.let {
+            val index = checked
+            if (index == null) builder.setItems(it, choose)
+            else builder.setSingleChoiceItems(it, index, choose)
+        }
         actions[DialogInterface.BUTTON_NEGATIVE]?.let { builder.setNegativeButton(it.label, it.click) }
         actions[DialogInterface.BUTTON_NEUTRAL]?.let { builder.setNeutralButton(it.label, it.click) }
         actions[DialogInterface.BUTTON_POSITIVE]?.let { builder.setPositiveButton(it.label, it.click) }
@@ -122,7 +143,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
     private fun spec(): DesktopMaterialDialogSpec {
         fun action(id: Int) = actions[id]?.let { button ->
             DesktopMaterialDialogAction(id.toString(), button.label) {
-                cancelled = null
+                completed = true
                 button.click?.onClick(this, id)
             }
         }
@@ -144,7 +165,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
             content = radio ?: content,
             items = if (radio != null) emptyList() else labels.mapIndexed { index, label ->
                 DesktopMaterialDialogItem(label, {
-                    cancelled = null
+                    completed = true
                     choose?.onClick(this, index)
                 })
             },
@@ -160,12 +181,12 @@ internal class AppWindowDialog(private val context: Context, private val platfor
                 if (code == KeyEvent.KEYCODE_ESCAPE && event.action == KeyEvent.ACTION_UP) handle.dismiss()
                 code == KeyEvent.KEYCODE_ESCAPE
             },
-            onDismissRequested = { cancelled?.invoke() },
+            onDismissRequested = { if (!completed) cancelled?.invoke() },
             onDismiss = { closed?.invoke() },
         )
     }
 
-    val window get() = requireNotNull(mobile?.window ?: context.desktopDialogOwner()?.window)
+    val window get() = requireNotNull(mobile?.window ?: context.promptActivity()?.window)
 
     fun getButton(which: Int): Button = when (val dialog = mobile) {
         is androidx.appcompat.app.AlertDialog -> dialog.getButton(which)
@@ -174,7 +195,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
     }
 
     override fun dismiss() {
-        cancelled = null
+        completed = true
         mobile?.dismiss() ?: desktop?.dismiss()
     }
     override fun cancel() { mobile?.cancel() ?: desktop?.dismiss() }
@@ -202,6 +223,7 @@ internal abstract class AppWindowPanel(
     fun show() {
         val owner = context.desktopDialogOwner()
         if (owner != null) {
+            mobile = null
             desktop = owner.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
                 title = context.desktopText(title),
                 content = buildPanel(true),

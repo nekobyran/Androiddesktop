@@ -573,7 +573,7 @@ internal object DesktopDropdown {
                 setPadding(dp(12), 0, dp(6), 0)
             }
             val shape = GradientDrawable().apply {
-                cornerRadius = dp(2).toFloat()
+                cornerRadius = dp(20).toFloat()
                 setColor(Material3Tokens.SurfaceContainerLow)
             }
             search.background = shape

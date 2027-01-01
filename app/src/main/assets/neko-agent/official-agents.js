@@ -33,7 +33,7 @@ export function installSummary({$,button,icon,make,getState,workspace,send,spawn
   function toggle() {
     if(popup.open)return popup.close();
     render();
-    popup.showModal();
+    window.showAppWindow(popup);
     place();
     control.setAttribute("aria-expanded","true");
   }

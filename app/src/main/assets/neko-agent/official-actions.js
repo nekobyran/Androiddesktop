@@ -172,7 +172,7 @@ export function createActions({ el, icon, button, send, getState, fill, open, no
     }
     pane.append(note(state.busy ? "先停止当前任务，才能切换权限。" : "分支和子代理继承当前权限。你主动发送的文字和图片仍会交给所选模型。"));
     dialog.replaceChildren(pane);
-    dialog.showModal();
+    window.showAppWindow(dialog);
   }
 
   function update(state) {

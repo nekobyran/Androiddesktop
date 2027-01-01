@@ -98,6 +98,7 @@ window.browserChrome = (() => {
     const nav = element("nav", "library-nav");
     nav.setAttribute("aria-label", "浏览数据");
     for (const [key, name] of [["bookmarks","收藏夹"], ["history","历史记录"], ["downloads","下载"]]) {
+      if (!(key === "downloads" ? state.features?.downloads : state.features?.library)) continue
       const button = browserButton(name, () => key === "downloads" ? showBrowserDownloads() : showBrowserLibrary(key));
       button.setAttribute("aria-pressed", String(key === kind));
       button.dataset.browserCommand = "browser." + key;
@@ -132,11 +133,18 @@ window.browserChrome = (() => {
 
   async function loadBookmarks() {
     const revision = ++libraryRevision;
+    if (!state.features?.library) return bookmarks([])
     const saved = await browserRequest("browser.library.search", {kind:"bookmarks",query:"",offset:0,limit:20});
     if (revision === libraryRevision && saved) bookmarks(saved.entries);
   }
 
+  let libraryEnabled = false
   function sync(next) {
+    if (libraryEnabled !== next.features?.library) {
+      libraryEnabled = next.features?.library
+      if (lastInstance === next.instanceId) loadBookmarks()
+      if (!libraryEnabled) closeAll()
+    }
     if (lastInstance !== next.instanceId) {
       closeAll();
       lastInstance = next.instanceId;
@@ -144,7 +152,7 @@ window.browserChrome = (() => {
     }
     $("bookmarks-bar").hidden = next.phone || !next.bookmarksBar;
     $("toggle-bar").textContent = next.bookmarksBar ? "隐藏书签栏" : "显示书签栏";
-    $("save-page").hidden = next.isHome;
+    $("save-page").hidden = next.isHome || !libraryEnabled;
     fitAddressHint();
     for (const button of menu.querySelectorAll("[data-browser-command]")) {
       const command = button.dataset.browserCommand;
@@ -179,6 +187,7 @@ window.browserChrome = (() => {
   }
 
   async function suggest(query, revision) {
+    if (!libraryEnabled) return
     const pages = await Promise.all(["bookmarks","history"].map(kind =>
       browserRequest("browser.library.search", { kind, query, offset:0, limit:6 })));
     if (revision !== generation || document.activeElement !== address) return;

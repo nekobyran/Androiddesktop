@@ -799,7 +799,7 @@ class FileManagerPanel(
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             endIconMode = TextInputLayout.END_ICON_DROPDOWN_MENU
             boxStrokeColor = Material3Tokens.Outline
-            val corner = dp(2).toFloat()
+            val corner = dp(12).toFloat()
             setBoxCornerRadii(corner, corner, corner, corner)
         }
         locationPicker = MaterialAutoCompleteTextView(activity).apply {
