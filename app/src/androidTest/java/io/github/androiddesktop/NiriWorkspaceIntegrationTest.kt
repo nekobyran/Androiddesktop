@@ -1062,7 +1062,8 @@ class NiriWorkspaceIntegrationTest {
                 fun sample(name: String, effects: PanelAppearance): Int {
                     val committed = java.util.concurrent.CountDownLatch(1)
                     scenario.onActivity {
-                        backdrop.apply(effects)
+                        backdrop.apply(null, effects.backgroundOpacity < 100 && effects.blurEnabled,
+                            (22f / surface.resources.displayMetrics.density).toInt(), effects.wallpaperOnly)
                         top.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
                         top.invalidate()
                     }
