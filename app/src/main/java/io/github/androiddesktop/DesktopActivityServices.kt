@@ -300,8 +300,14 @@ internal fun MainActivity.DesktopHost.detectCoreOnStartup() {
             coreCheckInFlight = true
             updateCoreStatusUi(null, "正在检测特权 CORE")
             CoreIoDispatcher.execute {
-                val initialPing = PrivilegedCoreClient(this).ping(350)
+                val initialPing = displayClient.ping(350)
                 if (initialPing.success) {
+                    // A surviving shell socket does not attach the local Surface service
+                    // to a newly created desktop process.
+                    val channel = customization.privilegeChannel
+                    if (channel == DesktopPrivilegeChannel.Auto || channel == DesktopPrivilegeChannel.ShizukuSui) {
+                        ShizukuCoreBridge.get(applicationContext).reconnectSurfaceService()
+                    }
                     runOnUiThread {
                         coreCheckInFlight = false
                         markCoreReady("检测到已运行的特权 CORE")

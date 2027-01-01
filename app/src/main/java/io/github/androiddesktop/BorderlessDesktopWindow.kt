@@ -40,6 +40,7 @@ class BorderlessDesktopWindow(
     private var titleBarHeightDp: Int = 44,
     private val onUserResize: (Int, Int, Int) -> Unit = { _, _, _ -> },
     private val edgeResizeAllowed: () -> Boolean = { true },
+    private val onInputAttempt: ((Int) -> Unit)? = null,
     private val onSecondaryWake: ((Int) -> Unit)? = null,
     private val onPointerHover: ((BorderlessDesktopWindow) -> Boolean)? = null,
 ) : FrameLayout(context) {
@@ -69,7 +70,7 @@ class BorderlessDesktopWindow(
         if (recordingForeground && child === backdropBlur) return false
         return super.drawChild(canvas, child, drawingTime)
     }
-    private val contentHost = WindowEffectContent(context)
+    private val contentHost = WindowEffectContent(context) { onInputAttempt?.invoke(windowId) }
     private var backdropNode: android.graphics.RenderNode? = null
     private val backdropReaders = mutableSetOf<Int>()
 
@@ -714,6 +715,18 @@ class BorderlessDesktopWindow(
 
     private val focusAfterTouch = Runnable {
         if (isShown) onFocusRequested(windowId)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL || event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+            onInputAttempt?.invoke(windowId)
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) onInputAttempt?.invoke(windowId)
+        return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {

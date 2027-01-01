@@ -114,8 +114,12 @@ internal object LauncherSearchCatalog {
             R.drawable.ic_keyboard_24, listOf("快捷键", "键位", "键盘", "快捷键设置", "shortcut", "shortcuts", "keymap", "设置", "settings"),
         ),
         LauncherSettingSpec(
-            "Display", "显示设置", "毛玻璃、常亮、横屏、帧率与界面大小",
-            R.drawable.ic_brightness_24, listOf("显示", "屏幕", "分辨率", "常亮", "帧率", "界面大小", "display", "screen", "设置", "settings"),
+            "Display", "显示设置", "常亮、方向与缩放",
+            R.drawable.ic_brightness_24, listOf("显示", "屏幕", "分辨率", "常亮", "横屏", "界面大小", "display", "screen", "设置", "settings"),
+        ),
+        LauncherSettingSpec(
+            "Performance", "性能", "帧率、窗口调度与后台任务",
+            R.drawable.ic_speed_24, listOf("性能设置", "刷新率", "限帧", "fps", "performance", "设置", "settings"),
         ),
         LauncherSettingSpec(
             "Desktop", "桌面设置", "显示模式、桌面交互、工作台与窗口吸附",

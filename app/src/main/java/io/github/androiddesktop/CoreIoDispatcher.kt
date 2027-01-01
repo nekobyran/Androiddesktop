@@ -29,11 +29,12 @@ object CoreIoDispatcher {
             }
         },
     )
+    internal val windowStartWorkers = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 5)
     private val windowStartExecutor: ExecutorService = Executors.newFixedThreadPool(
-        2,
+        windowStartWorkers,
         ThreadFactory { runnable ->
             Thread(runnable, "Androiddesktop-core-window-${sequence.getAndIncrement()}").apply {
-                priority = Thread.NORM_PRIORITY + 1
+                priority = Thread.NORM_PRIORITY
                 isDaemon = true
             }
         },

@@ -42,6 +42,9 @@ class EmbeddedAppSurfaceView(
     private val targetUserId: Int = android.os.Process.myUid() / 100_000,
     initialDensityDpi: Int = DESKTOP_CONTENT_DENSITY_DPI,
     initialFontScale: Float = 1f,
+    private val coreClient: PrivilegedCoreClient = PrivilegedCoreClient(context),
+    startupIcon: android.graphics.drawable.Drawable? = null,
+    private val onAutomationInput: (() -> Unit)? = null,
     private val initialLaunch: ((Int) -> PrivilegedCoreClient.Result)? = null,
     private val onDirectResize: (() -> Unit)? = null,
     private val onState: (State) -> Unit,
@@ -58,8 +61,6 @@ class EmbeddedAppSurfaceView(
         val terminalFailure: Boolean = false,
         val foregroundResumeMs: Double? = null,
     )
-
-    private val coreClient = PrivilegedCoreClient(context)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     /**
@@ -151,10 +152,8 @@ class EmbeddedAppSurfaceView(
     private var sharedFrameBudgetFps = -1
     private var workerCpuPercent = 100
     @Volatile private var resourcePolicyGeneration = 0L
-    private val frameLimitLock = Any()
-    private var appliedDisplay = -1
-    private var appliedLimit = -1
-    private var appliedCpu = -1
+    private val frameLimits = WindowFrameLimits(coreClient)
+    private var inputPriority = false
     private var lastInteractionMs = 0L
     private val idleSampler = DirectIdleSampler(mainHandler, coreClient, targetPackage, targetUserId,
         context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
@@ -216,10 +215,6 @@ class EmbeddedAppSurfaceView(
     private var lastTouchX = -1
     private var lastTouchY = -1
 
-
-
-
-
     @Volatile
     var currentState: State = State(null, false, false, "等待 Surface")
         private set
@@ -244,7 +239,7 @@ class EmbeddedAppSurfaceView(
         }
         launchIconView.apply {
             setImageDrawable(
-                runCatching { DesktopAppearance.icon(context.packageManager.getApplicationIcon(targetPackage)) }.getOrNull()
+                startupIcon ?: runCatching { DesktopAppearance.icon(context.packageManager.getApplicationIcon(targetPackage)) }.getOrNull()
                     ?: DefaultAppIconDrawable(targetPackage.substringAfterLast('.'), "◆", targetPackage),
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -746,7 +741,9 @@ class EmbeddedAppSurfaceView(
         val detectPortrait = resolution.legacyLayout && !output.sameLayer
         val compact = compactViewport
         CoreIoDispatcher.executeWindowStart(urgent) {
+            val workStart = SystemClock.elapsedRealtimeNanos()
             val coreStatus = ensureShellCore()
+            val authenticated = SystemClock.elapsedRealtimeNanos()
             if (!coreStatus.ready) {
                 val bridge = ShizukuCoreBridge.get(context)
                 if (bridge.coreStartPending()) {
@@ -830,6 +827,10 @@ class EmbeddedAppSurfaceView(
                     return@post
                 }
                 sessionInfo = info
+                if (debugLogging) Log.i("AndroiddesktopPerf", "displayReady id=${info.displayId} codec=${info.codec} " +
+                    "fps=$requestedFps queue=${nanosToMs(workStart - sessionStartNanos).toInt()} " +
+                    "core=${nanosToMs(authenticated - workStart).toInt()} create=${createMs.toInt()} " +
+                    "session=${nanosToMs(SystemClock.elapsedRealtimeNanos() - sessionStartNanos).toInt()}")
                 updateOutputBufferSize(info)
                 scheduleWindowResourcePolicy()
                 portraitLauncher = portrait
@@ -1145,6 +1146,7 @@ class EmbeddedAppSurfaceView(
                             return@post
                         }
                         directAttached = true
+                        scheduleWindowResourcePolicy()
                         // setSurface returns before Android has restored the application's
                         // input window. Wait for a frame from this attachment, not the old snapshot.
                         awaitingTouchTarget = launchAccepted
@@ -1155,9 +1157,9 @@ class EmbeddedAppSurfaceView(
             // An activity returning with dozens of windows can otherwise
             // block the pressed window behind every other rebind and probe.
             if (launchAccepted && foregroundResumeStartNanos != 0L &&
-                !windowFocused && !touches.hasPendingGesture()
-            ) warmStart.submit { urgent -> attach(urgent || windowFocused || touches.hasPendingGesture()) }
-            else attach(windowFocused || touches.hasPendingGesture())
+                !inputPriority && !touches.hasPendingGesture()
+            ) warmStart.submit { urgent -> attach(urgent || inputPriority || touches.hasPendingGesture()) }
+            else attach(inputPriority || touches.hasPendingGesture())
             return
         }
         val physicalSize = android.graphics.Point().also { display?.getRealSize(it) }
@@ -1308,7 +1310,7 @@ class EmbeddedAppSurfaceView(
         // A layout pass can reattach a Surface while the launch intent is in flight.
         if (pendingLaunchDisplay == info.displayId) return
         pendingLaunchDisplay = info.displayId
-        CoreIoDispatcher.executeWindowStart {
+        CoreIoDispatcher.executeWindowStart(inputPriority) {
             val launchStarted = SystemClock.elapsedRealtimeNanos()
             val launch = launchTarget(info.displayId)
             val launchMs = nanosToMs(SystemClock.elapsedRealtimeNanos() - launchStarted)
@@ -1391,6 +1393,7 @@ class EmbeddedAppSurfaceView(
         sessionFirstFrameConfirmed = true
         coldStart.finish()
         warmStart.finish()
+        scheduleWindowResourcePolicy()
         if (directAttached) {
             decodedFrameSeen = true
             resumeTouchTarget(info.displayId)
@@ -1692,8 +1695,7 @@ class EmbeddedAppSurfaceView(
         }
     }
 
-    internal fun configureStartup(host: MainActivity.DesktopHost, id: Int, app: DesktopApp) {
-        launchIconView.setImageDrawable(host.resolveAppIcon(app))
+    internal fun configureStartup(host: MainActivity.DesktopHost, id: Int) {
         launchPlaceholder.configure(host, id)
     }
 
@@ -1711,7 +1713,7 @@ class EmbeddedAppSurfaceView(
 
     private fun hideLaunchPlaceholder() {
         launchPlaceholder.animate().cancel()
-        if (directAttached) {
+        if (directAttached || sharedFrameBudgetFps in 1..15) {
             launchPlaceholder.visibility = GONE
             launchPlaceholder.alpha = 1f
             frameCache.unbind(snapshotView)
@@ -1798,7 +1800,7 @@ class EmbeddedAppSurfaceView(
 
     internal fun updateTiledFocus(focused: Boolean) {
         setWindowResourcePolicy(focused, unfocusedFps, unfocusedDelayMs, minimizedReleaseDelayMs,
-            sharedFrameBudgetFps, workerCpuPercent)
+            sharedFrameBudgetFps, workerCpuPercent, inputPriority)
     }
 
     fun setWindowResourcePolicy(
@@ -1808,12 +1810,13 @@ class EmbeddedAppSurfaceView(
         minimizedReleaseDelayMs: Long,
         sharedFrameBudgetFps: Int = -1,
         workerCpuPercent: Int = 100,
+        interacting: Boolean = false,
     ) {
         val nextFps = unfocusedFps.coerceIn(1, MAX_FPS)
         val nextDelay = unfocusedDelayMs.coerceAtLeast(0L)
         val nextRelease = minimizedReleaseDelayMs.coerceAtLeast(0L)
         val nextBudget = sharedFrameBudgetFps.coerceIn(-1, MAX_FPS)
-        if (windowFocused == focused && this.unfocusedFps == nextFps &&
+        if (inputPriority == interacting && windowFocused == focused && this.unfocusedFps == nextFps &&
             this.unfocusedDelayMs == nextDelay && this.minimizedReleaseDelayMs == nextRelease &&
             this.sharedFrameBudgetFps == nextBudget && this.workerCpuPercent == workerCpuPercent
         ) return
@@ -1824,6 +1827,10 @@ class EmbeddedAppSurfaceView(
             unfocusedSinceMs = if (focused) 0L else SystemClock.uptimeMillis()
             idleSampler.reset()
         }
+        if (debugLogging && inputPriority != interacting) {
+            Log.i("AndroiddesktopPerf", "inputBudget id=${sessionInfo?.displayId} input=$interacting focus=$focused fps=$nextBudget")
+        }
+        inputPriority = interacting
         windowFocused = focused
         this.unfocusedFps = nextFps
         this.unfocusedDelayMs = nextDelay
@@ -1831,9 +1838,7 @@ class EmbeddedAppSurfaceView(
         this.sharedFrameBudgetFps = nextBudget
         this.workerCpuPercent = workerCpuPercent
         decoder?.setWorkerCpuPercent(workerCpuPercent)
-        // A sibling freezing redistributes the encoder budget. It must not
-        // wake an idle direct display or restart its five-minute timer.
-        if (focusChanged || sessionInfo?.codec != "surface") scheduleWindowResourcePolicy()
+        scheduleWindowResourcePolicy()
         if (focused && restoreFailed && foregroundRequested && !frozen) applyRenderingPolicy()
         val info = sessionInfo
         if (releaseDelayChanged && info != null && renderingSuspended && !foregroundRequested && !frozen) {
@@ -1854,7 +1859,12 @@ class EmbeddedAppSurfaceView(
         if (frozen || !foregroundRequested || sharedFrameBudgetFps == 0) return
         val info = sessionInfo ?: return
         if (released) return
+        val idle = !windowFocused && !inputPriority
+        val elapsed = if (idle) SystemClock.uptimeMillis() - unfocusedSinceMs else 0L
+        val activeLimit = sharedFrameBudgetFps.takeIf { it > 0 } ?: info.fps
+        val limit = if (idle && elapsed >= unfocusedDelayMs) minOf(activeLimit, unfocusedFps) else activeLimit
         if (info.codec == "surface") {
+            if (directAttached && !idleOutputRequested) output.requestFrameRate(limit)
             if (windowFocused && !idleOutputRequested) {
                 val task = Runnable {
                     unfocusedRunnable = null
@@ -1863,40 +1873,15 @@ class EmbeddedAppSurfaceView(
                 unfocusedRunnable = task
                 mainHandler.postDelayed(task, WindowFreezeController.DEFAULT_IDLE_TIMEOUT_MS)
             }
-            return
-        }
-        val elapsed = if (windowFocused) 0L else SystemClock.uptimeMillis() - unfocusedSinceMs
-        // Rapid switches stay on the same codec. A genuinely idle tile honours
-        // the configured ceiling without displacing other windows' allocations.
-        val activeLimit = sharedFrameBudgetFps.takeIf { it > 0 } ?: info.fps
-        val limit = if (!windowFocused && elapsed >= unfocusedDelayMs) {
-            minOf(activeLimit, unfocusedFps)
-        } else activeLimit
-        val focused = windowFocused
-        val cpuPercent = workerCpuPercent
-        val delayMs = unfocusedDelayMs
-        WindowFrameLimitDispatcher.execute(focused) {
-            synchronized(frameLimitLock) {
-                if (policyGeneration != resourcePolicyGeneration || released || !foregroundRequested || frozen) return@synchronized
-                if (appliedDisplay == info.displayId && appliedLimit == limit && appliedCpu == cpuPercent) {
-                    return@synchronized
-                }
-                val result = coreClient.setDisplayFrameLimit(info.displayId, limit, cpuPercent)
-                if (result.success) {
-                    appliedDisplay = info.displayId
-                    appliedLimit = limit
-                    appliedCpu = cpuPercent
-                    Log.i(
-                        "AndroiddesktopRender",
-                        "frameLimit display=${info.displayId} fps=$limit workerCpuPercent=$cpuPercent focused=$focused " +
-                            "delayMs=$delayMs response=${result.response}",
-                    )
-                } else {
-                    Log.w("AndroiddesktopRender", result.response)
-                }
+        } else if (confirmedDecoderGeneration == decoderGeneration &&
+            confirmedRenderingGeneration == renderingGeneration && !renderingSuspended
+        ) {
+            // Never retire a new encoder before it delivers its first usable frame.
+            frameLimits.apply(info.displayId, info.fps, limit, workerCpuPercent, inputPriority) {
+                policyGeneration == resourcePolicyGeneration && !released && foregroundRequested && !frozen
             }
         }
-        if (activeLimit > unfocusedFps && !windowFocused && elapsed < unfocusedDelayMs) {
+        if (activeLimit > unfocusedFps && idle && elapsed < unfocusedDelayMs) {
             val task = Runnable { unfocusedRunnable = null; scheduleWindowResourcePolicy() }
             unfocusedRunnable = task
             mainHandler.postDelayed(task, unfocusedDelayMs - elapsed)
@@ -2020,11 +2005,11 @@ class EmbeddedAppSurfaceView(
 
     internal fun prioritizeInteraction() {
         coldStart.prioritize()
+        warmStart.prioritize()
         resumeIdleOutput()
     }
 
     internal fun resumeIdleOutput() {
-        warmStart.prioritize()
         if (!idleOutputRequested) return
         requestIdleOutput(false)
         if (windowFocused) scheduleWindowResourcePolicy()
@@ -2375,7 +2360,7 @@ class EmbeddedAppSurfaceView(
                 else if (output.isReady) startDecoder(info, "foreground restore")
                 return
             }
-            dispatchVisibility(windowFocused, generation) {
+            dispatchVisibility(inputPriority, generation) {
                 if (!foregroundRequested || frozen) return@dispatchVisibility
                 val resized = if (resize) {
                     coreClient.resizeTrustedDisplay(info.displayId, targetPackage,
@@ -2560,6 +2545,8 @@ class EmbeddedAppSurfaceView(
             .put("decoder_running", decoder?.isRunning == true)
             .put("decoder_native_release", "unverified")
             .put("decoded_frame_seen", decodedFrameSeen)
+            .put("input_priority", inputPriority)
+            .put("budget_fps", sharedFrameBudgetFps)
             .put("configured_unfocused_fps", unfocusedFps)
             .put("unfocused_delay_ms", unfocusedDelayMs)
         CoreIoDispatcher.execute {
@@ -2631,6 +2618,7 @@ class EmbeddedAppSurfaceView(
             done(ShellCommandResult(false, "错误：目标 Android 窗口没有可用的显示会话"))
             return
         }
+        onAutomationInput?.invoke()
         lastInteractionMs = SystemClock.uptimeMillis()
         idleSampler.reset()
         resumeIdleOutput()

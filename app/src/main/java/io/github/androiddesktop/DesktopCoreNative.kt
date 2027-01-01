@@ -335,7 +335,7 @@ object DesktopCoreNative {
     external fun windowResourcePlan(
         windowIds: IntArray,
         flags: IntArray,
-        recency: IntArray,
+        interactionId: Int,
         availableCpu: Int,
         refreshFps: Int,
     ): IntArray

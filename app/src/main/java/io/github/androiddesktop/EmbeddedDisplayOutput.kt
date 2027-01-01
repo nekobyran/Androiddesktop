@@ -49,6 +49,7 @@ internal abstract class EmbeddedDisplayOutput(
      */
     abstract fun copyFrame(target: Bitmap, onResult: (Boolean) -> Unit)
 
+    open fun requestFrameRate(fps: Int) = Unit
     open fun release() = Unit
 
     companion object {
@@ -109,9 +110,19 @@ private class SurfaceDisplayOutput(
         else surfaceView.holder.setFixedSize(width, height)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
+    private var requestedFps = 0
+
+    override fun requestFrameRate(fps: Int) {
+        if (fps == requestedFps) return
+        requestedFps = fps
+        if (isReady) applyFrameRate(surfaceView.holder)
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) = applyFrameRate(holder)
+
+    private fun applyFrameRate(holder: SurfaceHolder) {
         if (Build.VERSION.SDK_INT >= 30) {
-            val hostRefreshRate = view.display?.refreshRate ?: 0f
+            val hostRefreshRate = requestedFps.takeIf { it > 0 }?.toFloat() ?: view.display?.refreshRate ?: 0f
             if (hostRefreshRate > 0f) {
                 try {
                     holder.surface.setFrameRate(hostRefreshRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)

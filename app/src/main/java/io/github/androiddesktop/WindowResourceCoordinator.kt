@@ -11,33 +11,19 @@ internal class WindowResourceCoordinator {
         val protectedFromPause: Boolean = false,
     )
 
-    private val recency = mutableMapOf<Int, Int>()
-    private var sequence = 0
-    private var previousFocus = -1
-
     data class Budget(val fps: Int, val workerCpuPercent: Int)
 
     fun update(
-        windows: List<Window>, focusedId: Int, refreshFps: Int,
+        windows: List<Window>, interactionId: Int, refreshFps: Int,
     ): Map<Int, Budget> {
         val ids = windows.map { it.id }.toIntArray()
-        recency.keys.retainAll(ids.toSet())
-        val actualFocus = windows.firstOrNull { it.id == focusedId && it.visible }?.id ?: -1
-        if (actualFocus != previousFocus) {
-            if (actualFocus >= 0) recency[actualFocus] = ++sequence
-            previousFocus = actualFocus
-        }
-        if (windows.isEmpty()) sequence = 0
-
         val flags = windows.map { window ->
             (if (window.visible) 1 else 0) or
-                (if (window.id == actualFocus) 2 else 0) or
                 (if (window.controlled) 4 else 0) or
                 (if (window.protectedFromPause) 8 else 0)
         }.toIntArray()
-        val order = windows.map { recency[it.id] ?: 0 }.toIntArray()
         val plan = DesktopCoreNative.windowResourcePlan(
-            ids, flags, order, Runtime.getRuntime().availableProcessors(), refreshFps,
+            ids, flags, interactionId, Runtime.getRuntime().availableProcessors(), refreshFps,
         )
         check(plan.size == 2 + 2 * windows.size) { "Invalid native window resource plan" }
         return windows.indices.associate { index ->
@@ -46,16 +32,16 @@ internal class WindowResourceCoordinator {
     }
 }
 
-/** Focused rate changes must not wait behind other windows' display I/O. */
+/** A user action must not queue behind background display I/O. */
 internal object WindowFrameLimitDispatcher {
-    private val focusExecutor = Executors.newSingleThreadExecutor { action ->
-        Thread(action, "Androiddesktop-focused-frame-limit").apply {
+    private val inputExecutor = Executors.newSingleThreadExecutor { action ->
+        Thread(action, "Androiddesktop-input-frame-limit").apply {
             priority = Thread.NORM_PRIORITY + 1
             isDaemon = true
         }
     }
 
-    fun execute(focused: Boolean, action: () -> Unit) {
-        if (focused) focusExecutor.execute(action) else CoreIoDispatcher.executeDisplay(action)
+    fun execute(interactive: Boolean, action: () -> Unit) {
+        if (interactive) inputExecutor.execute(action) else CoreIoDispatcher.executeDisplay(action)
     }
 }

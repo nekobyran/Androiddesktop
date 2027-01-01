@@ -15,6 +15,7 @@ internal class StagePane(
     val app: DesktopApp,
     profile: GlobalUiScale.Profile,
 ) : FrameLayout(host) {
+    val resourceId = View.generateViewId()
     val bounds = Rect()
     val motion = StageMotion(this)
     var pinned = false
@@ -35,7 +36,7 @@ internal class StagePane(
     }
     val session = EmbeddedAppSurfaceView(
         host, app.packageName, DesktopWindowRoute.VirtualDisplayWorkspace, host.config.privilegeChannel,
-        app.userId, profile.densityDpi, profile.fontScale,
+        app.userId, profile.densityDpi, profile.fontScale, coreClient = host.displayClient,
     ) { state ->
         retry.visibility = if (state.terminalFailure) VISIBLE else GONE
         if (state.terminalFailure) retry.contentDescription = "重新连接 " + app.label + " " + state.message
@@ -77,15 +78,25 @@ internal class StagePane(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!thumbnail && (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE)) {
+            host.resourcesForWindows.onInputAttempt(resourceId)
+        }
         if (event.actionMasked == MotionEvent.ACTION_DOWN && !thumbnail && host.focused !== this) {
             host.choose(host.panes.indexOf(this), center = false)
         }
         return super.dispatchTouchEvent(event)
     }
 
-    fun showSession(visible: Boolean, focused: Boolean) {
-        session.setForeground(visible)
-        session.updateTiledFocus(focused)
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) host.resourcesForWindows.onInputAttempt(resourceId)
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL || event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+            host.resourcesForWindows.onInputAttempt(resourceId)
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     fun configure(mode: StageMode, side: Boolean, focused: Boolean, maximized: Boolean) {

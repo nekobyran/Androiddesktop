@@ -206,10 +206,12 @@ internal class HegimiSettingsPages(private val context: Context) {
                 for (entry in pages) {
                     if (page.isNotEmpty() && entry.name != page) continue
                     val labels = SettingsSearch.labels(context, entry)
-                    val hits = labels.filter { it.contains(query, true) }
-                    val matches = entry.label.contains(query,true) || entry.name.contains(query,true)
-                    if (hits.isNotEmpty() || matches) result.put(JSONObject().put("page",entry.name)
-                        .put("title",entry.label).put("items",JSONArray(if (matches) labels else hits)))
+                    val matches = entry.label.contains(query, true) || entry.name.contains(query, true)
+                    val hits = if (matches) labels else labels.filter { SettingsSearch.matchesLabel(context, it, query) }
+                    if (!matches && hits.isEmpty() && !entry.subtitle.contains(query, true) &&
+                        !DesktopText.english(context, entry.subtitle).contains(query, true)) continue
+                    result.put(JSONObject().put("page",entry.name)
+                        .put("title",entry.label).put("items",JSONArray(hits.ifEmpty { labels })))
                 }
                 return@FutureTask result.toString()
             }

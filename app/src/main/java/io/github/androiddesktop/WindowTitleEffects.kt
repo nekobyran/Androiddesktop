@@ -24,7 +24,14 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** Reuses the content display list for the title strip, as BlurView's BlurTarget does. */
-internal class WindowEffectContent(context: Context) : FrameLayout(context) {
+internal class WindowEffectContent(context: Context, private val onInputAttempt: () -> Unit) : FrameLayout(context) {
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_MOVE -> onInputAttempt()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     var onContentDrawn: (() -> Unit)? = null
     private var recordingEnabled = false
     private var contentNode: RenderNode? = null

@@ -4,7 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.FrameMetrics
 import android.view.Window
-import androidx.test.core.app.ActivityScenario
+import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 
@@ -16,7 +16,7 @@ class BurstTimingTest {
 
     @Test fun measure() {
         val args = InstrumentationRegistry.getArguments()
-        org.junit.Assume.assumeTrue(context.packageName.endsWith(".burstqa") && args.containsKey("apps"))
+        org.junit.Assume.assumeTrue(context.packageName.substringAfterLast('.') in setOf("burstqa", "qa099") && args.containsKey("apps"))
         val packages = args.getString("apps")!!.split(",")
         require(packages.distinct().size == packages.size && packages.size in listOf(1, 5))
         val store = DesktopCustomizationStore(context)
@@ -45,8 +45,18 @@ class BurstTimingTest {
         context.getSharedPreferences("androiddesktop.onboarding", 0).edit()
             .putBoolean("onboarding_complete_v1", true).commit()
         CoreAuthTokenStore(context).ensureToken()
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        val displayId = args.getString("display")?.toInt() ?: 0
+        val monitor = ins.addMonitor(MainActivity::class.java.name, null, false)
+        val component = context.packageName + "/" + MainActivity::class.java.name
+        val launch = ins.uiAutomation.executeShellCommand("am start --display $displayId -n $component")
+        val output = ParcelFileDescriptor.AutoCloseInputStream(launch).bufferedReader().use { it.readText() }
+        val activity = checkNotNull(ins.waitForMonitorWithTimeout(monitor, 8000) as? MainActivity) { output }
+        val scenario = object {
+            fun onActivity(action: (MainActivity) -> Unit) = ins.runOnMainSync { action(activity) }
+        }
+        try {
             SystemClock.sleep(3000)
+            scenario.onActivity { check(it.window.decorView.display.displayId == displayId) }
             if (args.getString("pager") == "yes") {
                 scenario.onActivity { host(it).toggleLauncher(true) }
                 SystemClock.sleep(1500)
@@ -61,7 +71,7 @@ class BurstTimingTest {
                 for (direction in listOf("1680 550 260 550", "260 550 1680 550",
                         "1680 550 260 550", "260 550 1680 550")) {
                     android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                        ins.uiAutomation.executeShellCommand("input -d 0 swipe $direction 480")
+                        ins.uiAutomation.executeShellCommand("input -d $displayId swipe $direction 480")
                     ).use { it.readBytes() }
                     SystemClock.sleep(450)
                 }
@@ -71,6 +81,12 @@ class BurstTimingTest {
                     host(it).toggleLauncher(false)
                 }
                 SystemClock.sleep(1000)
+            }
+            scenario.onActivity {
+                val panel = DesktopSettingsPanel.Category.Performance
+                check(SettingsSearch.find(it, "高帧率", DesktopDisplayMode.Desktop).any { hit -> hit.page == panel })
+                Log.i("BurstQA", "screen=" + host(it).windowLayer.width + "x" + host(it).windowLayer.height +
+                    " display=" + it.window.decorView.display.displayId + " hz=" + it.window.decorView.display.refreshRate)
             }
             var start = 0L
             scenario.onActivity {
@@ -94,18 +110,45 @@ class BurstTimingTest {
                 scenario.onActivity {
                     val h = host(it)
                     for ((id, view) in h.embeddedSessions) {
-                        if (id !in seen && view.hasConfirmedSurface()) {
+                        if (id !in seen && view.hasConfirmedSurface() && !view.isStarting()) {
                             seen.add(id)
                             val xy = IntArray(2)
                             view.getLocationOnScreen(xy)
                             Log.i("BurstQA", "ready=$id ms=" + (SystemClock.elapsedRealtime() - start) +
-                                " rect=" + xy.joinToString() + " size=" + view.width + "x" + view.height)
+                                " rect=" + xy.joinToString() + " size=" + view.width + "x" + view.height + " display=" + view.currentState.displayId)
                         }
                     }
                 }
                 SystemClock.sleep(16)
             }
-            Log.i("BurstQA", "seen=" + seen.size)
+            Log.i("BurstQA", "seen=" + seen.size + " ms=" + (SystemClock.elapsedRealtime() - start))
+            if (seen.size == packages.size) args.getString("gestures")?.let { gestures ->
+                for (gesture in gestures.split(";")) {
+                    val coords = gesture.split(":").map(String::toFloat)
+                    val down = SystemClock.uptimeMillis()
+                    val steps = if (coords.size == 2) 1 else 5
+                    for (n in 0..steps) {
+                        if (n > 0 && steps > 1) SystemClock.sleep(12)
+                        scenario.onActivity { activity ->
+                            val action = when (n) {
+                                0 -> android.view.MotionEvent.ACTION_DOWN
+                                steps -> android.view.MotionEvent.ACTION_UP
+                                else -> android.view.MotionEvent.ACTION_MOVE
+                            }
+                            val t = n.toFloat() / steps
+                            val x = coords[0] + (coords[coords.size - 2] - coords[0]) * t
+                            val y = coords[1] + (coords.last() - coords[1]) * t
+                            val e = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                            try {
+                                check(activity.dispatchTouchEvent(e))
+                            } finally {
+                                e.recycle()
+                            }
+                        }
+                    }
+                    Log.i("BurstQA", "gesture=$gesture ms=" + (SystemClock.elapsedRealtime() - start))
+                }
+            }
             SystemClock.sleep(args.getString("hold")!!.toLong())
             check(seen.size == packages.size)
             if (args.getString("edges") == "yes") {
@@ -142,6 +185,15 @@ class BurstTimingTest {
                     Log.i("BurstQA", "restored=" + frame.currentBounds())
                 }
             }
+        } finally {
+            scenario.onActivity {
+                val h = host(it)
+                h.embeddedSessions.keys.toList().forEach { id -> h.removeColumnImmediate(id) }
+            }
+            val released = java.util.concurrent.CountDownLatch(1)
+            CoreIoDispatcher.executeDisplay { released.countDown() }
+            scenario.onActivity { it.finish() }
+            check(released.await(15, java.util.concurrent.TimeUnit.SECONDS))
         }
     }
 }

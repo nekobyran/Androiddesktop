@@ -9,21 +9,20 @@ pub extern "system" fn Java_io_github_androiddesktop_DesktopCoreNative_windowRes
     _class: JClass,
     ids: JIntArray,
     flags: JIntArray,
-    recency: JIntArray,
+    interaction_id: jint,
     available_cpu: jint,
     refresh_fps: jint,
 ) -> jintArray {
     let result = (|| {
         let ids = jni_read_int_array(&env, &ids)?;
         let flags = jni_read_int_array(&env, &flags)?;
-        let recency = jni_read_int_array(&env, &recency)?;
-        if ids.len() != flags.len() || ids.len() != recency.len() {
+        if ids.len() != flags.len() {
             return Err("Window resource input arrays must have equal lengths".to_owned());
         }
         Ok(window_resource::plan(
             &ids,
             &flags,
-            &recency,
+            interaction_id,
             available_cpu,
             refresh_fps,
         ))

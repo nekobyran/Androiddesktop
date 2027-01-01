@@ -1,6 +1,8 @@
 package io.github.androiddesktop
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -14,11 +16,15 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
     private val lane = if (resuming) attachments else launches
     private var pending: ((Boolean) -> Unit)? = null
     private var running = false
+    private var urgent = false
     private var awaitingFrame = false
     private var browserSlot = false
     private val timeout = Runnable { finish() }
 
     fun submit(context: Context? = null, start: (Boolean) -> Unit) {
+        if (context != null && lane.active == 0 && lane.waiting.isEmpty()) {
+            lane.configure(context)
+        }
         pending = start
         lane.waiting.addLast(this)
         if (context != null && lane.waiting.size >= 4 && !lane.lookupPending) {
@@ -39,6 +45,7 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
     fun onDirectLaunchAccepted() {
         if (!running || awaitingFrame) return
         awaitingFrame = true
+        lane.directDisplayReady()
         lane.drawing++
         lane.advance()
     }
@@ -47,6 +54,7 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
         if (pending != null) {
             lane.waiting.remove(this)
             pending = null
+            urgent = false
         }
         if (!running) return
         handler.removeCallbacks(timeout)
@@ -60,11 +68,13 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
         lane.advance()
     }
 
-    // A press is never queued behind unrelated background surfaces.
+    // A press gets the next free slot even when the burst is at its hard limit.
     fun prioritize() {
-        if (pending == null) return
+        if (pending == null || urgent) return
+        urgent = true
         lane.waiting.remove(this)
-        lane.begin(this, true)
+        lane.waiting.addFirst(this)
+        lane.advance()
     }
 
     // During startup Android can reclaim a just-powered-off task as cached.
@@ -112,9 +122,36 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
         var lookupPending = false
         var browsers: Set<String> = emptySet()
         var settledAt = 0L
+        private var setupLimit = 2
+        private var activeLimit = 2
 
-        fun begin(slot: LocalWindowStart, urgent: Boolean) {
+        fun configure(context: Context) {
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val memory = ActivityManager.MemoryInfo()
+            manager.getMemoryInfo(memory)
+            val workers = CoreIoDispatcher.windowStartWorkers
+            // Match EmbeddedDisplayOutput.create: same-layer output needs codec buffers.
+            val constrained = manager.isLowRamDevice || memory.lowMemory || workers <= 3
+            activeLimit = when {
+                constrained -> 2
+                Build.VERSION.SDK_INT >= 36 || ShizukuCoreBridge.get(context).surfaceService == null -> 3
+                else -> 5
+            }
+            setupLimit = minOf(workers, activeLimit)
+        }
+
+        fun directDisplayReady() {
+            // A cold Shizuku bind may finish after the first surface was queued.
+            if (activeLimit == 3 && CoreIoDispatcher.windowStartWorkers >= 4) {
+                activeLimit = 5
+                setupLimit = CoreIoDispatcher.windowStartWorkers
+            }
+        }
+
+        private fun begin(slot: LocalWindowStart) {
             val start = checkNotNull(slot.pending)
+            val urgent = slot.urgent
+            slot.urgent = false
             slot.pending = null
             slot.running = true
             slot.browserSlot = slot.packageName in browsers
@@ -125,14 +162,16 @@ internal class LocalWindowStart(private val packageName: String = "", resuming: 
         }
 
         fun advance() {
-            while (active - drawing < 2 && active < 5 && waiting.isNotEmpty()) {
+            while (active < activeLimit && waiting.isNotEmpty()) {
+                val pressed = waiting.first().urgent
+                if (!pressed && active - drawing >= setupLimit) break
                 // A browser waiting for its GPU channel should not start only
                 // after dozens of other renderers have filled graphics memory.
                 // At most one lane overtakes FIFO, without changing the grid.
-                val preferred = if (browsers.isEmpty() || waiting.size < 3) -1
+                val preferred = if (pressed || browsers.isEmpty() || waiting.size < 3) -1
                     else waiting.indexOfFirst { (it.packageName in browsers) == (browserSlots == 0) }
                 val slot = if (preferred > 0) waiting.removeAt(preferred) else waiting.removeFirst()
-                begin(slot, false)
+                begin(slot)
             }
             if (active == 0 && waiting.isEmpty()) {
                 settledAt = SystemClock.uptimeMillis()

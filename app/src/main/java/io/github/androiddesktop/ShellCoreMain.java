@@ -777,11 +777,13 @@ public final class ShellCoreMain {
                         it.remove();
                     }
                 }
+                // Let Android drain all abandoned tasks in parallel. Still check each
+                // display before releasing it, and never touch retained displays.
                 for (TrustedDisplaySession session : sessions) {
-                    if (!session.mirror) {
-                        ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
-                        ActivityTaskRouter.awaitDisplayCleared(session.displayId, DISPLAY_TEARDOWN_WAIT_MS);
-                    }
+                    if (!session.mirror) ActivityTaskRouter.removeTasksOnDisplay(session.displayId);
+                }
+                for (TrustedDisplaySession session : sessions) {
+                    if (!session.mirror) ActivityTaskRouter.awaitDisplayCleared(session.displayId, DISPLAY_TEARDOWN_WAIT_MS);
                     session.close();
                 }
                 return "OK display released-all count=" + sessions.size();

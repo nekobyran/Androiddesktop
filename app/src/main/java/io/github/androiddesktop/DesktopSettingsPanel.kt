@@ -88,7 +88,8 @@ class DesktopSettingsPanel(
         Wifi(4105, "网络", "Wi-Fi、有线网络与连接信息"),
         Bluetooth(4106, "已连接设备", "蓝牙、已配对设备与配对"),
         Remote(4112, "远程配对", "配对码与信任的设备"),
-        Display(4101, "显示", "常亮、方向、刷新率与缩放"),
+        Display(4101, "显示", "常亮、方向与缩放"),
+        Performance(4128, "性能", "帧率、窗口调度与后台任务"),
         Battery(4103, "电池", "设备电量与配件状态"),
         Gamepad(4104, "手柄", "输入设备与按键测试"),
         Region(4125, "语言与地区", "系统语言、地区与时间格式"),
@@ -104,7 +105,7 @@ class DesktopSettingsPanel(
             Desktop, TopBar, BottomBar, Dock, Launcher -> 1
             Window, Shortcuts -> 2
             Wifi, Bluetooth, Remote -> 3
-            Display, Battery, Gamepad -> 4
+            Display, Performance, Battery, Gamepad -> 4
             Plugins, Diagnostics, Updates -> 6
             else -> 5
         }
@@ -772,7 +773,7 @@ class DesktopSettingsPanel(
         addView(PreferenceList(context).apply {
             val section = this
             if (category.group in 0..2 && category != Category.Account ||
-                category in listOf(Category.MobileApps, Category.Display, Category.Terminal)) {
+                category in listOf(Category.MobileApps, Category.Display, Category.Performance, Category.Terminal)) {
                 addView(sectionHeader(ui(state.displayMode.settingsLabel)))
             }
             when (category) {
@@ -781,6 +782,7 @@ class DesktopSettingsPanel(
                 Category.Wallpaper -> buildWallpaperPage(section)
                 Category.Appearance -> buildAppearancePage(section)
                 Category.Display -> buildDisplayPage(section)
+                Category.Performance -> buildPerformancePage(section, state)
                 Category.Desktop -> buildDesktopPage(section)
                 Category.Dock -> buildDockPage(section)
                 Category.TopBar -> buildFinderSettings(section)
@@ -897,12 +899,6 @@ class DesktopSettingsPanel(
         }
         addView(choiceRow(ui("壁纸缩放方式"), WallpaperScaleMode.ordered, state.wallpaperScaleMode, ::wallpaperScaleModeLabel, default = DesktopCustomization.Default.wallpaperScaleMode) {
             update { copy(wallpaperScaleMode = it) }
-        })
-        addView(sliderRow(ui("壁纸目标帧率"), state.wallpaperTargetFps, 1, 120, " fps", default = DesktopCustomization.Default.wallpaperTargetFps) {
-            update { copy(wallpaperTargetFps = it) }
-        })
-        addView(toggleRow(ui("壁纸抗锯齿"), ui("关闭后位图更锐利，边缘锯齿更明显"), state.wallpaperAntiAlias, default = DesktopCustomization.Default.wallpaperAntiAlias) {
-            update { copy(wallpaperAntiAlias = it) }
         })
 
     }
@@ -1138,7 +1134,6 @@ class DesktopSettingsPanel(
             addView(toggleRow(ui("自动隐藏系统顶栏"), ui("从屏幕边缘滑动可临时显示状态栏"), state.hideSystemStatusBar, default = DesktopCustomization.Default.hideSystemStatusBar) { update { copy(hideSystemStatusBar = it) } })
             addView(toggleRow(ui("锁定横屏"), ui("关闭后允许跟随设备方向"), state.lockLandscape, default = DesktopCustomization.Default.lockLandscape) { update { copy(lockLandscape = it) } })
         }
-        addView(toggleRow(ui("高帧率（90 / 120 Hz）"), ui("优先选择设备支持的最高刷新率"), state.highRefreshRate, default = DesktopCustomization.Default.highRefreshRate) { update { copy(highRefreshRate = it) } })
         state.displayMode.let { mode ->
             val name = if (mode == DesktopDisplayMode.Desktop) "Windows 桌面" else "移动模式"
             val values = if (mode == DesktopDisplayMode.Desktop) (75..250 step 5).toList() else (50..125 step 5).toList()
@@ -1919,9 +1914,6 @@ class DesktopSettingsPanel(
             })
         }
         addResizeTriggerSettings(this, state.resizeTrigger)
-        addView(sliderRow(ui("托管窗口失焦帧率（5–60）"), state.unfocusedWindowFps, 5, 60, " fps", default = DesktopCustomization.Default.unfocusedWindowFps) { update { copy(unfocusedWindowFps = it) } })
-        addView(sliderRow(ui("失焦多久后限帧（0–180）"), state.unfocusedWindowDelaySeconds, 0, 180, ui(" 秒"), default = DesktopCustomization.Default.unfocusedWindowDelaySeconds) { update { copy(unfocusedWindowDelaySeconds = it) } })
-        addView(sliderRow(ui("最小化后释放编码器（0–60）"), state.minimizedWindowReleaseSeconds, 0, 60, ui(" 秒"), default = DesktopCustomization.Default.minimizedWindowReleaseSeconds) { update { copy(minimizedWindowReleaseSeconds = it) } })
         addView(choiceRow(ui("特权通道"), DesktopPrivilegeChannel.entries, state.privilegeChannel, ::privilegeChannelLabel, default = DesktopCustomization.Default.privilegeChannel,
             description = privilegeChannelUserSummary(state.privilegeChannel)) {
             update { copy(privilegeChannel = it) }
@@ -2193,11 +2185,9 @@ class DesktopSettingsPanel(
         addView(toggleRow(ui("关闭窗口最小化动画"), ui("开启后直接隐藏，不播放收拢动画"), !state.dockMinimizeAnimationEnabled) { update { copy(dockMinimizeAnimationEnabled = !it) } })
         addView(toggleRow(ui("按住 Shift 键减慢最小化动画"), ui("按住 Shift 时动画时长放慢到三分之一"), state.dockMinimizeShiftSlow, default = DesktopCustomization.Default.dockMinimizeShiftSlow) { update { copy(dockMinimizeShiftSlow = it) } })
         addView(toggleRow(ui("将窗口最小化至应用程序图标"), ui("开启后最小化目标对齐应用图标而不是预览条"), state.dockMinimizeToAppIcon, default = DesktopCustomization.Default.dockMinimizeToAppIcon) { update { copy(dockMinimizeToAppIcon = it) } })
-        addView(toggleRow(ui("定时刷新后台预览"), ui("悬停后台内置窗口的 Dock 图标时，持续更新预览画面"), state.dockMinimizeLiveRefresh, default = DesktopCustomization.Default.dockMinimizeLiveRefresh) { update { copy(dockMinimizeLiveRefresh = it) } })
         addView(sliderRow(ui("最小化窗口图标位置（右侧偏移）"), state.dockMinimizeIconOffsetDp, 0, 320, " dp", default = DesktopCustomization.Default.dockMinimizeIconOffsetDp) { update { copy(dockMinimizeIconOffsetDp = it) } })
         addView(choiceRow(ui("最小化窗口使用特效"), DesktopDockMinimizeEffect.entries, state.dockMinimizeEffect, ::dockMinimizeEffectLabel, default = DesktopCustomization.Default.dockMinimizeEffect) { update { copy(dockMinimizeEffect = it) } })
         addView(sliderRow(ui("最小化窗口动画速度"), state.dockMinimizeAnimationSpeedPercent, 25, 300, "%", default = DesktopCustomization.Default.dockMinimizeAnimationSpeedPercent) { update { copy(dockMinimizeAnimationSpeedPercent = it) } })
-        addView(sliderRow(ui("等待最小化窗口动画渲染帧数"), state.dockMinimizeFrameWait, 0, 6, ui(" 帧"), default = DesktopCustomization.Default.dockMinimizeFrameWait) { update { copy(dockMinimizeFrameWait = it) } })
         addView(sectionHeader(ui("窗口预览")))
         addView(sliderRow(ui("预览宽度"), state.dockPreviewWidthDp, 96, 320, " dp", default = DesktopCustomization.Default.dockPreviewWidthDp) { update { copy(dockPreviewWidthDp = it) } })
         addView(sliderRow(ui("预览高度"), state.dockPreviewHeightDp, 64, 240, " dp", default = DesktopCustomization.Default.dockPreviewHeightDp) { update { copy(dockPreviewHeightDp = it) } })
@@ -2501,11 +2491,6 @@ class DesktopSettingsPanel(
     }
 
     private fun buildStartMenuSettings(parent: LinearLayout) = with(parent) {
-        val indexPrefs = context.getSharedPreferences("androiddesktop.customization.v1", Context.MODE_PRIVATE)
-        addView(toggleRow(ui("后台文件索引"), ui("底栏搜索应用和文件。只索引可访问的文件名，不读取内容。关闭后清空索引，改用实时搜索。"),
-            indexPrefs.getBoolean("file_index_enabled", true), default = true) { enabled ->
-            indexPrefs.edit().putBoolean("file_index_enabled", enabled).apply()
-        })
         if (state.bottomBarLayoutStyle == DesktopBottomBarLayoutStyle.TripleIsland) {
             addView(infoRow(ui("磁贴"), ui("三段式底栏使用磁贴开始菜单。长按磁贴可调整大小、固定或分组。")))
         } else {

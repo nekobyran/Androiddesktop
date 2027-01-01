@@ -143,7 +143,10 @@ class RemoteHostWindowView(context: Context, val remoteId: String) : View(contex
     private fun updateRate() {
         removeCallbacks(rateTask)
         if (!isAttachedToWindow || !foreground || frozen || sharedFrameBudgetFps == 0) { sendRate(0); return }
-        if (focused) { sendRate(30); return }
+        if (focused) {
+            sendRate(if (sharedFrameBudgetFps > 0) min(30, sharedFrameBudgetFps) else 30)
+            return
+        }
         val remaining = unfocusedDelayMs - (SystemClock.uptimeMillis() - unfocusedSince)
         val configuredRate = if (remaining > 0) 30 else unfocusedFps
         sendRate(if (sharedFrameBudgetFps > 0) min(configuredRate, sharedFrameBudgetFps) else configuredRate)

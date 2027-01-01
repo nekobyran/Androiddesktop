@@ -278,6 +278,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         val launcherExecutor get() = this@MainActivity.launcherExecutor
         val windowFreezeControllerDelegate get() = this@MainActivity.windowFreezeControllerDelegate
         val windowFreezeController get() = this@MainActivity.windowFreezeController
+        val displayClient by lazy { PrivilegedCoreClient(hostActivity.applicationContext) }
         val workspaceResources get() = this@MainActivity.workspaceResources
         val refreshWorkspaceResources get() = this@MainActivity.refreshWorkspaceResources
         val windowFreezeCheck get() = this@MainActivity.windowFreezeCheck
@@ -959,7 +960,11 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val windowFreezeControllerDelegate = lazy { WindowFreezeController(target = buildWindowFreezeTarget()) }
     private val windowFreezeController by windowFreezeControllerDelegate
 
-    private val workspaceResources by lazy { DesktopWorkspaceResources(embeddedSessions, aswViews, remoteHostViews) }
+    private val workspaceResources by lazy {
+        DesktopWorkspaceResources(embeddedSessions, aswViews, remoteHostViews) {
+            if (!isFinishing && !isDestroyed) applyWorkspaceResources(niriManager.snapshot())
+        }
+    }
     private val refreshWorkspaceResources = Runnable {
         if (!isFinishing && !isDestroyed) {
             applyWorkspaceResources(niriManager.snapshot())
@@ -1895,8 +1900,13 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::niriManager.isInitialized &&
-            embeddedSessions[niriManager.focusedId]?.keymapOverlay()?.handleKey(event) == true) return true
+        if (::niriManager.isInitialized) {
+            val id = niriManager.focusedId
+            if (embeddedSessions[id]?.keymapOverlay()?.handleKey(event) == true) {
+                if (event.action == KeyEvent.ACTION_DOWN) workspaceResources.onInputAttempt(id)
+                return true
+            }
+        }
         if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desktopHost.dockDrag.active) {
             if (event.action == KeyEvent.ACTION_DOWN) desktopHost.dockDrag.cancel()
             return true

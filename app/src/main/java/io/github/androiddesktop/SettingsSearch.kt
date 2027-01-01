@@ -9,6 +9,7 @@ internal fun categoryIcon(category: Category): Int = when (category) {
     Category.Region -> R.drawable.ic_language_24
     Category.Appearance -> R.drawable.ic_palette_24
     Category.Display -> R.drawable.ic_desktop_24
+    Category.Performance -> R.drawable.ic_speed_24
     Category.Desktop -> R.drawable.ic_view_grid_24
     Category.Dock -> R.drawable.ic_dock_24
     Category.TopBar -> R.drawable.ic_tune_24
@@ -66,7 +67,6 @@ internal object SettingsSearch {
         Category.Wallpaper to listOf(
             "壁纸来源", "壁纸轮换", "壁纸轮换间隔", "昼夜不同轮换",
             "白天开始", "夜间开始", "壁纸转场", "转场缓动", "壁纸转场时长", "壁纸缩放方式",
-            "壁纸目标帧率", "壁纸抗锯齿",
             "当前壁纸", "参与轮换", "白天轮换", "夜间轮换", "网络图片 / 图片 API",
         ),
         Category.Desktop to listOf(
@@ -83,7 +83,7 @@ internal object SettingsSearch {
             "限制通知上岛", "允许上岛的应用",
         ),
         Category.BottomBar to listOf(
-            "三段式底栏与磁贴开始菜单", "后台文件索引",
+            "三段式底栏与磁贴开始菜单",
             "样式", "启用底栏",
             "布局模式", "方向", "大小", "离屏幕底部间距",
         ),
@@ -98,8 +98,8 @@ internal object SettingsSearch {
             "当前光照颜色", "图标之间距离大小", "图标倒影强度", "图标倒影间距",
             "Dock 位置与沉浸", "Dock 距离屏幕边缘大小", "Dock 空闲时使用沉浸模式", "沉浸模式延迟显示时间",
             "最小化窗口", "开启最小化窗口到 Dock", "关闭窗口最小化动画",
-            "按住 Shift 键减慢最小化动画", "将窗口最小化至应用程序图标", "定时刷新后台预览", "最小化窗口图标位置（右侧偏移）",
-            "最小化窗口使用特效", "最小化窗口动画速度", "等待最小化窗口动画渲染帧数",
+            "按住 Shift 键减慢最小化动画", "将窗口最小化至应用程序图标", "最小化窗口图标位置（右侧偏移）",
+            "最小化窗口使用特效", "最小化窗口动画速度",
             "窗口预览", "预览宽度", "预览高度", "预览圆角",
             "预览弹出动画",
         ),
@@ -123,7 +123,6 @@ internal object SettingsSearch {
             "窗口与工作区快捷键", "布局与动画", "窗口打开动画", "应用启动曲线", "窗口弹出动画",
             "窗口关闭动画", "Dock / 运行栏恢复动画", "应用窗口顶栏", "标题栏高度",
             "应用窗口标题栏倒影",
-            "托管窗口失焦帧率（5–60）", "失焦多久后限帧（0–180）", "最小化后释放编码器（0–60）",
             "特权通道",
         ),
         Category.Shortcuts to listOf(
@@ -143,9 +142,14 @@ internal object SettingsSearch {
             "设备 ID",
         ),
         Category.Display to listOf(
-            "保持屏幕常亮", "自动隐藏系统顶栏", "锁定横屏", "高帧率（90 / 120 Hz）",
+            "保持屏幕常亮", "自动隐藏系统顶栏", "锁定横屏",
             "当前逻辑缩放", "移动模式 DPI 缩放", "移动模式 文字大小",
             "Windows 桌面 DPI 缩放", "Windows 桌面 文字大小",
+        ),
+        Category.Performance to listOf(
+            "高帧率（90 / 120 Hz）", "壁纸目标帧率", "壁纸抗锯齿",
+            "托管窗口失焦帧率（5–60）", "失焦多久后限帧（0–180）", "最小化后释放编码器（0–60）",
+            "定时刷新后台预览", "等待最小化窗口动画渲染帧数", "后台文件索引",
         ),
         Category.Battery to listOf(
             "Android 电池设置", "配件电量", "添加电量小组件",
@@ -280,7 +284,15 @@ internal object SettingsSearch {
         "圆角程度" to "corner radius",
         "终端字号" to "font size",
         "时间格式" to "clock 12小时 24小时",
-        "高帧率（90 / 120 Hz）" to "刷新率 fps",
+        "高帧率（90 / 120 Hz）" to "刷新率 fps refresh rate",
+        "壁纸目标帧率" to "壁纸限帧 wallpaper fps",
+        "壁纸抗锯齿" to "anti aliasing antialiasing",
+        "托管窗口失焦帧率（5–60）" to "后台限帧 unfocused fps",
+        "失焦多久后限帧（0–180）" to "失焦延迟 fps delay",
+        "最小化后释放编码器（0–60）" to "编码器释放延迟 encoder release",
+        "定时刷新后台预览" to "Dock 后台预览刷新 live preview",
+        "等待最小化窗口动画渲染帧数" to "Dock 等待帧数 frame wait",
+        "后台文件索引" to "文件搜索 file indexing",
     ).mapValues { (_, terms) -> normalized(terms) }
 
     // Keep the anchor in the displayed language. The other locale is a search key only.
@@ -324,6 +336,12 @@ internal object SettingsSearch {
 
     private fun normalized(text: String) =
         java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase()
+
+    internal fun matchesLabel(context: Context, label: String, query: String): Boolean {
+        val phrase = normalized(query)
+        return phrase in normalized(label) || phrase in synonyms[label].orEmpty() ||
+            phrase in normalized(alternate(context)[label] ?: DesktopText.english(context, label))
+    }
 
     fun find(context: Context, query: String, mode: DesktopDisplayMode): List<SettingsHit> {
         val phrase = normalized(query).trim()

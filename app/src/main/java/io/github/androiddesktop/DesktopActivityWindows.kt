@@ -342,7 +342,6 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
         selectWindowSpace(id)
         val restoring = id in minimizedWindowIds
         if (restoring) forgetDockMinimize(id)
-        embeddedSessions[id]?.prioritizeInteraction()
         val wasStillVisible = restoring && view.visibility == View.VISIBLE
         if (!restoring && niriManager.isFocused(id)) {
             if (windowManagementState.pointer.unraised == id) {
@@ -383,7 +382,7 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
         }
         val previous = niriManager.focusedId
         val focused = niriManager.focusWindow(id)
-        val focusOnly = !restoring && updateTiledFocus(focused, previous)
+        val focusOnly = !restoring && updateStableFocus(focused, previous)
         if (!focusOnly) {
             // Restore owns the transition. Lay the other tiles out at their final
             // positions before they can intercept input intended for the returning app.
@@ -413,26 +412,29 @@ internal fun MainActivity.DesktopHost.focusColumn(id: Int, restoreOrigin: RectF?
     }
 }
 
-// The native focus transition already laid out the tiles. A stable, fully visible
-// external workspace needs no second layout, window stacking or dock reconstruction.
-private fun MainActivity.DesktopHost.updateTiledFocus(state: NiriWorkspaceState, previous: Int): Boolean {
+// For unchanged external windows, only overlapping freeform frames need restacking.
+private fun MainActivity.DesktopHost.updateStableFocus(state: NiriWorkspaceState, previous: Int): Boolean {
     val focus = state.focusedWindow ?: return false
     val management = windowManagementState
-    if (!workspaceStarted || previous !in embeddedSessions || state.visibleTiledCount != state.windows.size ||
+    val floating = focus.floating
+    if (!workspaceStarted || previous !in embeddedSessions ||
+        (!floating && state.visibleTiledCount != state.windows.size) ||
         management.pendingWorkspaceLayout != null || management.fullscreenTransitions.isNotEmpty() ||
         management.spaces.tabs.isNotEmpty() || management.pointer.unraised != null ||
         minimizedWindowIds.isNotEmpty() || closingWindowIds.isNotEmpty() ||
         state.viewportWidth != windowLayer.width || state.viewportHeight != windowLayer.height ||
-        state.gap <= 0 || state.scrollX != 0
+        (!floating && (state.gap <= 0 || state.scrollX != 0))
     ) return false
     for (tile in state.windows) {
         val frame = columnViews[tile.windowId] as? BorderlessDesktopWindow ?: return false
-        if (tile.windowId !in embeddedSessions || tile.floating || tile.maximizedToEdges ||
+        if (tile.windowId !in embeddedSessions || tile.floating != floating || tile.maximizedToEdges ||
             frame.fullscreen || frame.visibility != View.VISIBLE || frame.currentBounds() != tile.bounds ||
-            tile.bounds.left < 0 || tile.bounds.right > state.viewportWidth
+            tile.bounds.left < 0 || tile.bounds.right > state.viewportWidth ||
+            tile.bounds.top < 0 || tile.bounds.bottom > state.viewportHeight
         ) return false
     }
-    management.spaces.activeRows[management.spaces.current to focus.columnId] = focus.windowId
+    if (floating) applyWindowStacking(state)
+    else management.spaces.activeRows[management.spaces.current to focus.columnId] = focus.windowId
     syncFocusRing(state)
     if (dockPreviewWindowId == focus.windowId) hideDockWindowPreview()
     // The native budget is independent of focus. All tile bounds and visibility

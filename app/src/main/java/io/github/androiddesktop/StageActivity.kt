@@ -28,6 +28,17 @@ import kotlin.math.roundToInt
 class StageActivity : AppCompatActivity() {
     internal val board = StageViewport()
     internal val panes = mutableListOf<StagePane>()
+    internal val displayClient by lazy { PrivilegedCoreClient(applicationContext) }
+    private val sessions = mutableMapOf<Int, EmbeddedAppSurfaceView>()
+    internal val resourcesForWindows = DesktopWorkspaceResources(sessions, emptyMap(), emptyMap(), ::applyResources)
+
+    private fun applyResources() {
+        val windows = panes.map { pane ->
+            WindowResourceCoordinator.Window(pane.resourceId, active && pane.visibility == View.VISIBLE, true)
+        }
+        resourcesForWindows.apply(windows, focused?.resourceId ?: -1, scene.display?.refreshRate?.roundToInt() ?: 60, config)
+    }
+
     internal val prefs by lazy { getSharedPreferences("desktop.stage.v1", MODE_PRIVATE) }
     internal val repository by lazy { LauncherAppRepository(this) }
     internal val density get() = resources.displayMetrics.density
@@ -254,6 +265,7 @@ class StageActivity : AppCompatActivity() {
         }
         (transfer ?: restored)?.let { pane.session.adoptSurface(it.info, it.portrait) }
         if (transfer != null) handoff.surfaces.remove(app.instanceKey)
+        sessions[pane.resourceId] = pane.session
         panes.add(pane)
         scene.addView(pane, FrameLayout.LayoutParams(1, 1))
         if (refresh) {
@@ -268,6 +280,7 @@ class StageActivity : AppCompatActivity() {
         if (pane == maximized) maximized = null
         board.forget(pane.app.instanceKey)
         panes.removeAt(index)
+        sessions.remove(pane.resourceId)
         pane.motion.stop()
         scene.removeView(pane)
         if (index < focus || focus > panes.lastIndex) focus = maxOf(0, focus - 1)
@@ -331,11 +344,12 @@ class StageActivity : AppCompatActivity() {
         val frames = board.frames(panes.take(n).map { it.app.instanceKey }, focus, width, height, density)
         val play = animate && !AppMotion.reducedMotion(this)
         val horizontalRail = height > width && width / density < 600
+        var visibilityChanged = false
         panes.forEachIndexed { i, pane ->
             val front = pane == maximized
             val target = if (front) Rect(0, 0, width, scene.height) else frames.getOrNull(i)
             val visible = target != null && !target.isEmpty && (maximized == null || front)
-            pane.showSession(visible && active, i == focus)
+            if (visible != (pane.visibility == View.VISIBLE)) visibilityChanged = true
             if (!visible || target == null) {
                 pane.visibility = View.INVISIBLE
                 pane.motion.stop()
@@ -353,6 +367,7 @@ class StageActivity : AppCompatActivity() {
                 if (tilted && !horizontalRail) 28f else 0f, play, interactive)
             pane.visibility = View.VISIBLE
         }
+        if (!interactive || visibilityChanged) applyResources()
         if (!interactive) {
             if (mode == StageMode.Stage && board.isFreeGroup(focused?.app?.instanceKey.orEmpty())) {
                 panes.filter { board.sameGroup(it.app.instanceKey, focused?.app?.instanceKey.orEmpty()) }
@@ -380,7 +395,7 @@ class StageActivity : AppCompatActivity() {
     override fun onPause() {
         active = false
         save()
-        panes.forEach { it.showSession(false, false) }
+        applyResources()
         wallpaper.onPause()
         super.onPause()
     }

@@ -526,6 +526,9 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 this, targetPackage, route, customization.privilegeChannel, window.app.userId,
                 initialDensityDpi = displayProfile.densityDpi,
                 initialFontScale = displayProfile.fontScale,
+                coreClient = displayClient,
+                startupIcon = resolveAppIcon(window.app),
+                onAutomationInput = { workspaceResources.onInputAttempt(window.id) },
                 onDirectResize = {
                     if (windowFreezeController.onSurfaceReady(window.id, resized = true)) scheduleWindowFreezeCheck()
                 },
@@ -582,7 +585,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
             }
             if (restored != null) embedded.adoptSurface(restored.info, restored.portrait)
             embeddedSessions[window.id] = embedded
-            embedded.configureStartup(this@buildColumnView, window.id, window.app)
+            embedded.configureStartup(this@buildColumnView, window.id)
             surface.addView(
                 embedded,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -795,6 +798,7 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         context = this,
         windowId = id,
         onPointerHover = windowManagementState.pointer::offer,
+        onInputAttempt = workspaceResources::onInputAttempt,
         onSecondaryWake = if (id in embeddedSessions) { windowId ->
             windowFreezeController.wakeForInput(windowId)
             scheduleWindowFreezeCheck()
