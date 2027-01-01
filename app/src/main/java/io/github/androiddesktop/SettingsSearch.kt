@@ -105,7 +105,7 @@ internal object SettingsSearch {
         ),
         Category.Launcher to listOf(
             "显示方式", "排列方式",
-            "每行图标", "每页行数", "图标大小", "显示名称",
+            "每行图标", "每页行数", "图标大小", "显示名称", "滚动时暂停模糊",
         ),
         Category.Window to listOf(
             "窗口管理方式",

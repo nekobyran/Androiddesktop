@@ -1978,6 +1978,7 @@ class DesktopSettingsPanel(
         addView(sliderRow(ui("每页行数"), state.launcherRows, 2, 8, "", default = DesktopCustomization.Default.launcherRows) { update { copy(launcherRows = it) } })
         addView(sliderRow(ui("图标大小"), state.launcherIconSizeDp, 40, 124, " dp", default = DesktopCustomization.Default.launcherIconSizeDp) { update { copy(launcherIconSizeDp = it) } })
         addView(toggleRow(ui("显示名称"), ui("关闭后启动台只显示应用图标"), state.launcherShowLabels, default = DesktopCustomization.Default.launcherShowLabels) { update { copy(launcherShowLabels = it) } })
+        addView(toggleRow(ui("滚动时暂停模糊"), ui("启动台停止滚动或翻页后自动恢复背景模糊"), state.launcherScrollBlurSuspensionEnabled, default = DesktopCustomization.Default.launcherScrollBlurSuspensionEnabled) { update { copy(launcherScrollBlurSuspensionEnabled = it) } })
     }
 
     /** 移动模式桌面网格：与启动台网格互相独立，改动后桌面图标立即重新排布。 */

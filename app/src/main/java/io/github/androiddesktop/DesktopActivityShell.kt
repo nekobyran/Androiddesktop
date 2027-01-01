@@ -1184,6 +1184,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
                 columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.applyWindowRegions(updated) }
                 if (previous.copy(resizeTrigger = updated.resizeTrigger) == updated) return
             }
+            if (previous.launcherScrollBlurSuspensionEnabled && !updated.launcherScrollBlurSuspensionEnabled) {
+                restoreLauncherScrollBlur()
+            }
             if (previous.windowPinEnabled && !updated.windowPinEnabled) windowManagementState.pinnedWindows.clear()
             if (previous.windowAspectRatioEnabled && !updated.windowAspectRatioEnabled) {
                 columnViews.values.forEach { (it as? BorderlessDesktopWindow)?.setLockedAspect(null) }

@@ -552,6 +552,8 @@
   "双击打开": "Open on double tap",
   "启动台项目需双击后启动": "Launchpad items require a double tap to launch",
   "启用窗口吸附": "Enable window snapping",
+  "滚动时暂停模糊": "Pause blur while scrolling",
+  "启动台停止滚动或翻页后自动恢复背景模糊": "Restore background blur after scrolling or paging in the launcher",
   "窗口置顶": "Pin windows",
   "允许将浮动窗口保持在其他窗口上方": "Keep floating windows above other windows",
   "窗口比例": "Window aspect ratio",

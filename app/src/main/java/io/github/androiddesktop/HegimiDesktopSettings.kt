@@ -351,6 +351,7 @@ internal class HegimiDesktopSettings(private val context: Context) {
         "launcherRows" to number(2..8, { it.launcherRows }) { copy(launcherRows = it) },
         "launcherIconSizeDp" to number(40..124, { it.launcherIconSizeDp }) { copy(launcherIconSizeDp = it) },
         "launcherShowLabels" to flag({ it.launcherShowLabels }) { copy(launcherShowLabels = it) },
+        "launcherScrollBlurSuspensionEnabled" to flag({ it.launcherScrollBlurSuspensionEnabled }) { copy(launcherScrollBlurSuspensionEnabled = it) },
 
         "launcherBlurRadiusDp" to number(8..40, { it.launcherBlurRadiusDp }) { copy(launcherBlurRadiusDp = it) },
         "launcherWindowWidthDp" to number(420..1600, { it.launcherWindowWidthDp }) { copy(launcherWindowWidthDp = it) },
@@ -564,7 +565,7 @@ internal class HegimiDesktopSettings(private val context: Context) {
         "displayMode", "androidLaunchStyle", "themeMode", "windowMode",
         "clockFormat", "dockDirection", "dockSizePercent", "dockOpacityPercent",
         "desktopColumns", "desktopRows", "launcherColumns", "launcherRows",
-        "launcherShowLabels", "dockEnabled", "autoHideDock", "finderEnabled",
+        "launcherShowLabels", "launcherScrollBlurSuspensionEnabled", "dockEnabled", "autoHideDock", "finderEnabled",
         "finderShowSeconds", "finderShowBattery", "keepScreenOn", "hideSystemStatusBar",
         "lockLandscape", "highRefreshRate", "monochromeIcons", "contentOnlyIcons", "doubleClickOpen",
         "workspaceGestures",
