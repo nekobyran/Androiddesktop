@@ -207,6 +207,8 @@ class DisplayModeLifecycleRegressionTest {
             scenario.onActivity { activity ->
                 val context = android.view.ContextThemeWrapper(activity, R.style.AppTheme)
                 val root = activity.findViewById<FrameLayout>(android.R.id.content)
+                // An empty stage opens the picker during restoration. Establish the uncovered baseline.
+                activity.controls.dismiss()
                 val before = root.childCount
                 activity.controls.picker()
                 assertEquals(before + 1, root.childCount)
