@@ -97,6 +97,11 @@ internal class TabWindowDrag(private val panel: View) {
         return true
     }
 
+    fun hint(text: String) {
+        val label = frame?.getChildAt(0) as? TextView ?: return
+        if (label.text != text) label.text = text
+    }
+
     fun finish(): Rect? {
         val window = frame ?: return null
         window.removeView(page)

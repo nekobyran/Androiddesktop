@@ -782,7 +782,15 @@ class DesktopSettingsPanel(
                 Category.Window -> buildWindowSettings(section)
                 Category.Launcher -> buildLauncherSettings(section)
                 Category.MobileApps -> buildMobileAppsSettings(section)
-                Category.FileApplications -> onManageFileApplications(section)
+                Category.FileApplications -> {
+                    if (state.displayMode == DesktopDisplayMode.Android) {
+                        section.addView(toggleRow(ui("文件双栏"), ui("同时浏览两个目录，支持跨栏拖放"),
+                            state.mobileFileSplit, default = false) { enabled ->
+                            update { copy(mobileFileSplit = enabled) }
+                        })
+                    }
+                    onManageFileApplications(section)
+                }
                 Category.Terminal -> buildTerminalAppearancePage(section)
                 Category.Plugins -> buildPlugins(section, state)
                 Category.Diagnostics -> buildDiagnostics(section, state)

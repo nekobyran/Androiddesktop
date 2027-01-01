@@ -349,6 +349,7 @@ data class DesktopCustomization(
     val workbenchEnabled: Boolean = true,
     val dockEnabled: Boolean = true,
     val mobileDockEnabled: Boolean = true,
+    val mobileFileSplit: Boolean = false,
     val desktopCardsEnabled: Boolean = true,
     /** 全图标纯色模式：所有应用图标改画成 Material 层级色的单色字形。 */
     val appIconShape: AppIconShape = AppIconShape.Circle,
@@ -577,6 +578,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         workbenchEnabled = prefs.getBoolean(PREF_WORKBENCH_ENABLED, DesktopCustomization.Default.workbenchEnabled),
         dockEnabled = prefs.getBoolean(PREF_DOCK_ENABLED, true),
         mobileDockEnabled = prefs.getBoolean(PREF_MOBILE_DOCK_ENABLED, DesktopCustomization.Default.mobileDockEnabled),
+        mobileFileSplit = prefs.getBoolean(PREF_MOBILE_FILE_SPLIT, DesktopCustomization.Default.mobileFileSplit),
         desktopCardsEnabled = prefs.getBoolean(PREF_DESKTOP_CARDS_ENABLED, true),
         appIconShape = AppIconShape.entries.firstOrNull { it.name == prefs.getString("appIconShape", null) }
             ?: AppIconShape.Circle,
@@ -825,6 +827,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
             .putBoolean(PREF_WORKBENCH_ENABLED, value.workbenchEnabled)
             .putBoolean(PREF_DOCK_ENABLED, value.dockEnabled)
             .putBoolean(PREF_MOBILE_DOCK_ENABLED, value.mobileDockEnabled)
+            .putBoolean(PREF_MOBILE_FILE_SPLIT, value.mobileFileSplit)
             .putBoolean(PREF_DESKTOP_CARDS_ENABLED, value.desktopCardsEnabled)
             .putString("appIconShape", value.appIconShape.name)
             .putInt("windowRadiusDp", value.windowRadiusDp)
@@ -1184,6 +1187,7 @@ class DesktopCustomizationStore private constructor(context: Context, private va
         const val PREF_WORKBENCH_ENABLED = "workbench_enabled"
         const val PREF_DOCK_ENABLED = "dock_enabled"
         const val PREF_MOBILE_DOCK_ENABLED = "mobile_dock_enabled"
+        const val PREF_MOBILE_FILE_SPLIT = "mobile_file_split"
         const val PREF_DESKTOP_CARDS_ENABLED = "desktop_cards_enabled"
         const val PREF_MONOCHROME_ICONS = "monochrome_icons"
         const val PREF_CONTENT_ONLY_ICONS = "content_only_icons"

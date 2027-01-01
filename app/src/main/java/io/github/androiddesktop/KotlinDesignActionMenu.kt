@@ -164,6 +164,15 @@ object KotlinDesignActionMenu {
         gravity: Int = Gravity.END,
         point: android.graphics.Point? = null,
         onShown: ((Handle) -> Unit)? = null,
+    ): Handle = showWithTools(anchor, items, gravity, point, emptyList(), onShown)
+
+    internal fun showWithTools(
+        anchor: View,
+        items: List<Item>,
+        gravity: Int,
+        point: android.graphics.Point?,
+        quick: List<Item>,
+        onShown: ((Handle) -> Unit)? = null,
     ): Handle {
         require(items.isNotEmpty())
         val activity = anchor.context.findActivity()
@@ -183,7 +192,8 @@ object KotlinDesignActionMenu {
             previousGroup = item.groupId
         }
 
-        val contentHeight = verticalPadding * 2 + nodes.sumOf { node ->
+        val toolsHeight = if (quick.isEmpty()) 0 else dp(46f)
+        val contentHeight = toolsHeight + verticalPadding * 2 + nodes.sumOf { node ->
             if (node is Node.Divider) dividerHeight else rowHeight
         }
         val rootLocation = IntArray(2).also(root::getLocationOnScreen)
@@ -218,6 +228,23 @@ object KotlinDesignActionMenu {
             isClickable = true
             isFocusable = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        val shortcuts = quick.map { action ->
+            BuiltinMaterialActions.icon(activity, requireNotNull(action.iconRes), action.label).apply {
+                isEnabled = action.enabled
+                if (action.destructive) iconTint = ColorStateList.valueOf(Material3Tokens.Error)
+                if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = action.label
+            }
+        }
+        if (shortcuts.isNotEmpty()) {
+            val bar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                this.gravity = Gravity.CENTER
+                setPadding(dp(6f), 0, dp(6f), dp(4f))
+                minimumWidth = dp(42f) * shortcuts.size + dp(12f)
+                for (button in shortcuts) addView(button, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+            panel.addView(bar, LinearLayout.LayoutParams(-1, toolsHeight))
         }
         val rowViews = ArrayList<View>(nodes.size)
         nodes.forEach { node ->
@@ -344,6 +371,12 @@ object KotlinDesignActionMenu {
         )
 
         val handle = Handle(root, overlay, viewport, rowViews, anchor)
+        shortcuts.forEachIndexed { index, shortcut ->
+            shortcut.setOnClickListener {
+                handle.dismiss()
+                quick[index].onInvoke()
+            }
+        }
         nodes.forEachIndexed { index, node ->
             val item = (node as? Node.Action)?.item ?: return@forEachIndexed
             rowViews[index].setOnClickListener {

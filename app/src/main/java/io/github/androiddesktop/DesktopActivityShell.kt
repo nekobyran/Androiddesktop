@@ -197,8 +197,13 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                             openWebAppWindow(app.name, app.entry, origin)
                         }.onFailure(::showDesktopFileError)
                         path.startsWith("/asw/") && !choose -> openAswPath(path)
-                        else -> fileManagerController.resolveDesktopReference(path) { result ->
-                            result.onSuccess { file -> openFileDocument(file, file.name, choose) }
+                        else -> fileManagerController.resolveDroppedEntry(path) { result ->
+                            result.onSuccess { entry ->
+                                if (entry.isDirectory) addWindow(fileManagerApp(), DisplayMode.PlaceholderSurface,
+                                    entry.name, allowDuplicate = true,
+                                    fileInitialTab = io.github.androiddesktop.files.FileTabTransfer(entry.path))
+                                else openFileDocument(java.io.File(entry.path), entry.name, choose)
+                            }
                                 .onFailure(::showDesktopFileError)
                         }
                     }
@@ -209,6 +214,8 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                             val tool = builtinDesktopApps().firstOrNull { it.packageName == packageName }
                             val kind = tool?.let(::mediaKind)
                             when {
+                                packageName in setOf("com.tencent.mm", "com.tencent.mobileqq") ->
+                                    io.github.androiddesktop.files.FileShareTargets.send(this, listOf(path), packageName)
                                 tool == null -> desktopFileDropController.openWithPackage(file, title, packageName)
                                     .onFailure(::showDesktopFileError)
                                 tool.packageName == ARCHIVE_PACKAGE -> openCompression(
@@ -354,11 +361,21 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                 (frame !== revealedSource || fileManagerPanels[id]?.hitsDirectory(x, y) == true)
         }.maxWithOrNull(compareBy({ it.value.z }, { windowLayer.indexOfChild(it.value) }))
         fun refreshFolders() = fileManagerPanels.values.forEach { it.refreshDesktopFolder() }
-        // A top-level drag target keeps editable fields in a covering file window from taking the
-        // native drag before it reaches the desktop. It has no touch or accessibility actions.
-        val dragTarget = View(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-        rootLayer.addView(dragTarget, FrameLayout.LayoutParams(-1, -1))
-        dragTarget.setOnDragListener { target, event ->
+        desktopItemHost.shortcutWindowDrop = drop@{ items, x, y ->
+            val window = windowAt(x.roundToInt(), y.roundToInt()) ?: return@drop false
+            val pane = fileManagerPanels[window.key]?.paneAt(x.toInt(), y.toInt())
+            val folder = pane?.activeDesktopFolderId
+            if (folder == null || items.any { it.kind == DesktopItemKind.Folder }) {
+                DesktopFeedback.show(rootLayer, "应用快捷方式可移入桌面文件夹，不能复制到实际文件目录")
+                return@drop true
+            }
+            items.forEach { desktopItemHost.dropShortcut(it.id, 0f, 0f, folder) }
+            refreshFolders()
+            focusColumn(window.key)
+            true
+        }
+        val dragTarget = rootLayer as DesktopPointerRoot
+        dragTarget.fileDrop = View.OnDragListener setOnDragListener@{ target, event ->
             val appDrag = event.localState as? MobileDrawerDrag
             val fileDrag = event.localState as? DesktopFileDrag
             if (event.action == android.view.DragEvent.ACTION_DRAG_ENDED ||
@@ -380,7 +397,6 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
             if (appDrag != null) {
                 return@setOnDragListener when (event.action) {
                     android.view.DragEvent.ACTION_DRAG_STARTED -> {
-                        target.post { target.bringToFront() }
                         true
                     }
                     android.view.DragEvent.ACTION_DROP -> {
@@ -391,7 +407,10 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                         if (x < 0 || y < 0 || x >= desktopItemLayer.width || y >= desktopItemLayer.height) {
                             return@setOnDragListener false
                         }
-                        desktopItemHost.acceptAppDrop(appDrag.app, x, y)
+                        val sx = (event.x + dragOrigin[0]).toInt()
+                        val sy = (event.y + dragOrigin[1]).toInt()
+                        val folder = windowAt(sx, sy)?.let { fileManagerPanels[it.key]?.paneAt(sx, sy)?.activeDesktopFolderId }
+                        desktopItemHost.acceptAppDrop(appDrag.app, x, y, folder).also { if (it) refreshFolders() }
                     }
                     android.view.DragEvent.ACTION_DRAG_ENDED -> {
                         launcherPanel.animate().cancel()
@@ -429,7 +448,6 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                             it.value.activeDesktopFolderId == shortcut.parentFolderId
                         }?.key
                         revealDesktop(sourceId?.let(columnViews::get))
-                        target.post { target.bringToFront() }
                         true
                     }
                     android.view.DragEvent.ACTION_DROP -> {
@@ -438,7 +456,7 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                         val sx = event.x + dragOrigin[0]
                         val sy = event.y + dragOrigin[1]
                         val window = windowAt(sx.roundToInt(), sy.roundToInt())
-                        val folder = window?.let { fileManagerPanels[it.key]?.activeDesktopFolderId }
+                        val folder = window?.let { fileManagerPanels[it.key]?.paneAt(sx.toInt(), sy.toInt())?.activeDesktopFolderId }
                         val x = sx - desktopOrigin[0]
                         val y = sy - desktopOrigin[1]
                         if (window != null && folder == null) {
@@ -462,8 +480,8 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                 android.view.DragEvent.ACTION_DRAG_STARTED -> {
                     if (event.clipDescription?.hasMimeType(DesktopFileDrag.MIME_TYPE) != true) return@setOnDragListener false
                     if (source.desktopRecordId != null) desktopItemHost.setMobileRecycleBinVisible(true)
-                    revealDesktop(source.sourceWindowId?.let(columnViews::get))
-                    target.post { target.bringToFront() }
+                    val split = source.sourceWindowId?.let { fileManagerPanels[it]?.splitVisible } == true
+                    if (!split) revealDesktop(source.sourceWindowId?.let(columnViews::get))
                     Log.i("AndroiddesktopDesktopFiles", "dragStart sourceWindow=${source.sourceWindowId} revealed=${revealedSource != null}")
                     true
                 }
@@ -479,34 +497,48 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                         val id = targetWindow.key
                         val app = windowApps[id]
                         val displayId = embeddedSessions[id]?.currentState?.displayId
+                        val paths = source.items.map { it.path }
+                        val messenger = app?.packageName in setOf("com.tencent.mobileqq", "com.tencent.mm")
+                        if (app != null && (messenger || paths.size > 1 && !isHostedToolApp(app)) &&
+                            app.userId != android.os.Process.myUid() / 100000) {
+                            DesktopFeedback.show(rootLayer, "当前资料不能向其他用户的应用分享文件")
+                            return@setOnDragListener false
+                        }
+                        if (messenger) {
+                            io.github.androiddesktop.files.FileShareTargets.send(hostActivity, paths, app?.packageName)
+                            return@setOnDragListener true
+                        }
                         archivePanels[id]?.let { archive ->
-                            archive.addSource(source.path)
+                            paths.forEach(archive::addSource)
                             focusColumn(id)
                             return@setOnDragListener true
                         }
-                        val filePanel = fileManagerPanels[id]
+                        val filePanel = fileManagerPanels[id]?.paneAt(screenX, screenY)
+                        if (paths.size > 1 && filePanel == null) {
+                            if (app != null && !isHostedToolApp(app)) {
+                                io.github.androiddesktop.files.FileShareTargets.send(hostActivity, paths, app.packageName)
+                                return@setOnDragListener true
+                            }
+                            DesktopFeedback.show(rootLayer, "此窗口一次只能接收一个文件")
+                            return@setOnDragListener false
+                        }
                         val agentPanel = agentPanels[id]
                         val mediaPanel = mediaPanels[id]
                         val folder = filePanel?.activeDesktopFolderId
                         if (filePanel != null && folder != null) {
                             val child = filePanel.folderChildAt(screenX, screenY)
-                            val record = source.desktopRecordId
-                            if (record != null) {
-                                return@setOnDragListener desktopItemHost.dropShortcut(record, x, y, folder, child)
-                                    .also { if (it) refreshFolders() }
-                            }
-                            fileManagerController.resolveDesktopReference(source.path) { result ->
-                                result.onSuccess { file ->
-                                    if (desktopItemStore.load().any { it.id == folder }) {
-                                        desktopItemHost.acceptFileDrop(file.absolutePath, source.title, x, y, folder, child)
-                                        refreshFolders()
-                                    } else DesktopFeedback.show(rootLayer, "目标文件夹已关闭或移除")
-                                }.onFailure(::showDesktopFileError)
-                            }
+                            dropFileReferences(source, x, y, folder, child)
+                            focusColumn(id)
                         } else if (filePanel != null) {
-                            Log.i("AndroiddesktopDesktopFiles", "drop target=fileManager window=$id")
-                            filePanel.receiveDroppedFile(source.path, screenX.toFloat(), screenY.toFloat()) { moved ->
+                            val receiver = filePanel.fileAt(screenX, screenY)
+                            if (paths.size > 1 && receiver != null) {
+                                receiver.receiveBatch(paths, screenX.toFloat(), screenY.toFloat()) { path, moved ->
+                                    updateMovedDesktopFile(path, moved)
+                                    fileManagerController.directoryChanged(java.io.File(path).parent.orEmpty())
+                                }
+                            } else filePanel.receiveDroppedFile(source.path, screenX.toFloat(), screenY.toFloat()) { moved ->
                                 updateMovedDesktopFile(source.path, moved)
+                                fileManagerController.directoryChanged(java.io.File(source.path).parent.orEmpty())
                             }
                             focusColumn(id)
                         } else if (agentPanel != null) {
@@ -579,7 +611,7 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                     Log.i("AndroiddesktopDesktopFiles", "drop inside=$inside covered=$covered")
                     if (covered || !inside) return@setOnDragListener false
                     val desktopRecordId = source.desktopRecordId
-                    if (desktopRecordId != null &&
+                    if (source.items.size == 1 && desktopRecordId != null &&
                         desktopItemHost.moveDesktopFileToRecycleBinIfHit(
                             desktopRecordId,
                             source.path,
@@ -589,21 +621,7 @@ private fun MainActivity.DesktopHost.installDesktopFileDrop() {
                     ) {
                         return@setOnDragListener true
                     }
-                    if (desktopRecordId != null) {
-                        return@setOnDragListener desktopItemHost.dropShortcut(desktopRecordId, x, y)
-                            .also { if (it) refreshFolders() }
-                    }
-                    val profile = desktopItemStore.profile
-                    fileManagerController.resolveDesktopReference(source.path) { result ->
-                        result.onSuccess { file ->
-                            if (desktopItemStore.profile != profile) {
-                                showDesktopFileError(IllegalStateException("桌面模式已切换，请重新拖放文件"))
-                            } else {
-                                desktopItemHost.acceptFileDrop(file.absolutePath, source.title, x, y)
-                                refreshFolders()
-                            }
-                        }.onFailure { showDesktopFileError(it) }
-                    }
+                    dropFileReferences(source, x, y)
                     true
                 }
                 android.view.DragEvent.ACTION_DRAG_ENDED -> {
@@ -1205,6 +1223,9 @@ private fun MainActivity.DesktopHost.applyDesktopCustomizationNow(updated: Deskt
             if (languageChanged) {
                 refreshInterfaceLanguage(previousBuiltins)
                 settingsPanels.values.toList().forEach { it.refreshFromStore() }
+            }
+            if (previous.mobileFileSplit != updated.mobileFileSplit) {
+                fileManagerPanels.values.forEach { it.applySplitPreference(updated.mobileFileSplit) }
             }
             if (previous.windowRadiusDp != updated.windowRadiusDp) {
                 columnViews.values.filterIsInstance<BorderlessDesktopWindow>().forEach {

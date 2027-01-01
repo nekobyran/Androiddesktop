@@ -36,6 +36,79 @@ class DesktopFileDragIntegrationTest {
     private val context get() = instrumentation.targetContext
     private val evidence get() = File(context.filesDir, "desktop-file-verification").apply { mkdirs() }
 
+    @Test fun rectangleGroupDragsToDesktopAndOtherPane() = preservingDesktop {
+        val docs = File(context.filesDir, "documents").canonicalFile
+        val source = File(docs, "group-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val dest = File(docs, "destination-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val files = listOf("01.txt", "02.txt").map { name -> File(source, name).apply { writeText(name) } }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var activity: MainActivity
+            lateinit var panel: TabbedFileManagerPanel
+            lateinit var frame: BorderlessDesktopWindow
+            lateinit var left: FileManagerPanel
+            lateinit var right: FileManagerPanel
+            scenario.onActivity {
+                activity = it
+                val owner = it.widgetOwner
+                owner.addWindow(owner.fileManagerApp(), DisplayMode.PlaceholderSurface, "双栏验收",
+                    allowDuplicate = true, fileInitialTab = io.github.androiddesktop.files.FileTabTransfer(source.path))
+                panel = owner.fileManagerPanels.values.last()
+                frame = owner.columnViews.getValue(owner.fileManagerPanels.keys.last()) as BorderlessDesktopWindow
+                left = descendants(panel).filterIsInstance<FileManagerPanel>().single()
+            }
+            await("group source rows") { onMain { files.all { row(left, it.name)?.isShown == true } && frame.alpha == 1f } }
+            instrumentation.waitForIdleSync()
+            onMainAction {
+                val workspace = activity.widgetOwner.windowLayer
+                frame.applyWindowBounds(Rect(workspace.width / 4, 0, workspace.width, workspace.height))
+                val strip = descendants(panel).filterIsInstance<com.google.android.material.tabs.TabLayout>().single()
+                requireNotNull(strip.getTabAt(0)?.customView).performContextClick()
+            }
+            clickAction(activity, "移到右栏")
+            await("split") { onMain {
+                panel.splitVisible && descendants(panel).filterIsInstance<FileManagerPanel>().count { it.isShown } == 2
+            } }
+            onMainAction {
+                val pages = descendants(panel).filterIsInstance<FileManagerPanel>().toList()
+                left = pages.first()
+                right = pages.last()
+                right.openLocation(dest.path)
+            }
+            await("left rows") { onMain { files.all { row(left, it.name)?.isShown == true } && left.width > 0 } }
+            fun filePoint(index: Int) = center(onMainValue { requireNotNull(row(left, files[index].name)) })
+            fun swipe(start: Pair<Float, Float>, end: Pair<Float, Float>, hold: Boolean) {
+                val down = SystemClock.uptimeMillis()
+                inject(down, MotionEvent.ACTION_DOWN, start)
+                if (hold) SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 100L)
+                for (step in 1..14) {
+                    val k = step / 14f
+                    inject(down, MotionEvent.ACTION_MOVE, (start.first + (end.first - start.first) * k) to
+                        (start.second + (end.second - start.second) * k))
+                    SystemClock.sleep(22)
+                }
+                inject(down, MotionEvent.ACTION_UP, end)
+            }
+            swipe(filePoint(0), filePoint(1), true)
+            await("two selected") { onMain { files.all { row(left, it.name)?.isActivated == true } } }
+            awaitFrame(panel)
+            screenshot("dual-files.png")
+            val desktopPoint = onMainValue {
+                val layer = activity.widgetOwner.desktopItemLayer
+                val origin = IntArray(2).also(layer::getLocationOnScreen)
+                (origin[0] + layer.width * .12f) to (origin[1] + layer.height * .6f)
+            }
+            swipe(filePoint(0), desktopPoint, false)
+            await("two desktop links") { files.all { file -> desktopStore().load().any { it.filePath == file.path } } }
+            swipe(filePoint(0), center(right), false)
+            await("copy group dialog") { onMain {
+                descendants(activity.window.decorView).filterIsInstance<android.widget.Button>()
+                    .firstOrNull { it.text.toString() == "复制到此处" && it.isShown }?.performClick() == true
+            } }
+            await("both copied") { files.all { File(dest, it.name).isFile } }
+            files.forEach { assertEquals(it.readText(), File(dest, it.name).readText()) }
+        }
+    }
+
     @Test fun windowCornersLaunchBlurAndWidgetPreviewGrid() = preservingDesktop {
         val store = DesktopCustomizationStore(context)
         val settings = store.load()
@@ -511,6 +584,78 @@ class DesktopFileDragIntegrationTest {
                 assertTrue(resolve(controller, document.parentFile!!.path).isFailure)
                 android.util.Log.i("AndroiddesktopDesktopFilesTest", "DESKTOP_DURABLE_REFERENCE_OK documents=true cacheRejected=true missingRejected=true directoryRejected=true")
             } finally { document.delete(); staged.delete() }
+        }
+    }
+
+    @Test fun fileRectangleAndSelectedMenu() = preservingDesktop {
+        val root = File(context.filesDir, "documents").canonicalFile
+        val directory = File(root, "band-${UUID.randomUUID()}")
+        assertTrue(directory.mkdirs())
+        val first = File(directory, "01-band.txt")
+        val second = File(directory, "02-band.txt")
+        try {
+            first.writeText("fixture one")
+            second.writeText("fixture two")
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                lateinit var panel: FileManagerPanel
+                scenario.onActivity {
+                    activity = it
+                    panel = FileManagerPanel(it, it.widgetOwner.fileManagerController, it, {},
+                        { _, _, _ -> fail("框选不应打开文件") }, initialPath = directory.path)
+                    it.setContentView(panel)
+                }
+                fun fileRow(file: File) = onMainValue { requireNotNull(row(panel, file.name)) }
+                fun menuVisible(label: String) = descendants(activity.window.decorView).any {
+                    it.contentDescription == label && it.isClickable && it.isShown && it.getGlobalVisibleRect(Rect())
+                }
+                try {
+                    await("two file rows") { onMain {
+                        listOf(first, second).all { row(panel, it.name)?.getGlobalVisibleRect(Rect()) == true }
+                    } }
+                    val start = center(fileRow(first))
+                    val end = center(fileRow(second))
+                    val down = SystemClock.uptimeMillis()
+                    inject(down, MotionEvent.ACTION_DOWN, start)
+                    SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 100L)
+                    for (step in 1..8) {
+                        val t = step / 8f
+                        inject(down, MotionEvent.ACTION_MOVE, start.first + (end.first - start.first) * t to
+                            start.second + (end.second - start.second) * t)
+                        SystemClock.sleep(20)
+                    }
+                    inject(down, MotionEvent.ACTION_UP, end)
+                    await("both files selected by rectangle") { onMain {
+                        row(panel, first.name)?.isActivated == true && row(panel, second.name)?.isActivated == true
+                    } }
+                    instrumentation.waitForIdleSync()
+                    val selected = center(fileRow(first))
+                    val hold = SystemClock.uptimeMillis()
+                    inject(hold, MotionEvent.ACTION_DOWN, selected)
+                    try {
+                        await("selected file group menu") { onMain { KotlinDesignActionMenu.isOpen && menuVisible("发送到，子菜单") } }
+                    } finally {
+                        inject(hold, MotionEvent.ACTION_UP, selected)
+                    }
+                    clickAction(activity, "发送到，子菜单", "file-band-menu.png")
+                    await("send targets") { onMain {
+                        listOf("QQ", "微信", "其他应用…").all(::menuVisible)
+                    } }
+                } finally {
+                    onMainAction {
+                        KotlinDesignActionMenu.dismissActive()
+                        panel.dispose()
+                    }
+                }
+            }
+        } finally {
+            check(directory.canonicalFile.parentFile == root)
+            for (file in listOf(first, second, directory)) {
+                if (file.exists()) {
+                    check(file.canonicalFile == file.absoluteFile && file.toPath().startsWith(root.toPath()))
+                    check(file.delete())
+                }
+            }
         }
     }
 

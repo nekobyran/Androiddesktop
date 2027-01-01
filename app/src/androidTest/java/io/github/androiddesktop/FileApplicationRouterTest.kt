@@ -1,5 +1,6 @@
 package io.github.androiddesktop
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
@@ -20,6 +21,7 @@ import com.google.android.material.textfield.TextInputEditText
 import io.github.androiddesktop.files.FileApplicationRouter
 import io.github.androiddesktop.files.AndroidFileManagerController
 import io.github.androiddesktop.files.FileManagerPanel
+import io.github.androiddesktop.files.FileShareTargets
 import io.github.androiddesktop.media.BuiltinMediaPanel
 import io.github.androiddesktop.office.OfficeFilePicker
 import io.github.androiddesktop.office.SelfOfficeDocument
@@ -39,6 +41,52 @@ class FileApplicationRouterTest {
     private val context get() = instrumentation.targetContext
     private val folder get() = File(context.filesDir, "file-apps-verification").apply { mkdirs() }
     private val defaultsFile get() = File(context.filesDir, "default-file-apps.json")
+
+    @Suppress("DEPRECATION")
+    @Test fun weChatSingleAndQqMultipleShareIntentsExposeOnlyReadGrants() {
+        val directory = File(context.cacheDir, "file_manager_open").canonicalFile.apply { mkdirs() }
+        val files = mutableListOf<File>()
+        try {
+            repeat(2) { index ->
+                val file = File.createTempFile("share-test-", ".txt", directory)
+                files.add(file)
+                file.writeText("分享测试 $index")
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var activity: MainActivity
+                scenario.onActivity { activity = it }
+                fun verify(target: String, action: String, selected: List<File>) {
+                    val intent = FileShareTargets.build(activity, selected.map { it.absolutePath }, target)
+                    assertEquals(action, intent.action)
+                    assertEquals(target, intent.`package`)
+                    assertEquals("text/plain", intent.type)
+                    assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags)
+                    val streams = if (action == Intent.ACTION_SEND) {
+                        listOf(requireNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)))
+                    } else {
+                        requireNotNull(intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM))
+                    }
+                    val clip = requireNotNull(intent.clipData)
+                    assertEquals(selected.size, streams.size)
+                    assertEquals(selected.size, clip.itemCount)
+                    streams.forEachIndexed { index, uri ->
+                        assertEquals("content", uri.scheme)
+                        assertEquals("${context.packageName}.fileprovider", uri.authority)
+                        assertEquals(uri, clip.getItemAt(index).uri)
+                        val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
+                        assertArrayEquals(selected[index].readBytes(), bytes)
+                    }
+                }
+                verify("com.tencent.mm", Intent.ACTION_SEND, files.take(1))
+                verify("com.tencent.mobileqq", Intent.ACTION_SEND_MULTIPLE, files)
+            }
+        } finally {
+            files.forEach { file ->
+                check(file.canonicalFile.parentFile == directory && file.name.startsWith("share-test-"))
+                check(file.delete())
+            }
+        }
+    }
 
     @Test fun applicationDocumentsLocationBrowsesDurableWordAndOpensIt() = preservingPreferences {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

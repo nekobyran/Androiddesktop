@@ -1,6 +1,7 @@
 package io.github.androiddesktop
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Environment
 import android.os.SystemClock
 import android.util.Log
@@ -11,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -210,6 +212,116 @@ class FileTabTransferTest {
                 assertSame(original[0], strip.getTabAt(1)?.customView)
                 panel.dispose(); controller.dispose()
             }
+        }
+    }
+
+    @Test
+    fun desktopTabBottomDropSplitsAndMobileLandscapePinsSidebar() {
+        val settings = DesktopCustomizationStore(InstrumentationRegistry.getInstrumentation().targetContext)
+        val original = settings.load()
+        try {
+            settings.save(settings.load(DesktopDisplayMode.Desktop))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var panel: TabbedFileManagerPanel
+                lateinit var controller: AndroidFileManagerController
+                lateinit var first: FileManagerPanel
+                lateinit var second: FileManagerPanel
+                val bounds = Rect()
+                scenario.onActivity { activity ->
+                    controller = AndroidFileManagerController(activity)
+                    panel = TabbedFileManagerPanel(activity, controller, activity,
+                        onDetachTab = { fail("底部放下标签不应新建窗口") },
+                        onCloseWindow = { fail("分栏不应关闭原窗口") },
+                        onMessage = {}, onOpenFile = { _, _, _ -> })
+                    panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
+                    activity.addContentView(panel, FrameLayout.LayoutParams(-1, -1))
+                }
+                try {
+                    await(scenario, "desktop tab and attached drag layer") {
+                        val host = (panel.context as MainActivity).widgetOwner
+                        host.customization.displayMode == DesktopDisplayMode.Desktop &&
+                            host.isWindowLayerInitialized && host.windowLayer.isAttachedToWindow &&
+                            host.windowLayer.width > 0 && host.windowLayer.height > 0 &&
+                            panel.getGlobalVisibleRect(bounds) && panel.fileAt(bounds.centerX(), bounds.centerY())?.isLaidOut == true
+                    }
+                    scenario.onActivity {
+                        first = requireNotNull(panel.fileAt(bounds.centerX(), bounds.centerY()))
+                        ctrl(panel, KeyEvent.KEYCODE_T)
+                    }
+                    await(scenario, "second desktop page") {
+                        val page = panel.fileAt(bounds.centerX(), bounds.centerY())
+                        page != null && page !== first && page.isShown && page.isLaidOut
+                    }
+                    scenario.onActivity {
+                        second = requireNotNull(panel.fileAt(bounds.centerX(), bounds.centerY()))
+                        val strip = descendants(panel).filterIsInstance<TabLayout>().single()
+                        assertTrue(strip.isShown)
+                        assertEquals(2, strip.tabCount)
+                        assertEquals(1, strip.selectedTabPosition)
+                        val chip = requireNotNull(strip.getTabAt(1)?.customView)
+                        val visible = Rect()
+                        assertTrue(chip.getGlobalVisibleRect(visible))
+                        val origin = IntArray(2).also(panel::getLocationOnScreen)
+                        val x = visible.left + visible.width() / 3f
+                        val bottom = bounds.bottom - minOf(bounds.height() / 20f, 32f * panel.resources.displayMetrics.density)
+                        val down = SystemClock.uptimeMillis()
+                        fun dispatch(action: Int, y: Float) {
+                            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                            event.source = InputDevice.SOURCE_TOUCHSCREEN
+                            event.offsetLocation(-origin[0].toFloat(), -origin[1].toFloat())
+                            try { assertTrue(panel.dispatchTouchEvent(event)) } finally { event.recycle() }
+                        }
+                        dispatch(MotionEvent.ACTION_DOWN, visible.exactCenterY())
+                        dispatch(MotionEvent.ACTION_MOVE, bottom)
+                        dispatch(MotionEvent.ACTION_UP, bottom)
+                    }
+                    fun bothPanesVisible(): Boolean {
+                        if (!panel.splitVisible || !panel.getGlobalVisibleRect(bounds)) return false
+                        val right = panel.paneAt(bounds.right - 1, bounds.centerY())
+                        return right !== panel && right.isShown && right.width > 0 &&
+                            panel.paneAt(bounds.left, bounds.centerY()) === panel &&
+                            descendants(panel).filterIsInstance<FileManagerPanel>().count { it.isShown && it.width > 0 } == 2
+                    }
+                    await(scenario, "desktop bottom drop splits") { bothPanesVisible() }
+                    scenario.onActivity {
+                        assertSame(first, panel.fileAt(bounds.left, bounds.centerY()))
+                        assertSame(second, panel.fileAt(bounds.right - 1, bounds.centerY()))
+                        panel.applyBuiltinMode(DesktopDisplayMode.Android)
+                        panel.applySplitPreference(false)
+                        assertFalse(panel.splitVisible)
+                        val mobile = settings.load(DesktopDisplayMode.Android).copy(mobileFileSplit = true)
+                        panel.applySplitPreference(mobile.mobileFileSplit)
+                    }
+                    await(scenario, "mobile split preference shows both pages") { bothPanesVisible() }
+                    scenario.onActivity {
+                        assertTrue(descendants(panel).filterIsInstance<TabLayout>().none { it.isShown })
+                        panel.applySplitPreference(false)
+                        val density = panel.resources.displayMetrics.density
+                        panel.layoutParams = panel.layoutParams.apply {
+                            width = (680 * density).toInt()
+                            height = (420 * density).toInt()
+                        }
+                    }
+                    await(scenario, "mobile landscape sidebar pinned beside files") {
+                        val page = panel.fileAt(bounds.left, bounds.centerY()) ?: return@await false
+                        val title = descendants(page).filterIsInstance<TextView>().firstOrNull { it.text == "位置" && it.isShown }
+                            ?: return@await false
+                        val sidebar = title.parent as View
+                        val body = sidebar.parent as? LinearLayout ?: return@await false
+                        !panel.splitVisible && page.width > 470 * page.resources.displayMetrics.density &&
+                            page.width > page.height && body.orientation == LinearLayout.HORIZONTAL &&
+                            body.getChildAt(0) === sidebar && sidebar.width > 0 && sidebar.getGlobalVisibleRect(Rect())
+                    }
+                } finally {
+                    scenario.onActivity {
+                        panel.dispose()
+                        (panel.parent as ViewGroup).removeView(panel)
+                        controller.dispose()
+                    }
+                }
+            }
+        } finally {
+            settings.save(original)
         }
     }
 

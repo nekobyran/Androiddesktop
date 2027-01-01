@@ -1212,15 +1212,18 @@ class DesktopItemHost(
 
     fun addAppToDesktop() = showAppPicker(parentFolderId = null)
 
-    fun acceptAppDrop(app: DesktopApp, layerX: Float, layerY: Float): Boolean {
+    internal var shortcutWindowDrop: ((List<DesktopItemRecord>, Float, Float) -> Boolean)? = null
+
+    fun acceptAppDrop(app: DesktopApp, layerX: Float, layerY: Float, folderId: String? = null): Boolean {
         val metrics = currentMetrics()
         val records = store.load()
         val existing = records.firstOrNull {
             it.parentFolderId == null && it.kind == DesktopItemKind.App &&
                 it.packageName == app.packageName && it.userId == app.userId
         }
-        if (!mobileDrag()) {
-            val folder = nativeDropTarget(layerX, layerY, null)?.takeIf { it.kind == DesktopItemKind.Folder }
+        if (!mobileDrag() || folderId != null) {
+            val folder = (if (folderId != null) records.firstOrNull { it.id == folderId }
+                else nativeDropTarget(layerX, layerY, null))?.takeIf { it.kind == DesktopItemKind.Folder }
             if (folder != null) {
                 if (records.any { it.parentFolderId == folder.id && it.kind == DesktopItemKind.App &&
                         it.packageName == app.packageName && it.userId == app.userId }) return false
@@ -1278,7 +1281,7 @@ class DesktopItemHost(
         return id
     }
 
-    private fun nativeDropTarget(layerX: Float, layerY: Float, sourceId: String?): DesktopItemRecord? {
+    internal fun nativeDropTarget(layerX: Float, layerY: Float, sourceId: String?): DesktopItemRecord? {
         return store.load().asSequence().filter { it.parentFolderId == null && it.id != sourceId }
             .mapNotNull { record ->
                 val view = itemViews[record.id] ?: return@mapNotNull null
@@ -1287,10 +1290,10 @@ class DesktopItemHost(
             }.minByOrNull { it.second }?.first
     }
 
-    fun dropShortcut(id: String, x: Float, y: Float, folderId: String? = null, child: DesktopItemRecord? = null): Boolean {
+    fun dropShortcut(id: String, x: Float, y: Float, folderId: String? = null, child: DesktopItemRecord? = null, blank: Boolean = false): Boolean {
         val records = store.load()
         val source = records.firstOrNull { it.id == id } ?: return false
-        val target = if (folderId == null) nativeDropTarget(x, y, id) else child
+        val target = if (folderId == null && !blank) nativeDropTarget(x, y, id) else child
         if (source.kind == DesktopItemKind.File && target?.kind == DesktopItemKind.App) {
             openFileWithApp(requireNotNull(source.filePath), source.title, target)
             return true
@@ -1304,7 +1307,8 @@ class DesktopItemHost(
             }
             store.moveToFolder(id, parent)
             refresh(popId = parent)
-        } else if (mobileDrag() && target != null) {
+        } else if (target != null && (mobileDrag() || target.kind == DesktopItemKind.File ||
+                source.parentFolderId != null && target.kind == DesktopItemKind.App)) {
             if (sameLeafIdentity(source, target)) return false
             val folder = store.mergeItems(id, target.id, context.getString(R.string.desktop_folder_default_name))
             refresh(popId = folder)
@@ -1327,9 +1331,9 @@ class DesktopItemHost(
     }
 
     fun acceptFileDrop(path: String, title: String, layerX: Float, layerY: Float,
-                       folderId: String? = null, child: DesktopItemRecord? = null) {
+                       folderId: String? = null, child: DesktopItemRecord? = null, blank: Boolean = false) {
         val records = store.load()
-        val target = if (folderId == null) nativeDropTarget(layerX, layerY, null) else child
+        val target = if (folderId == null && !blank) nativeDropTarget(layerX, layerY, null) else child
         // 需求 06：落点是应用图标时，交给该应用打开文件（而不是并入文件夹）。
         if (target?.kind == DesktopItemKind.App) {
             openFileWithApp(path, title, target)
@@ -1346,7 +1350,7 @@ class DesktopItemHost(
             }
             store.addFile(path, title, parent, 0, 0)
             refresh(popId = parent)
-        } else if (mobileDrag() && target != null) {
+        } else if (target != null && (mobileDrag() || target.kind == DesktopItemKind.File)) {
             if (target.id == existing?.id) {
                 DesktopFeedback.show(overlayLayer, R.string.desktop_file_reference_duplicate)
                 return
@@ -1788,16 +1792,19 @@ class DesktopItemHost(
                 MotionEvent.ACTION_MOVE -> {
                     val rawDx = event.rawX - downRawX
                     val rawDy = event.rawY - downRawY
-                    if (!dragged && !nativeFileDrag && !mobileDrag() && hypot(rawDx, rawDy) >= touchSlop) {
+                    if (!dragged && !nativeFileDrag && (!mobileDrag() || longPressed && !isMobileSelectionActive()) &&
+                        hypot(rawDx, rawDy) >= touchSlop) {
                         val file = currentRecord(recordId)?.takeIf {
-                            it.kind == DesktopItemKind.File && selectedIds.size <= 1 && !isMobileSelectionActive()
+                            it.kind == DesktopItemKind.File && (selectedIds.size <= 1 ||
+                                it.id in selectedIds && selectedFilePaths().size == selectedIds.size) && !isMobileSelectionActive()
                         }
                         if (file != null) {
-                            nativeFileDrag = DesktopFileDrag(
-                                path = requireNotNull(file.filePath),
-                                title = file.title,
-                                desktopRecordId = file.id,
-                            ).startFrom(view)
+                            val selected = if (recordId in selectedIds && selectedIds.size > 1)
+                                store.load().filter { it.id in selectedIds } else listOf(file)
+                            val items = selected.map {
+                                io.github.androiddesktop.files.DesktopFileDragItem(requireNotNull(it.filePath), it.title, it.id)
+                            }
+                            nativeFileDrag = DesktopFileDrag(items).startFrom(view)
                             if (nativeFileDrag) {
                                 setMobileRecycleBinVisible(true)
                                 return@setOnTouchListener true
@@ -1856,7 +1863,14 @@ class DesktopItemHost(
                         if (source != null) {
                             val bin = recycleBinView
                             val groupDrag = isMobileSelectionActive() && recordId in selectedIds
-                            if (!isMobileSelectionActive() && selectedIds.size <= 1 && dockDrop(view, source, event.rawX, event.rawY, true)) {
+                            val group = if (recordId in selectedIds && selectedIds.size > 1)
+                                store.load().filter { it.id in selectedIds && it.parentFolderId == null } else listOf(source)
+                            if (!mobileDrag() && source.kind != DesktopItemKind.Folder &&
+                                shortcutWindowDrop?.invoke(group, event.rawX, event.rawY) == true) {
+                                dockDrop(view, null, 0f, 0f, false)
+                                view.elevation = 0f
+                                settleItem(view, startX, startY)
+                            } else if (!isMobileSelectionActive() && selectedIds.size <= 1 && dockDrop(view, source, event.rawX, event.rawY, true)) {
                                 settleItem(view, startX, startY)
                             } else if (!isMobileSelectionActive() && bin != null && view !== bin &&
                                 (!mobileDrag() || !store.folderSpan(recordId).large || lastPreviewCell == null) &&
@@ -2473,6 +2487,10 @@ class DesktopItemHost(
                         addAll(io.github.androiddesktop.files.archiveContextActions(context as? MainActivity, paths) { mode ->
                             closeFolderOverlay { archive(paths, mode) }
                         })
+                    }
+                    if (context is MainActivity) {
+                        val selected = if (record.id in selectedIds) selectedFilePaths() else listOf(requireNotNull(record.filePath))
+                        add(io.github.androiddesktop.files.sendToMenu(context, selected))
                     }
                     add(KotlinDesignActionMenu.Item(6, context.getString(R.string.desktop_file_reference_rename), iconRes = R.drawable.ic_edit_24) {
                         closeFolderOverlay { renameItem(record) }
