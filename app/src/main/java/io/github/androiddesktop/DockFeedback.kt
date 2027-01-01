@@ -1,6 +1,5 @@
 package io.github.androiddesktop
 
-import android.animation.ObjectAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -8,7 +7,6 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewTreeObserver
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -125,19 +123,6 @@ internal class DockFeedback(
         label.y = y.coerceIn(0f, (holder.height - label.height).coerceAtLeast(0).toFloat())
     }
 
-    fun bounce(container: View) {
-        hide()
-        if (AppMotion.reducedMotion(context)) return
-        val axis = if (direction.vertical) View.TRANSLATION_X else View.TRANSLATION_Y
-        val sign = if (direction == DesktopBarDirection.Top || direction == DesktopBarDirection.Left) 1f else -1f
-        val height = sign * minOf(container.width, container.height) * 0.32f
-        ObjectAnimator.ofFloat(container, axis, axis.get(container), height, 0f, height * 0.35f, 0f).apply {
-            setAutoCancel(true)
-            duration = 440L
-            interpolator = AccelerateDecelerateInterpolator()
-            start()
-        }
-    }
 }
 
 internal class DockAppIcon(context: Context, val appPackage: String) : ImageView(context) {
