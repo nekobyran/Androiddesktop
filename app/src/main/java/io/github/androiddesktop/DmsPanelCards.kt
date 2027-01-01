@@ -162,7 +162,7 @@ internal object DmsPanelCards {
             setPadding(dmsDp(context, 16), 0, dmsDp(context, 4), 0)
             minimumHeight = dmsDp(context, HeaderHeightDp)
             background = dmsRoundedSurface(
-                Material3Tokens.SurfaceContainerHigh,
+                panelLayerColor(),
                 dmsDp(context, CornerRadiusDp).toFloat(),
                 ColorUtils.setAlphaComponent(Material3Tokens.Outline, 0x1F), // layerOutlineOpacity 默认 0.12
                 dmsDp(context, 1),
@@ -235,7 +235,7 @@ internal object DmsPanelCards {
         val radiusPx = dmsDp(context, TileHeightDp / 2).toFloat()
         // controlCenterTileColorMode 默认 "primary"：active 底=primary、文字=primaryText；
         // inactive 底=ccPillInactiveBg(nestedSurface)，两者都带 outlineMedium 描边。
-        val fill = if (active) Material3Tokens.Primary else Material3Tokens.SurfaceContainerHigh
+        val fill = if (active) Material3Tokens.Primary else panelLayerColor()
         val stroke = if (active) {
             ColorUtils.setAlphaComponent(Material3Tokens.OnPrimary, 0x38) // ccTileRing: primaryText @ 22%
         } else {
@@ -325,7 +325,7 @@ internal object DmsPanelCards {
 
         return FrameLayout(context).apply {
             background = dmsRoundedSurface(
-                Material3Tokens.SurfaceContainerHigh, // ccPillInactiveBg = nestedSurface
+                panelLayerColor(), // ccPillInactiveBg = nestedSurface
                 dmsDp(context, CornerRadiusDp).toFloat(),
                 ColorUtils.setAlphaComponent(Material3Tokens.Outline, 0x1F), // outlineMedium
                 dmsDp(context, 1),
@@ -573,7 +573,7 @@ internal object DmsPanelCards {
 
     /** DMS 卡片底使用小圆角和表面容器高、12% 浓度描边。 */
     internal fun cardBackground(context: Context): GradientDrawable = dmsRoundedSurface(
-        Material3Tokens.SurfaceContainerHigh,
+        panelLayerColor(),
         dmsDp(context, CornerRadiusDp).toFloat(),
         ColorUtils.setAlphaComponent(Material3Tokens.Outline, 0x1F),
         dmsDp(context, 1),

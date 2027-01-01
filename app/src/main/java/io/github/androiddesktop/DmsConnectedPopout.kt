@@ -26,6 +26,7 @@ import kotlin.math.roundToLong
 /** Continuous bars use the DMS connector. Segmented bars scale an independent card. */
 internal class DmsConnectedPopout(
     private val activity: Activity,
+    private val panelSurface: (Float) -> View,
     private val onDismiss: () -> Unit,
 ) {
     companion object {
@@ -68,6 +69,13 @@ internal class DmsConnectedPopout(
     private var currentAnchor: View? = null
     private var currentWrapper: FrameLayout? = null
     private var segmented = false
+    private var contour: IslandContour? = null
+    private var backdrop: View? = null
+    private var fromIsland = false
+
+    fun refreshIslandHeader() {
+        if (contour != null) contentHost?.invalidate()
+    }
     private var cardPivot = 0f
 
     private val body = RectF()
@@ -114,9 +122,13 @@ internal class DmsConnectedPopout(
         if (overlay != null && overlayHost !== host) {
             hardRemoveOverlay()
         }
-        val useCard = (bar as? DesktopTopBarLayout)?.layoutStyle == DesktopTopBarLayoutStyle.TripleSection
-        if (overlay != null && (segmented != useCard || (!showing && !useCard))) hardRemoveOverlay()
+        val layout = bar as? DesktopTopBarLayout
+        val island = layout != null && anchor === layout.center
+        val useCard = island || layout?.layoutStyle == DesktopTopBarLayoutStyle.TripleSection
+        if (overlay != null && (segmented != useCard || island != fromIsland || (!showing && !useCard))) hardRemoveOverlay()
         segmented = useCard
+        fromIsland = island
+        if (island) content.setPadding(0, requireNotNull(anchor).height, 0, 0)
         cancelGeometry()
         closing = false
         dismissNotified = false
@@ -130,7 +142,11 @@ internal class DmsConnectedPopout(
             requestedHeightPx = requestedHeightPx,
             bodyX = bodyX,
             topY = topY,
-        ) ?: return
+        ) ?: run {
+            hardRemoveOverlay()
+            notifyDismiss()
+            return
+        }
 
         ensureOverlay(host, surfaceColor)
         val wasVisible = overlay?.isAttachedToWindow == true && !body.isEmpty
@@ -151,11 +167,14 @@ internal class DmsConnectedPopout(
         if (segmented) {
             cardPivot = (target.anchorCenter - body.left).coerceIn(0f, body.width())
             contentHost?.background = android.graphics.drawable.GradientDrawable().apply {
-                Material3Tokens.stylePanel(this)
+                setColor(Color.TRANSPARENT)
                 cornerRadius = radiusPx
             }
         }
 
+        if (fromIsland && contour == null) {
+            contour = IslandContour(requireNotNull(layout), requireNotNull(contentHost))
+        }
         installContent(
             content = content,
             width = target.width,
@@ -190,8 +209,16 @@ internal class DmsConnectedPopout(
             animateEmerge(
                 from = fromProgress,
                 to = 1f,
-                interpolator = if (segmented) MotionTokens.Underdamped else OpeningInterpolator,
-                durationMs = if (segmented) CARD_OPEN_MS else SHORT_ANIMATION_MS,
+                interpolator = when {
+                    fromIsland -> NyxuriBarMotion.normal
+                    segmented -> MotionTokens.Underdamped
+                    else -> OpeningInterpolator
+                },
+                durationMs = when {
+                    fromIsland -> NyxuriBarMotion.NORMAL_MS
+                    segmented -> CARD_OPEN_MS
+                    else -> SHORT_ANIMATION_MS
+                },
             )
         }
     }
@@ -218,8 +245,8 @@ internal class DmsConnectedPopout(
         animateEmerge(
             from = emergeProgress,
             to = 0f,
-            interpolator = EmphasizedSpline,
-            durationMs = SHORT_ANIMATION_MS,
+            interpolator = if (fromIsland) NyxuriBarMotion.standardFast else EmphasizedSpline,
+            durationMs = if (fromIsland) NyxuriBarMotion.FAST_MS else SHORT_ANIMATION_MS,
         ) {
             if (!showing) {
                 hardRemoveOverlay()
@@ -295,7 +322,11 @@ internal class DmsConnectedPopout(
 
         val desiredWidth = if (requestedWidthPx > 0) requestedWidthPx
         else (widthDp.coerceAtLeast(1) * density).roundToInt()
-        val autoTop = localBar.bottom + if (segmented) CARD_GAP_DP * density else 0f
+        val autoTop = when {
+            fromIsland && localAnchor != null -> localAnchor.top
+            segmented -> localBar.bottom + CARD_GAP_DP * density
+            else -> localBar.bottom
+        }
         val requestedTop = if (topY >= 0) (topY - hostLocation[1]).toFloat() else autoTop
         val top = (if (segmented) max(requestedTop, autoTop) else requestedTop)
             .coerceIn(safe.top, max(safe.top, safe.bottom - 1f))
@@ -306,7 +337,10 @@ internal class DmsConnectedPopout(
         val width = desiredWidth.coerceIn(1, max(1, safe.width().toInt()))
         val x = desiredLeft.coerceIn(safe.left, max(safe.left, safe.right - width))
 
-        val contentHeight = if (requestedHeightPx > 0) {
+        val contentHeight = if (content is NotificationInbox) {
+            heightLimit = minOf(maxHeight, requestedHeightPx)
+            content.preferredHeight(width).coerceAtMost(heightLimit)
+        } else if (requestedHeightPx > 0) {
             requestedHeightPx.coerceIn(1, maxHeight)
         } else {
             val widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
@@ -354,6 +388,7 @@ internal class DmsConnectedPopout(
         }
         val clipHost = ClipHost(activity) { radiusPx }
         clipHost.clipToOutline = segmented
+        backdrop = panelSurface(radiusPx).also { clipHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         root.addView(clipHost, FrameLayout.LayoutParams(1, 1))
 
         overlay = root
@@ -369,6 +404,31 @@ internal class DmsConnectedPopout(
         )
     }
 
+    private var heightLimit = 0
+
+    /** Resize the current scroll viewport without replacing the material or resetting its scroll. */
+    private fun fitInbox(inbox: NotificationInbox) {
+        val host = contentHost ?: return
+        if (!showing || inbox.parent !== currentWrapper) return
+        val next = inbox.preferredHeight(body.width().roundToInt()).coerceAtMost(heightLimit)
+        val current = body.height().roundToInt()
+        if (next == current) return
+        AppMotion.cancel(host)
+        fun resize(height: Int) {
+            body.bottom = body.top + height
+            host.requestLayout()
+        }
+        if (AppMotion.reducedMotion(activity)) {
+            resize(next)
+            return
+        }
+        AppMotion.start(host, ValueAnimator.ofInt(current, next).apply {
+            duration = MotionTokens.ContentSwitchMs
+            interpolator = MotionTokens.EaseOut
+            addUpdateListener { resize(it.animatedValue as Int) }
+        })
+    }
+
     private fun installContent(
         content: View,
         width: Int,
@@ -376,12 +436,14 @@ internal class DmsConnectedPopout(
         animateIn: Boolean,
     ) {
         val host = contentHost ?: return
+        AppMotion.cancel(host)
         val old = currentWrapper
+        (old?.getChildAt(0) as? NotificationInbox)?.resize = null
         val animate = animateIn && !AppMotion.reducedMotion(activity)
 
         for (index in host.childCount - 1 downTo 0) {
             val child = host.getChildAt(index)
-            if (child !== old) host.removeViewAt(index)
+            if (child !== old && child !== backdrop) host.removeViewAt(index)
         }
 
         (content.parent as? ViewGroup)?.removeView(content)
@@ -396,7 +458,8 @@ internal class DmsConnectedPopout(
                 ),
             )
         }
-        val params = FrameLayout.LayoutParams(width, height)
+        if (content is NotificationInbox) content.resize = { fitInbox(content) }
+        val params = FrameLayout.LayoutParams(width, if (content is NotificationInbox) ViewGroup.LayoutParams.MATCH_PARENT else height)
         wrapper.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
@@ -466,6 +529,10 @@ internal class DmsConnectedPopout(
         val host = contentHost ?: return
         if (body.isEmpty) return
         val progress = emergeProgress
+        if (fromIsland) {
+            contour?.frame(progress, radiusPx, currentWrapper)
+            return
+        }
         if (segmented) {
             host.pivotX = cardPivot
             host.pivotY = 0f
@@ -599,7 +666,13 @@ internal class DmsConnectedPopout(
 
     private fun hardRemoveOverlay() {
         cancelGeometry()
+        contour?.release()
+        contour = null
+        fromIsland = false
+        backdrop = null
         val host = contentHost
+        (currentWrapper?.getChildAt(0) as? NotificationInbox)?.resize = null
+        if (host != null) AppMotion.cancel(host)
         host?.removeAllViews()
         val root = overlay
         val parent = root?.parent as? ViewGroup
@@ -689,6 +762,10 @@ internal class DmsConnectedPopout(
                     if (closing && isInsideAnchor(event.x, event.y)) return false
                     downX = event.x
                     downY = event.y
+                    if (fromIsland && isInsideAnchor(event.x, event.y)) {
+                        downMode = MODE_ANCHOR
+                        return true
+                    }
                     if (isInsidePopup(event.x, event.y)) {
                         downMode = MODE_POPUP
                         super.dispatchTouchEvent(event)
@@ -746,6 +823,7 @@ internal class DmsConnectedPopout(
 
         private fun isInsidePopup(x: Float, y: Float): Boolean {
             if (body.isEmpty) return false
+            contour?.let { return it.contains(x, y) }
             if (segmented) {
                 val host = contentHost ?: return false
                 val left = host.left + host.pivotX * (1f - host.scaleX)
@@ -778,7 +856,7 @@ internal class DmsConnectedPopout(
         }
     }
 
-    private class ClipHost(context: Context, private val radius: () -> Float) : FrameLayout(context) {
+    private inner class ClipHost(context: Context, private val radius: () -> Float) : FrameLayout(context) {
         private val clipPath = Path()
         private val clipBounds = RectF()
 
@@ -791,6 +869,7 @@ internal class DmsConnectedPopout(
         override fun dispatchDraw(canvas: Canvas) {
             if (clipToOutline) {
                 super.dispatchDraw(canvas)
+                contour?.drawHeader(canvas)
                 return
             }
             if (width <= 0 || height <= 0) return

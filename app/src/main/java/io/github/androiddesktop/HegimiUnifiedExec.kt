@@ -13,6 +13,19 @@ import org.json.JSONObject
  * rust-v0.169.0/codex-rs/core/src/unified_exec/process_manager.rs. Processes run only in ASL.
  */
 internal object HegimiUnifiedExec {
+    fun environmentHint(linux: LinuxEnvironment): String {
+        val state = linux.setupState
+        val status = when {
+            state.stage == LinuxEnvironment.SetupStage.INSTALLING -> "正在安装"
+            state.stage == LinuxEnvironment.SetupStage.VERIFYING -> "正在验证"
+            !linux.isInstalled() -> "未部署"
+            state.result?.success == false -> "验证失败"
+            linux.prootPath() == null -> "缺少运行组件"
+            else -> return "本轮 ASL 已部署。Android 操作仍使用原生工具，只有需要 Linux 时才用 ASL。"
+        }
+        return "本轮 ASL $status。不要调用 exec_command、asl_run 或 linux_run，直接使用已允许的 Android 兼容工具。"
+    }
+
     private data class Binding(val session: String, val owner: Thread)
     private val bindings = mutableMapOf<Thread, Binding>()
     private const val MAX_JOBS = 64
