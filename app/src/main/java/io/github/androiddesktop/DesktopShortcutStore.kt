@@ -154,14 +154,21 @@ data class DesktopShortcut(
 }
 
 class DesktopShortcutStore(context: Context) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val settings = DesktopCustomizationStore(app)
+    private val prefs get() = modePreferences(app, PREFS_NAME, settings.displayMode())
 
     var niriBindings: Boolean
         get() = prefs.getBoolean("niri_bindings", true)
         set(value) { prefs.edit().putBoolean("niri_bindings", value).apply() }
 
-    fun load(): Map<DesktopShortcutAction, DesktopShortcut> = DesktopShortcutAction.entries.associateWith { action ->
-                prefs.getString(action.name, null)?.let { decodePacked(DesktopCoreNative.shortcutDecodeRecord(it)) } ?: defaultFor(action)
+    fun load(): Map<DesktopShortcutAction, DesktopShortcut> {
+        val source = prefs
+        val offset = if (source.getBoolean("niri_bindings", true)) 1000 else 0
+        return DesktopShortcutAction.entries.associateWith { action ->
+            source.getString(action.name, null)?.let { decodePacked(DesktopCoreNative.shortcutDecodeRecord(it)) }
+                ?: decodePacked(DesktopCoreNative.shortcutDefaultPacked(action.ordinal + offset))
+        }
     }
 
     fun save(action: DesktopShortcutAction, shortcut: DesktopShortcut) {
@@ -178,7 +185,7 @@ class DesktopShortcutStore(context: Context) {
     }
 
     fun resetAll() {
-        check(prefs.edit().clear().commit()) {
+        check(prefs.edit().clear().putBoolean("mode_initialized", true).commit()) {
             "Failed to reset shortcuts"
         }
     }

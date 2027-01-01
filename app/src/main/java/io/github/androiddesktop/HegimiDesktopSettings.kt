@@ -665,7 +665,8 @@ internal class HegimiDesktopSettings(private val context: Context) {
             for ((key, field) in fields) {
                 val value = edits[key] ?: continue
                 next = try {
-                    field.write(next, value)
+                    val changed = field.write(next, value)
+                    if (changed.displayMode != next.displayMode) store.load(changed.displayMode) else changed
                 } catch (error: IllegalArgumentException) {
                     throw IllegalArgumentException("$key ${error.message}", error)
                 }

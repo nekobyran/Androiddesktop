@@ -23,7 +23,7 @@ internal object MobileWindowMotion {
         }
     }
 
-    fun open(view: View, origin: RectF, root: ViewGroup, icon: View? = null, finished: () -> Unit = {}) {
+    fun open(view: View, origin: RectF, root: ViewGroup, icon: View? = null, motion: LaunchMotion = LaunchMotion(), finished: () -> Unit = {}) {
         AppMotion.cancel(view)
         if (AppMotion.reducedMotion(view.context) || view.width <= 0 || view.height <= 0) {
             settle(view)
@@ -52,13 +52,14 @@ internal object MobileWindowMotion {
         view.outlineProvider = reveal
         view.clipToOutline = true
 
+        val timing = motion.timing()
         fun drawFrame(time: Float) {
             // Brake the trajectory independently. Only the size spring overshoots.
             val t = (time / 0.56f).coerceAtMost(1f)
-            val travel = t * t * (3f - 2f * t)
-            val centerX = startX + (endX - startX) * travel
+            val travel = timing?.main?.getInterpolation(time) ?: (t * t * (3f - 2f * t))
+            val centerX = startX + (endX - startX) * (timing?.horizontal?.getInterpolation(time) ?: travel)
             val centerY = startY + (endY - startY) * travel - 4f * lift * travel * (1f - travel)
-            val spring = MotionTokens.Underdamped.getInterpolation(time)
+            val spring = if (timing == null) MotionTokens.Underdamped.getInterpolation(time) else travel
             val w = origin.width() + (width - origin.width()) * spring
             val h = origin.height() + (height - origin.height()) * spring
             // Reveal a centered crop instead of stretching text or the launch icon.
@@ -82,8 +83,7 @@ internal object MobileWindowMotion {
         }
         drawFrame(0f)
         val animation = ValueAnimator.ofFloat(0f, 1f).apply {
-            // An external intent waits for its overlay. Do not extend its launch delay.
-            duration = if (icon != null) 210L else 320L
+            duration = timing?.ms ?: if (icon != null) 210L else 320L
             interpolator = LinearInterpolator()
             addUpdateListener { drawFrame(it.animatedFraction) }
             addListener(object : AnimatorListenerAdapter() {

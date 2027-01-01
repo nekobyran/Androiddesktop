@@ -174,12 +174,12 @@ internal fun MainActivity.DesktopHost.launchAndroidApp(app: DesktopApp, launchAn
         if (mobile) {
             overlay.doOnPreDraw {
                 if (overlay.parent === rootLayer) {
-                    MobileWindowMotion.open(overlay, origin, rootLayer, overlay.getChildAt(0), launch)
+                    MobileWindowMotion.open(overlay, origin, rootLayer, overlay.getChildAt(0), customization.launchMotion, launch)
                 }
             }
         } else {
             rootLayer.postOnAnimation {
-                if (overlay.parent === rootLayer) NiriWindowMotion.openFromAnchor(overlay, origin, rootLayer, launch)
+                if (overlay.parent === rootLayer) NiriWindowMotion.openFromAnchor(overlay, origin, rootLayer, customization.launchMotion, launch)
             }
         }
     }

@@ -1951,7 +1951,7 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     override fun onboardingMarkComplete() {
         val selected = pendingOnboardingDisplayMode ?: customization.displayMode
         pendingOnboardingDisplayMode = null
-        val updated = customization.copy(displayMode = selected)
+        val updated = customizationStore.load(selected)
         customizationStore.save(updated)
         desktopOnboardingDefaults.markComplete(selected)
         applyDesktopCustomization(updated, requestDesktopAuthorization = false)

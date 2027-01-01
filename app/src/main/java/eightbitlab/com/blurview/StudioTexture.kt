@@ -26,7 +26,7 @@ internal class StudioTexture(
     private val onError: () -> Unit,
 ) : TextureView(holder.context), TextureView.SurfaceTextureListener,
     ViewTreeObserver.OnPreDrawListener, SharedPreferences.OnSharedPreferenceChangeListener {
-    private val prefs = StudioProfile.prefs(context)
+    private var prefs = StudioProfile.prefs(context)
     private val density = resources.displayMetrics.density
     private var gpu: StudioGpu? = null
     private var input: Surface? = null
@@ -105,10 +105,19 @@ internal class StudioTexture(
         }
     }
 
+    fun bindMode(next: SharedPreferences) {
+        if (prefs === next) return
+        prefs.unregisterOnSharedPreferenceChangeListener(this)
+        prefs = next
+        prefs.registerOnSharedPreferenceChangeListener(this)
+        updateControls(StudioProfile.controls(prefs, scope))
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         StudioProfile.visible.add(this)
-        prefs.registerOnSharedPreferenceChangeListener(this)
+        val active = StudioProfile.prefs(context)
+        if (prefs === active) prefs.registerOnSharedPreferenceChangeListener(this) else bindMode(active)
         viewTreeObserver.addOnPreDrawListener(this)
     }
 

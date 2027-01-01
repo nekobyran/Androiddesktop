@@ -126,7 +126,7 @@ class NekoAgentPanel(
         activeSession = { activeId }, emit = ::postEvent, update = ::sendState, notice = ::notice)
     private val actions = HegimiActionPlugins(context, workspace, contributions::enabled, ::sendState, this, browserFactory)
     private val officialPlugins = providers.plugins + HegimiWorkspacePlugins.plugins + HegimiActionPlugins.plugins + listOf(
-        Triple("official-composer", "输入框助手", "用当前模型优化提示词、编排计划和生成下一句草稿"),
+        Triple("official-composer", "输入框助手", "系统语音输入、优化提示词、编排计划和生成草稿"),
         Triple("official-system-prompt", "hegimi.md", "Androiddesktop 和 hegimi 的系统说明"),
         Triple(HegimiMemoryPlugin.ID, "项目记忆", "本地加密、筛选与召回用户偏好"),
         Triple("official-questions", "用户问答", "模型请求选择或补充信息，可取消"),
@@ -206,6 +206,10 @@ class NekoAgentPanel(
     private val portLock = Any()
     @Volatile private var messagePort: WebMessagePort? = null
     @Volatile private var portReady = false
+    private val voice = HegimiVoiceInput(context as androidx.activity.ComponentActivity, ::postEvent, ::canUseVoice)
+    private fun canUseVoice(): Boolean {
+        return isShown && windowVisibility == VISIBLE && portReady && contributions.enabled("official-composer")
+    }
     @Volatile private var pageReady = false
     private val pendingDrafts = java.util.ArrayDeque<Pair<String, String>>()
     private var pendingPluginManager = false
@@ -386,6 +390,7 @@ class NekoAgentPanel(
     }
 
     private fun closePort() {
+        voice.cancel()
         contributions.hideBrowser()
         val port = synchronized(portLock) {
             if (disposed) pluginHostReady.cancel(false)
@@ -533,6 +538,18 @@ class NekoAgentPanel(
                     startLinuxSetup()
                 } else notice("Linux 面板未启用", error = true)
             }
+            "composer-voice" -> if (message.optString("sessionId") == activeId &&
+                canUseVoice()) voice.toggle(activeId)
+            "composer-keyboard" -> if (message.optString("sessionId") == activeId &&
+                canUseVoice()) {
+                webView.requestFocus()
+                webView.post {
+                    if (!canUseVoice() || activeId != message.optString("sessionId")) return@post
+                    context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        ?.showSoftInput(webView, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+            "composer-voice-cancel" -> if (message.optString("sessionId") == activeId) voice.cancel()
             "composer-assist" -> if (activeId == message.optString("sessionId") && contributions.enabled("official-composer")) {
                 composerAssist(message)
             }
@@ -688,7 +705,11 @@ class NekoAgentPanel(
         if (disposed || !portReady) return
         runOnUi {
             liveSidebar.sync()
-            if (!contributions.enabled("official-composer")) cancelComposer()
+            if (contributions.enabled("official-composer")) voice.retain(activeId)
+            else {
+                voice.cancel()
+                cancelComposer()
+            }
             if (pendingReconnect != null && providers.permits(config.providerId, config.model)) {
                 val target = sessions.firstOrNull { it.id == pendingReconnect }
                 val pending = target?.unfinished
@@ -2874,13 +2895,20 @@ class NekoAgentPanel(
         if (portReady) sendState()
     }
 
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (!isVisible) voice.hide()
+    }
+
     override fun onDetachedFromWindow() {
+        voice.cancel()
         linuxEnvironment.removeSetupListener(linuxStateListener)
         super.onDetachedFromWindow()
     }
 
     /** 窗口真正关闭时由 MainActivity 调用；detach 只解绑监听，不销毁 WebView。 */
     fun dispose() {
+        voice.dispose()
         codexAgents.dispose()
         if (disposed) return
         sessions.forEach {
@@ -2956,7 +2984,7 @@ class NekoAgentPanel(
             "official-model-provider.js", "official-model-provider.css", "official-workbench.js", "official-goals.js",
             "official-chat-layout.js", "official-chat-layout.css", "official-projects.js", "official-add.js", "official-skills.js", "official-library.css", "official-composer-actions.css", "official-layout-metrics.js",
             "official-actions.js", "official-actions.css", "official-preferences.js", "official-preferences.css",
-            "official-model-controls.js", "official-permissions.js",
+            "official-model-controls.js", "official-voice.js", "official-permissions.js",
             "official-commands.js", "official-session-tools.js", "official-replies.js", "official-replies.css",
             "plugin-frame.html", "plugin-frame.js",
         ).associate { "/agent/$it" to "neko-agent/$it" } + mapOf(

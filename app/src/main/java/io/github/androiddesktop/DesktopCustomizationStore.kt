@@ -219,6 +219,7 @@ data class DesktopCustomization(
     val interfaceLanguage: DesktopLanguage = DesktopLanguage.Chinese,
     val androidLaunchStyle: AndroidAppLaunchStyle = AndroidAppLaunchStyle.Direct,
         val windowMode: DesktopWindowMode = DesktopWindowMode.Rules,
+    val launchMotion: LaunchMotion = LaunchMotion(),
     val windowOpenAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.Niri,
     val windowCloseAnimation: DesktopWindowTransitionStyle = DesktopWindowTransitionStyle.Niri,
     val windowRestoreAnimation: DesktopWindowRestoreStyle = DesktopWindowRestoreStyle.Genie,
@@ -390,12 +391,14 @@ data class DesktopCustomization(
     }
 }
 
-class DesktopCustomizationStore(context: Context) {
+class DesktopCustomizationStore private constructor(context: Context, private val profile: DesktopDisplayMode?) {
+    constructor(context: Context) : this(context, null)
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val global = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = if (profile == null) global else modePreferences(appContext, PREFS_NAME, profile)
 
     /** save() 写入显示模式；单纯 load() 会迁移默认项，但不会创建这个键。 */
-    internal fun hasSavedCustomization(): Boolean = prefs.contains(PREF_DESKTOP_DISPLAY_MODE)
+    internal fun hasSavedCustomization(): Boolean = global.contains(PREF_DESKTOP_DISPLAY_MODE)
 
     fun displayMode(): DesktopDisplayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode)
 
@@ -403,14 +406,20 @@ class DesktopCustomizationStore(context: Context) {
         enumValue(ENUM_PRIVILEGE_CHANNEL, PREF_PRIVILEGE_CHANNEL, DesktopCustomization.Default.privilegeChannel)
 
     internal fun interfaceLanguage(): DesktopLanguage {
-        val code = prefs.getString(PREF_INTERFACE_LANGUAGE, null)
+        val code = global.getString(PREF_INTERFACE_LANGUAGE, null)
         return DesktopLanguage.entries.firstOrNull { it.code == code } ?: DesktopCustomization.Default.interfaceLanguage
     }
 
     internal fun clockMode(): DesktopClockMode =
-        prefs.getString(PREF_CLOCK_FORMAT, null)?.let(DesktopClockMode::valueOf) ?: DesktopClockMode.System
+        (if (profile == null) modePreferences(appContext, PREFS_NAME, displayMode()) else prefs)
+            .getString(PREF_CLOCK_FORMAT, null)?.let(DesktopClockMode::valueOf) ?: DesktopClockMode.System
 
-    fun load(): DesktopCustomization {
+    fun load(): DesktopCustomization = load(displayMode())
+
+    internal fun load(mode: DesktopDisplayMode): DesktopCustomization =
+        DesktopCustomizationStore(appContext, mode).readProfile(mode)
+
+    private fun readProfile(mode: DesktopDisplayMode): DesktopCustomization {
         migrateLegacyWindowTransitions()
         migrateDockDefaults()
         val finderCornerRadius = normalizedInt(PREF_FINDER_CORNER_RADIUS, DesktopCustomization.Default.finderCornerRadiusDp, SETTING_FINDER_CORNER_RADIUS_DP)
@@ -418,7 +427,8 @@ class DesktopCustomizationStore(context: Context) {
         val finderSurface = surfaceStyleValue(PREF_FINDER_SURFACE_STYLE, DesktopCustomization.Default.finderSurfaceStyle)
         val oldFinderDefaults = finderCornerRadius == 24 && finderOpacity == 88 && finderSurface == DesktopSurfaceStyle.Gaussian
         return DesktopCustomization(
-        displayMode = enumValue(ENUM_DESKTOP_DISPLAY_MODE, PREF_DESKTOP_DISPLAY_MODE, DesktopCustomization.Default.displayMode),
+        displayMode = mode,
+        launchMotion = LaunchMotion.load(prefs),
         interfaceLanguage = interfaceLanguage(),
         androidLaunchStyle = enumValue(ENUM_ANDROID_LAUNCH_STYLE, PREF_ANDROID_LAUNCH_STYLE, DesktopCustomization.Default.androidLaunchStyle),
                 windowMode = enumValue(ENUM_WINDOW_MODE, PREF_WINDOW_MODE, DesktopCustomization.Default.windowMode),
@@ -453,9 +463,9 @@ class DesktopCustomizationStore(context: Context) {
                 prefs.getBoolean("surface_borders", borders),
                 prefs.getInt("surface_border_opacity", borderOpacity),
                 prefs.getInt("surface_background_opacity", backgroundOpacity).coerceIn(0, 100),
-                prefs.getBoolean("surface_blur_enabled", blurEnabled),
-                prefs.getBoolean("surface_wallpaper_only", wallpaperOnly),
-                prefs.getBoolean("surface_global_blur_all", globalBlurAll),
+                global.getBoolean("surface_blur_enabled", blurEnabled),
+                global.getBoolean("surface_wallpaper_only", wallpaperOnly),
+                global.getBoolean("surface_global_blur_all", globalBlurAll),
             )
         },
 
@@ -651,9 +661,24 @@ class DesktopCustomizationStore(context: Context) {
     }
 
     fun save(value: DesktopCustomization) {
-        prefs.edit()
+        DesktopCustomizationStore(appContext, value.displayMode).writeProfile(value)
+        global.edit()
+            .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(value.wallpaperUris))
+            .remove(LEGACY_PREF_WALLPAPER_URI)
+            .putBoolean("surface_blur_enabled", value.surfaces.blurEnabled)
+            .putBoolean("surface_wallpaper_only", value.surfaces.wallpaperOnly)
+            .putBoolean("surface_global_blur_all", value.surfaces.globalBlurAll)
             .putString(PREF_DESKTOP_DISPLAY_MODE, value.displayMode.name)
             .putString(PREF_INTERFACE_LANGUAGE, value.interfaceLanguage.code)
+            .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
+            .apply()
+    }
+
+    private fun writeProfile(value: DesktopCustomization) {
+        prefs.edit()
+            .also(value.launchMotion::save)
+            .putString(PREF_CLOCK_FORMAT, value.clockFormat.name)
+
             .putString(PREF_ANDROID_LAUNCH_STYLE, value.androidLaunchStyle.name)
                                                 .putString(PREF_WINDOW_MODE, value.windowMode.name)
             .putString(PREF_WINDOW_OPEN_ANIMATION, value.windowOpenAnimation.name)
@@ -668,7 +693,7 @@ class DesktopCustomizationStore(context: Context) {
             .putInt(PREF_UNFOCUSED_WINDOW_DELAY_SECONDS, value.unfocusedWindowDelaySeconds)
             .putInt(PREF_MINIMIZED_WINDOW_RELEASE_SECONDS, value.minimizedWindowReleaseSeconds)
                         .putString(PREF_WINDOW_ROUTE, value.windowRoute.name)
-            .putString(PREF_PRIVILEGE_CHANNEL, value.privilegeChannel.name)
+
             .putString(PREF_THEME_MODE, value.themeMode.name)
             .also { value.fonts.write(it) }
             .also { value.cursor.write(it) }
@@ -685,17 +710,12 @@ class DesktopCustomizationStore(context: Context) {
             .putBoolean("surface_borders", value.surfaces.borders)
             .putInt("surface_border_opacity", value.surfaces.borderOpacity)
             .putInt("surface_background_opacity", value.surfaces.backgroundOpacity)
-            .putBoolean("surface_blur_enabled", value.surfaces.blurEnabled)
-            .putBoolean("surface_wallpaper_only", value.surfaces.wallpaperOnly)
-            .putBoolean("surface_global_blur_all", value.surfaces.globalBlurAll)
 
             .putString(PREF_COLOR_SOURCE, value.colorSource.name)
             .putString(PREF_COLOR_SCHEME, value.colorScheme.id)
             .putInt(PREF_CUSTOM_COLOR_SEED, value.customColorSeedArgb)
             .putInt(PREF_WALLPAPER_COLOR_SEED, value.wallpaperColorSeedArgb)
             .putString(PREF_WALLPAPER_MODE, value.wallpaperMode.name)
-            .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(value.wallpaperUris))
-            .remove(LEGACY_PREF_WALLPAPER_URI)
             .putString(PREF_WALLPAPER_URL, value.wallpaperUrl)
 
             .putInt(PREF_WALLPAPER_REFRESH, value.wallpaperRefreshMinutes)
@@ -799,7 +819,7 @@ class DesktopCustomizationStore(context: Context) {
             .putString(PREF_ICON_THEME, value.iconTheme)
             .putBoolean(PREF_AUTO_HIDE_DOCK, value.autoHideDock)
             .putBoolean(PREF_DOUBLE_CLICK_OPEN, value.doubleClickOpen)
-            .putString(PREF_CLOCK_FORMAT, value.clockFormat.name)
+
             .putBoolean(PREF_WORKSPACE_GESTURES, value.workspaceGestures)
             .putBoolean(PREF_RESOURCE_SAMPLING, value.resourceSampling)
             .putBoolean(PREF_FOLLOW_WORKSPACE_MOVE, value.followWorkspaceMove)
@@ -830,8 +850,11 @@ class DesktopCustomizationStore(context: Context) {
     }
 
     fun reset(): DesktopCustomization {
-        WeatherPreferences(appContext).reset()
-        return DesktopCustomization.Default.also(::save)
+        val mode = displayMode()
+        eightbitlab.com.blurview.StudioProfile.prefs(appContext).edit().clear()
+            .putBoolean("mode_initialized", true).apply()
+        return DesktopCustomization.Default.copy(displayMode = mode, interfaceLanguage = interfaceLanguage(),
+            privilegeChannel = privilegeChannel()).also(::save)
     }
 
         private fun normalizedInt(key: String, fallback: Int, setting: Int): Int =
@@ -847,18 +870,18 @@ class DesktopCustomizationStore(context: Context) {
     }
 
     private fun wallpaperUrisValue(): List<String> {
-        val stored = prefs.getString(PREF_WALLPAPER_URIS, null)
-        if (stored != null) return decodeWallpaperUris(stored)
-
-        val legacy = prefs.getString(LEGACY_PREF_WALLPAPER_URI, null)?.trim().orEmpty()
-        val migrated = if (legacy.isEmpty()) emptyList() else listOf(legacy)
-        check(
-            prefs.edit()
-                .putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(migrated))
-                .remove(LEGACY_PREF_WALLPAPER_URI)
-                .commit()
-        ) { "Failed to migrate local wallpaper selection" }
-        return migrated
+        val stored = global.getString(PREF_WALLPAPER_URIS, null)
+        if (global.getBoolean("shared_gallery_migrated", false)) return stored?.let(::decodeWallpaperUris).orEmpty()
+        val images = linkedSetOf<String>()
+        for (source in listOf(global) + DesktopDisplayMode.entries.map {
+            appContext.getSharedPreferences("$PREFS_NAME.${it.name}", Context.MODE_PRIVATE)
+        }) {
+            source.getString(PREF_WALLPAPER_URIS, null)?.let { images.addAll(decodeWallpaperUris(it)) }
+            source.getString(LEGACY_PREF_WALLPAPER_URI, null)?.trim()?.takeIf(String::isNotEmpty)?.let(images::add)
+        }
+        global.edit().putString(PREF_WALLPAPER_URIS, encodeWallpaperUris(images.toList()))
+            .putBoolean("shared_gallery_migrated", true).apply()
+        return images.toList()
     }
 
         private fun decodeWallpaperUris(encoded: String): List<String> =
@@ -937,10 +960,11 @@ class DesktopCustomizationStore(context: Context) {
         return WallpaperScaleMode.parse(stored) ?: DesktopCustomization.Default.wallpaperScaleMode
     }
         private inline fun <reified T : Enum<T>> enumValue(setting: Int, key: String, fallback: T): T {
-        val stored = prefs.getString(key, fallback.name).orEmpty()
+        val source = if (key == PREF_PRIVILEGE_CHANNEL || key == PREF_DESKTOP_DISPLAY_MODE) global else prefs
+        val stored = source.getString(key, fallback.name).orEmpty()
         val normalized = enumValues<T>()[DesktopCoreNative.customizationEnumCurrentId(setting, stored)]
         if (stored != normalized.name) {
-            prefs.edit().putString(key, normalized.name).apply()
+            source.edit().putString(key, normalized.name).apply()
         }
         return normalized
     }

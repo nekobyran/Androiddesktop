@@ -1,3 +1,4 @@
+import { installVoice } from "./official-voice.js";
 export function installAdd({getDraft,submitTask,fill,notice,spawn,workspace,make,icon,button,send,showDialog,getState,openAction,pluginDestination,showPlugin,showCommands,pickFiles}) {
   const anchor=document.getElementById("quick-actions");
   const menu=make("div","add-menu");
@@ -93,6 +94,7 @@ export function installAdd({getDraft,submitTask,fill,notice,spawn,workspace,make
   const [goal, plan, tasks, polish, cluster, predict, resume] = bar.querySelectorAll("button");
   const input = document.getElementById("input");
   const form = input.form;
+  const voice = installVoice({ input, send, notice, getState });
   const panel = make("section", "ca-panel");
   const dialog = document.getElementById("dialog");
   panel.hidden = true;
@@ -590,6 +592,7 @@ export function installAdd({getDraft,submitTask,fill,notice,spawn,workspace,make
     goal.hidden=!enabled("official-goals");
     plan.hidden=!enabled("official-tool-access");
     plan.setAttribute("aria-pressed",String(state.actions.mode==="plan"));
+    voice.refresh(enabled("official-composer"));
     tasks.hidden=predict.hidden=polish.hidden=!enabled("official-composer");
     cluster.hidden=tasks.hidden || !enabled("official-codex-agents");
     const blocked=!!batch || !!state.busy || !!attached(session());
@@ -605,6 +608,7 @@ export function installAdd({getDraft,submitTask,fill,notice,spawn,workspace,make
     current?.refresh?.();
     if (!tasks.hidden && !bar.hidden) quotaChanged(state);
   }
+  refresh.voice = voice.receive;
   refresh.receive = event => {
     if (!pending || event.requestId!==pending.requestId || event.sessionId!==pending.sessionId) return;
     const request=pending;
