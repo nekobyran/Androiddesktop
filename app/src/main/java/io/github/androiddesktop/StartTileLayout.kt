@@ -21,6 +21,26 @@ internal class StartTileLayout(private val context: Context) {
     val pinned = context.desktopText("已固定")
     val all = context.desktopText("所有应用")
 
+    fun initialize(tiles: List<DesktopStartTile>) {
+        if (tiles.isEmpty() || prefs.getBoolean("initialized", false)) return
+        val edit = prefs.edit().putBoolean("initialized", true)
+        // A previous unpin still has an order entry, even after the last pin was removed.
+        if (prefs.all.keys.none { it.startsWith("group.") || it.startsWith("order.") }) {
+            val unique = tiles.distinctBy { it.app.packageName }
+            val first = unique.distinctBy { it.app.label }
+            val selected = (first + unique).distinctBy { it.app.instanceKey }.take(9)
+            selected.forEachIndexed { index, tile ->
+                val key = tile.app.instanceKey
+                edit.putString("group.$key", "").putLong("order.$key", index.toLong())
+                if ((index == 0 || index == 6) && !prefs.contains("size.$key")) {
+                    edit.putInt("size.$key", StartTileSize.Wide.ordinal)
+                }
+            }
+            edit.putLong("clock", selected.size.toLong())
+        }
+        edit.apply()
+    }
+
     fun size(key: String): StartTileSize =
         StartTileSize.entries[prefs.getInt("size.$key", StartTileSize.Medium.ordinal)]
 
@@ -87,19 +107,22 @@ internal class StartTileLayout(private val context: Context) {
                     }
                 }.show()
         }
-        KotlinDesignActionMenu.show(anchor, listOf(
+        val items = mutableListOf(
             Item(1, context.desktopText(if (fixed) "取消固定" else "固定到开始菜单"), iconRes = R.drawable.ic_pin_24) {
                 move(key, if (fixed) all else pinned, false)
                 changed()
             },
-            Item(2, context.desktopText("调整大小"), iconRes = R.drawable.ic_view_grid_24, children = sizes),
-            Item(3, context.desktopText("移到分组"), iconRes = R.drawable.ic_folder_24, children = destinations),
-            Item(4, context.desktopText("移到组首"), iconRes = R.drawable.ic_arrow_up_24) {
+            Item(3, context.desktopText(if (fixed) "移到分组" else "固定到分组"), iconRes = R.drawable.ic_folder_24, children = destinations),
+        )
+        if (fixed) {
+            items += Item(2, context.desktopText("调整大小"), iconRes = R.drawable.ic_view_grid_24, children = sizes)
+            items += Item(4, context.desktopText("移到组首"), iconRes = R.drawable.ic_arrow_up_24) {
                 move(key, group, true)
                 changed()
-            },
-            Item(5, context.desktopText("磁贴图片"), iconRes = R.drawable.ic_wallpaper_24, onInvoke = image),
-        ), android.view.Gravity.CENTER)
+            }
+            items += Item(5, context.desktopText("磁贴图片"), iconRes = R.drawable.ic_wallpaper_24, onInvoke = image)
+        }
+        KotlinDesignActionMenu.show(anchor, items, android.view.Gravity.CENTER)
     }
 }
 

@@ -100,7 +100,7 @@ class StageActivity : AppCompatActivity() {
                 }
             }
         })
-        restore()
+        restore(savedInstanceState)
     }
 
     private fun refreshAppearance() {
@@ -123,22 +123,62 @@ class StageActivity : AppCompatActivity() {
         controls.refresh()
     }
 
-    private fun restore() {
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        save()
+        val displays = Bundle()
+        for (pane in panes) {
+            val info = pane.session.retainedSurface() ?: continue
+            displays.putBundle(pane.app.instanceKey, Bundle().apply {
+                putInt("display", info.displayId)
+                putLong("instance", info.instanceNanos)
+                putBoolean("portrait", pane.session.portraitOnLaunch)
+            })
+        }
+        outState.putInt("stage.pid", android.os.Process.myPid())
+        outState.putBundle("stage.displays", displays)
+    }
+
+    private fun restore(state: Bundle?) {
+        val displays = state?.takeIf { it.getInt("stage.pid") != android.os.Process.myPid() }
+            ?.getBundle("stage.displays")
+        val handles = displays?.let { data ->
+            data.keySet().associateWith { checkNotNull(data.getBundle(it)) }
+        }.orEmpty()
+        if (handles.isNotEmpty()) PrivilegedCoreClient.reserveSurfaces(handles.values.map {
+            "${it.getInt("display")}:${it.getLong("instance")}"
+        })
         val saved = prefs.getString("apps", "").orEmpty().split('|').filter(String::isNotBlank)
         val selected = prefs.getInt("focus", 0)
         CoreIoDispatcher.execute {
             val snapshot = repository.loadCached()
-            val catalog = (if (saved.isNotEmpty() && snapshot.apps.isEmpty())
+            val catalog = (if (saved.any { key -> snapshot.apps.none { it.instanceKey == key } })
                 repository.reconcileAll(snapshot.records).apps else snapshot.apps).associateBy { it.instanceKey }
             val apps = saved.mapNotNull { catalog[it] }
+            val owned = if (handles.isEmpty()) emptyMap()
+                else PrivilegedCoreClient(applicationContext).retainedSurfaces().orEmpty()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (panes.isEmpty()) apps.forEach { add(it, refresh = false) }
+                val selectedKey = focused?.app?.instanceKey ?: saved.getOrNull(selected)
+                for (app in apps) {
+                    if (panes.any { it.app.instanceKey == app.instanceKey }) continue
+                    val restored = handles[app.instanceKey]?.let { row ->
+                        owned[row.getInt("display")]?.takeIf {
+                            it.info.instanceNanos == row.getLong("instance") &&
+                                it.pkg == app.packageName && it.user == app.userId
+                        }?.let { RestoredSurface(it.info, row.getBoolean("portrait"), null) }
+                    }
+                    add(app, refresh = false, restored = restored)
+                }
                 board.restoreState(panes.map { it.app.instanceKey }, prefs.getString("viewport", null))
                 val pinned = prefs.getStringSet("pinned", emptySet()).orEmpty()
                 panes.forEach { it.pinned = it.app.instanceKey in pinned }
                 restoring = false
-                focus = selected.coerceIn(0, maxOf(0, panes.lastIndex))
+                focus = panes.indexOfFirst { it.app.instanceKey == selectedKey }.coerceAtLeast(0)
+                if (focus >= board.mode.limit) {
+                    java.util.Collections.swap(panes, focus, board.mode.limit - 1)
+                    focus = board.mode.limit - 1
+                }
                 scene.doOnLayout {
                     arrange(false)
                     controls.refresh()
@@ -157,7 +197,7 @@ class StageActivity : AppCompatActivity() {
             .putInt("focus", focus).apply()
     }
 
-    internal fun add(app: DesktopApp, refresh: Boolean = true) {
+    internal fun add(app: DesktopApp, refresh: Boolean = true, restored: RestoredSurface? = null) {
         val existing = panes.indexOfFirst { it.app.instanceKey == app.instanceKey }
         if (existing >= 0) {
             choose(existing)
@@ -168,6 +208,8 @@ class StageActivity : AppCompatActivity() {
             return
         }
         val pane = StagePane(this, app, GlobalUiScale.profile(base, DesktopDisplayMode.Android))
+        pane.visibility = View.INVISIBLE
+        if (restored != null) pane.session.adoptSurface(restored.info, restored.portrait)
         panes.add(pane)
         scene.addView(pane, FrameLayout.LayoutParams(1, 1))
         if (refresh) {
@@ -250,7 +292,6 @@ class StageActivity : AppCompatActivity() {
                 pane.motion.stop()
                 return@forEachIndexed
             }
-            pane.visibility = View.VISIBLE
             val side = when (mode) {
                 StageMode.Stage -> !board.sameGroup(pane.app.instanceKey, focused?.app?.instanceKey.orEmpty())
                 StageMode.Classic, StageMode.Panorama -> i != focus
@@ -261,8 +302,13 @@ class StageActivity : AppCompatActivity() {
             val tilted = mode == StageMode.Stage && side
             pane.motion.place(target, if (tilted && horizontalRail) 34f else 0f,
                 if (tilted && !horizontalRail) 28f else 0f, play, interactive)
+            pane.visibility = View.VISIBLE
         }
         if (!interactive) {
+            if (mode == StageMode.Stage && board.isFreeGroup(focused?.app?.instanceKey.orEmpty())) {
+                panes.filter { board.sameGroup(it.app.instanceKey, focused?.app?.instanceKey.orEmpty()) }
+                    .sortedBy { board.freeGroupOrder(it.app.instanceKey) }.forEach { it.bringToFront() }
+            }
             focused?.bringToFront()
             panes.filter { it.pinned && mode == StageMode.Desktop }.forEach { it.bringToFront() }
             scene.updateDividers(frames)
@@ -292,8 +338,10 @@ class StageActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val profile = GlobalUiScale.profile(base, DesktopDisplayMode.Android)
+        panes.forEach { it.session.updateDisplayProfile(profile.densityDpi, profile.fontScale) }
         controls.refresh()
-        scene.post { arrange(false) }
+        scene.doOnLayout { arrange(false) }
     }
 
     override fun onDestroy() {

@@ -1,4 +1,10 @@
 {
+  "后台文件索引": "Background file index",
+  "底栏搜索应用和文件。只索引可访问的文件名，不读取内容。关闭后清空索引，改用实时搜索。": "Search apps and files from the taskbar. Only accessible names are indexed, never contents. Turning this off clears the index and uses live search.",
+  "搜索应用和文件": "Search apps and files",
+  "没有匹配的文件": "No matching files",
+  "正在搜索…": "Searching…",
+  "搜索失败": "Search failed",
   "三段式底栏与磁贴开始菜单": "Three-section taskbar and tiled Start menu",
   "用三段底栏替换 Dock。左侧系统入口，中间运行应用，右侧系统托盘。点开始显示磁贴。": "Replace the Dock with system controls, running apps and the system tray. Select Start to see tiles.",
   "三段式底栏使用磁贴开始菜单。长按磁贴可调整大小、固定或分组。": "The three-section taskbar uses tiles in Start. Hold a tile to resize, pin or group it.",

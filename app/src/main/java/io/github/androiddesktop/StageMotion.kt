@@ -19,6 +19,7 @@ internal class StageMotion(private val view: View) : Choreographer.FrameCallback
         }
 
         fun advance(dt: Double, decay: Double): Boolean {
+            if (value == target && velocity == 0.0) return false
             val error = value - target
             val temp = (velocity + 26 * error) * dt
             value = target + (error + temp) * decay
@@ -38,6 +39,12 @@ internal class StageMotion(private val view: View) : Choreographer.FrameCallback
     private var initialized = false
     private var bufferWidth = 1
     private var bufferHeight = 1
+
+    init {
+        view.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (initialized && (r - l != oldR - oldL || b - t != oldB - oldT)) draw()
+        }
+    }
 
     fun place(rect: Rect, tiltX: Float, tiltY: Float, animate: Boolean, interactive: Boolean) {
         val x = rect.left.toDouble()
@@ -70,7 +77,7 @@ internal class StageMotion(private val view: View) : Choreographer.FrameCallback
             draw()
         } else if (!running) {
             running = true
-            last = System.nanoTime()
+            last = 0L
             draw()
             clock.postFrameCallback(this)
         }
@@ -86,7 +93,7 @@ internal class StageMotion(private val view: View) : Choreographer.FrameCallback
     }
 
     override fun doFrame(frameTimeNanos: Long) {
-        val dt = ((frameTimeNanos - last) / 1e9).coerceIn(0.0, 0.05)
+        val dt = if (last == 0L) 0.0 else ((frameTimeNanos - last) / 1e9).coerceIn(0.0, 0.05)
         last = frameTimeNanos
         val decay = exp(-26 * dt)
         var moving = false
@@ -99,8 +106,11 @@ internal class StageMotion(private val view: View) : Choreographer.FrameCallback
     private fun draw() {
         view.translationX = axes[0].value.toFloat()
         view.translationY = axes[1].value.toFloat()
-        view.scaleX = (axes[2].value / bufferWidth).toFloat()
-        view.scaleY = (axes[3].value / bufferHeight).toFloat()
+        // A requested layout may still be one traversal ahead of the attached surface.
+        val width = view.width.takeIf { it > 1 } ?: bufferWidth
+        val height = view.height.takeIf { it > 1 } ?: bufferHeight
+        view.scaleX = (axes[2].value / width).toFloat()
+        view.scaleY = (axes[3].value / height).toFloat()
         view.rotationX = axes[4].value.toFloat()
         view.rotationY = axes[5].value.toFloat()
     }

@@ -27,7 +27,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import io.github.androiddesktop.MainActivity.ResizableLauncherLayout
-import io.github.androiddesktop.MainActivity.StartMenuScrollView
 
 private const val START_MENU_TILE_WIDTH_DP = 356
 private const val START_MENU_TWO_GROUPS_WIDTH_DP = 696
@@ -42,6 +41,7 @@ internal class DesktopActivityBarsState {
     lateinit var scaleValueView: TextView
     var bottomBarIdentitySignature: List<String> = emptyList()
     var startMenuBody: LinearLayout? = null
+    var startSurface: DesktopStartSurface? = null
     var startMenuAppsSignature: String = ""
     val isScaleValueViewInitialized get() = ::scaleValueView.isInitialized
 }
@@ -333,6 +333,7 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
                 hideDockWindowPreview()
                 startMenuPanel?.visibility = View.GONE
                 clearStartMenuBackdrop()
+                barsState.startSurface?.reset()
                 scheduleStartMenuTileRefresh(false)
                 dockIdleHideToken += 1
                 desktopChromeViews().forEach { view ->
@@ -437,6 +438,10 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
             setPadding(scaled(4), scaled(3), scaled(4), scaled(3))
         }
         systemGroup.addView(taskbarButton(hostActivity.desktopText("开始"), vertical, scale, R.drawable.ic_material_apps_24) { toggleStartMenu() })
+        systemGroup.addView(taskbarButton(hostActivity.desktopText("搜索应用和文件"), vertical, scale, R.drawable.ic_search_24) {
+            if (startMenuPanel?.visibility != View.VISIBLE) toggleStartMenu(true)
+            barsState.startSurface?.search()
+        })
         systemGroup.addView(taskbarButton(hostActivity.desktopText("启动台"), vertical, scale, R.drawable.ic_launchpad_apps_24) { toggleLauncher() })
         systemGroup.addView(taskbarButton(hostActivity.desktopText("设置"), vertical, scale, R.drawable.ic_settings_24) { anchor -> openAppFromChrome(settingsApp(), anchor) })
         bottomBarSystemGroup = systemGroup
@@ -476,7 +481,7 @@ internal fun MainActivity.DesktopHost.buildBottomBar(): View {
 
         val style = customization.bottomBarSurfaceStyle
         val effects = customization.surfaces
-        val blurEnabled = effects.blurEnabled && style.blurred
+        val blurEnabled = effects.blurEnabled && effects.globalBlurAll && style.blurred
         val requestedAlpha = effects.alpha(customization.bottomBarOpacityPercent)
         val surfaceColor = when (style) {
             DesktopSurfaceStyle.Gaussian -> ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, (requestedAlpha * 0.58f).toInt().coerceIn(0, 255))
@@ -769,54 +774,13 @@ private fun MainActivity.DesktopHost.showBottomBarWindowsMenu(anchor: View, ids:
 
 internal fun MainActivity.DesktopHost.buildStartMenuPanel(): View {
     with(hostActivity) {
-        val panel = ResizableLauncherLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            alpha = 0f
-            setPadding(dp(16), dp(14), dp(16), dp(16))
-            elevation = dp(Material3Tokens.ElevationLevel5Dp).toFloat()
-            background = Material3Tokens.surface(
-                ColorUtils.setAlphaComponent(Material3Tokens.SurfaceContainerHigh, 238),
-                dp(20),
-                ColorUtils.setAlphaComponent(Material3Tokens.OutlineVariant, 116),
-                1,
-            )
-            isClickable = true
-        }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        content.addView(text(hostActivity.desktopText("开始"), 19f, bold = true, color = Material3Tokens.OnSurface))
-        content.addView(text(
-            if (customization.effectiveStartMenuStyle == DesktopStartMenuStyle.Windows11) hostActivity.desktopText("固定的应用") else hostActivity.desktopText("磁贴"),
-            10.5f,
-            color = Material3Tokens.OnSurfaceVariant,
-        ).apply { setPadding(0, dp(2), 0, dp(10)) })
-
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        barsState.startMenuBody = body
+        val panel = DesktopStartSurface(this@buildStartMenuPanel)
+        barsState.startSurface = panel
+        barsState.startMenuBody = panel.body
         barsState.startMenuAppsSignature = ""
         startMenuTiles = null
         startMenuTileSignature = ""
-        content.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         refreshStartMenuTiles(animate = false)
-
-        // 窄屏可滚：磁贴/固定应用超出可用高度时在菜单内部滚动，面板本身不越界。
-        val scroll = StartMenuScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            clipToPadding = false
-            maxHeightPx = startMenuContentMaxHeightPx()
-            setOnScrollChangeListener { _, _, _, _, _ -> startMenuTiles?.refreshVisibleImages() }
-            addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         applyStartMenuBounds(panel)
         return panel
     }
@@ -825,19 +789,7 @@ internal fun MainActivity.DesktopHost.buildStartMenuPanel(): View {
 internal fun MainActivity.DesktopHost.applyStartMenuBounds(panel: View) {
     with(hostActivity) {
         val params = startMenuLayoutParams()
-        val inset = if (customization.effectiveStartMenuStyle == DesktopStartMenuStyle.Tiles) 24 else 16
-        val horizontal = dp(inset).coerceAtMost(((params.width - dp(48)) / 2).coerceAtLeast(0))
-        val screen = rootLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val gap = dp((56 * customization.bottomBarSizePercent / 100f).toInt() + 10)
-        val topReserve = if (customization.finderEnabled) topBarContentHeightPx() + dp(4) else 0
-        val usableHeight = (screen - gap - topReserve - desktopSafeInsets.top - desktopSafeInsets.bottom).coerceAtLeast(1)
-        val topPadding = dp(14).coerceAtMost((usableHeight - 1) / 2)
-        val bottomPadding = dp(16).coerceAtMost(usableHeight - 1 - topPadding)
-        if (panel.paddingLeft != horizontal || panel.paddingRight != horizontal ||
-            panel.paddingTop != topPadding || panel.paddingBottom != bottomPadding) {
-            panel.setPadding(horizontal, topPadding, horizontal, bottomPadding)
-        }
-        ((panel as? ViewGroup)?.getChildAt(0) as? StartMenuScrollView)?.maxHeightPx = startMenuContentMaxHeightPx()
+        params.height = minOf(dp(680), startMenuContentMaxHeightPx())
         panel.layoutParams = params
     }
 }
@@ -911,12 +863,13 @@ private fun MainActivity.DesktopHost.startMenuApps(): List<DesktopApp> = with(ho
                 !app.packageName.startsWith(internalToolPackagePrefix) &&
                 !isHostedToolApp(app)
         }
-        .distinctBy { it.packageName }
+        .distinctBy { it.instanceKey }
 }
 
 private fun MainActivity.DesktopHost.rebuildStartMenuBody(apps: List<DesktopApp>) {
     with(hostActivity) {
         val body = barsState.startMenuBody ?: return
+        barsState.startSurface?.bind(apps)
         body.removeAllViews()
         startMenuTiles = null
         startMenuTileSignature = ""
@@ -936,7 +889,10 @@ private fun MainActivity.DesktopHost.rebuildStartMenuBody(apps: List<DesktopApp>
                         imageStore = startTileImages,
                         onChooseImage = ::chooseStartTileImage,
                         onBeforeZoom = { toggleStartMenu(false) },
-                        onTileClick = { tile, anchor -> openAppFromChrome(tile.app, anchor) },
+                        onTileClick = { tile, anchor ->
+                            toggleStartMenu(false)
+                            openAppFromChrome(tile.app, anchor)
+                        },
                     )
                 }
                 startMenuTiles = board
@@ -1041,9 +997,9 @@ private fun MainActivity.DesktopHost.startMenuLayoutParams(): FrameLayout.Layout
     with(hostActivity) {
         val preferred = dp(
             if (customization.effectiveStartMenuStyle == DesktopStartMenuStyle.Tiles) {
-                if (startMenuTiles?.hasMultipleGroups == true) START_MENU_TWO_GROUPS_WIDTH_DP else START_MENU_TILE_WIDTH_DP
+                if (startMenuTiles?.hasMultipleGroups == true) 328 + START_MENU_TWO_GROUPS_WIDTH_DP else 328 + START_MENU_TILE_WIDTH_DP
             } else {
-                START_MENU_PINNED_WIDTH_DP
+                328 + START_MENU_PINNED_WIDTH_DP
             },
         )
         val hostWidth = rootLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
@@ -1126,7 +1082,7 @@ internal fun MainActivity.DesktopHost.toggleStartMenu(show: Boolean? = null) {
                 panel.translationY = 0f
                 panel.scaleX = 1f
                 panel.scaleY = 1f
-                val backdrop = installStartMenuBackdrop(panel)
+                val backdrop = if (panel is DesktopStartSurface) null else installStartMenuBackdrop(panel)
                 if (AppMotion.reducedMotion(this)) {
                     panel.alpha = 1f
                     backdrop?.alpha = 1f
@@ -1141,6 +1097,7 @@ internal fun MainActivity.DesktopHost.toggleStartMenu(show: Boolean? = null) {
                 scheduleStartMenuTileRefresh(true)
                 panel.bringToFront()
             } else if (panel.visibility == View.VISIBLE) {
+                barsState.startSurface?.reset()
                 scheduleStartMenuTileRefresh(false)
                 panel.animate().cancel()
                 if (AppMotion.reducedMotion(this)) {

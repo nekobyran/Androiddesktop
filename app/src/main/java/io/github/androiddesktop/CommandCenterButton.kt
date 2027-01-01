@@ -39,7 +39,8 @@ internal class CommandCenterButton(
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var edge: Shader? = null
     private val tint = Material3Tokens.SurfaceContainerHigh
-    private val frosted = ColorUtils.setAlphaComponent(tint, config.surfaces.alpha(70))
+    private val frosted = ColorUtils.setAlphaComponent(tint, if (config.surfaces.blurEnabled && config.surfaces.globalBlurAll)
+        config.surfaces.alpha(config.bottomBarOpacityPercent.coerceAtMost(70)) else config.surfaces.alpha())
     private val active = Material3Tokens.SurfaceContainerHighest
     private val glass = CroppedBlurView(context)
 
@@ -54,7 +55,7 @@ internal class CommandCenterButton(
                 }
             }
             clipToOutline = true
-            if (config.surfaces.blurEnabled) {
+            if (config.surfaces.blurEnabled && config.surfaces.globalBlurAll) {
                 val blur = 20 * unit
                 setupWith(target, 1f, false).setOverlayColor(Color.TRANSPARENT)
                     .setBlurRadius(if (android.os.Build.VERSION.SDK_INT < 31) minOf(25f, blur) else blur)
@@ -101,9 +102,9 @@ internal class CommandCenterButton(
         val state = drawableState
         val hovered = android.R.attr.state_hovered in state
         paint.color = when {
-            android.R.attr.state_pressed in state || (isSelected && hovered) -> ColorUtils.setAlphaComponent(active, 204)
+            android.R.attr.state_pressed in state || (isSelected && hovered) -> ColorUtils.setAlphaComponent(active, 184)
             hovered -> ColorUtils.setAlphaComponent(active, 128)
-            isSelected -> ColorUtils.setAlphaComponent(active, 222)
+            isSelected -> ColorUtils.setAlphaComponent(active, 164)
             else -> frosted
         }
         canvas.drawRoundRect(bounds, radius, radius, paint)

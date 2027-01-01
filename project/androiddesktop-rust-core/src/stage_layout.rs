@@ -438,14 +438,17 @@ fn group_layout(
     scroll: i32,
     groups: &[i32],
     split: &[f32],
+    axes: Option<&[i32]>,
+    placements: Option<&[f32]>,
 ) -> Vec<i32> {
+    let output_size = groups.len() * if placements.is_some() { 8 } else { 4 };
     let mut scene = Scene {
         w: width as f32,
         h: height as f32,
         density,
         focus: 0,
         scroll: scroll as f32,
-        bounds: vec![0; groups.len() * 4],
+        bounds: vec![0; output_size],
     };
     if groups.is_empty() || width <= 0 || height <= 0 {
         return scene.bounds;
@@ -465,11 +468,10 @@ fn group_layout(
     }
     scene.bounds.truncate(cards.len() * 4);
     scene.stage();
-    let frames = std::mem::replace(&mut scene.bounds, vec![0; groups.len() * 4]);
+    let frames = std::mem::replace(&mut scene.bounds, vec![0; output_size]);
     let reference = &frames[scene.focus * 4..scene.focus * 4 + 4];
     let rw = (reference[2] - reference[0]) as f32;
     let rh = (reference[3] - reference[1]) as f32;
-    let horizontal = width >= height;
     for (members, frame) in cards.iter().zip(frames.chunks_exact(4)) {
         let n = members.len().min(4);
         if n == 1 {
@@ -482,31 +484,64 @@ fn group_layout(
         }
         let w = (frame[2] - frame[0]) as f32;
         let h = (frame[3] - frame[1]) as f32;
+        if let Some(poses) = placements {
+            if poses[members[0] * 4 + 2] > 0.0 {
+                // StagePane owns the caption. Return the outer WindowPlacement
+                // and the original card, never the union of overlapping windows.
+                for &app in members.iter().take(n) {
+                    let p = &poses[app * 4..app * 4 + 4];
+                    let left = frame[0] as f32 + p[0] * w;
+                    let top = frame[1] as f32 + p[1] * h;
+                    scene.put(app, [left, top, left + p[2] * w, top + p[3] * h]);
+                    let offset = (groups.len() + app) * 4;
+                    scene.bounds[offset..offset + 4].copy_from_slice(frame);
+                }
+                continue;
+            }
+        }
         let scale = (w / rw).min(h / rh);
         let x = frame[0] as f32 + (w - rw * scale) * 0.5;
         let y = frame[1] as f32 + (h - rh * scale) * 0.5;
+        let horizontal = match axes.and_then(|a| a.get(members[0])).copied() {
+            Some(1) => true,
+            Some(2) => false,
+            _ => width >= height,
+        };
         let length = if horizontal { rw } else { rh };
         let rest = (n - 1) as f32;
         let gap = scene.dp(4.0).min(((length - n as f32) / rest).max(0.0));
         let available = length - gap * rest;
-        let first = split
-            .get(members[0])
-            .copied()
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.2, 0.8))
-            .unwrap_or(1.0 / n as f32);
+        let mut shares = [0.0; 4];
+        if axes.is_some() {
+            // SplitWeights.validate normalizes by member identity, never card order.
+            // A viewport can display only a subset of the persisted group.
+            let mut total = 0.0;
+            for (index, &app) in members.iter().take(n).enumerate() {
+                shares[index] = split
+                    .get(app)
+                    .copied()
+                    .filter(|w| w.is_finite() && *w > 0.0)
+                    .unwrap_or(1.0);
+                total += shares[index];
+            }
+            for weight in &mut shares[..n] {
+                *weight /= total;
+            }
+        } else {
+            let first = split
+                .get(members[0])
+                .copied()
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.2, 0.8))
+                .unwrap_or(1.0 / n as f32);
+            shares[0] = first;
+            shares[1..n].fill((1.0 - first) / rest);
+        }
+        let mut before = 0.0;
         for (index, &app) in members.iter().take(n).enumerate() {
-            let weight = if index == 0 {
-                first
-            } else {
-                (1.0 - first) / rest
-            };
-            let start = if index == 0 {
-                0.0
-            } else {
-                available * (first + (index - 1) as f32 * (1.0 - first) / rest) + gap * index as f32
-            };
-            let end = start + available * weight;
+            let start = available * before + gap * index as f32;
+            let end = start + available * shares[index];
+            before += shares[index];
             scene.put(
                 app,
                 if horizontal {
@@ -522,7 +557,7 @@ fn group_layout(
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_androiddesktop_StageGeometry_groupLayout(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _: JClass,
     width: i32,
     height: i32,
@@ -532,13 +567,107 @@ pub extern "system" fn Java_io_github_androiddesktop_StageGeometry_groupLayout(
     groups: JIntArray,
     split: JFloatArray,
 ) -> jintArray {
+    group_layout_jni(
+        env, width, height, density, focus, scroll, groups, split, None, None,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_StageGeometry_weightedGroupLayout(
+    env: JNIEnv,
+    _: JClass,
+    width: i32,
+    height: i32,
+    density: f32,
+    focus: i32,
+    scroll: i32,
+    groups: JIntArray,
+    weights: JFloatArray,
+    axes: JIntArray,
+) -> jintArray {
+    group_layout_jni(
+        env,
+        width,
+        height,
+        density,
+        focus,
+        scroll,
+        groups,
+        weights,
+        Some(axes),
+        None,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_StageGeometry_freeGroupLayout(
+    env: JNIEnv,
+    _: JClass,
+    width: i32,
+    height: i32,
+    density: f32,
+    focus: i32,
+    scroll: i32,
+    groups: JIntArray,
+    weights: JFloatArray,
+    axes: JIntArray,
+    placements: JFloatArray,
+) -> jintArray {
+    group_layout_jni(
+        env,
+        width,
+        height,
+        density,
+        focus,
+        scroll,
+        groups,
+        weights,
+        Some(axes),
+        Some(placements),
+    )
+}
+
+fn group_layout_jni(
+    mut env: JNIEnv,
+    width: i32,
+    height: i32,
+    density: f32,
+    focus: i32,
+    scroll: i32,
+    groups: JIntArray,
+    split: JFloatArray,
+    axes: Option<JIntArray>,
+    placements: Option<JFloatArray>,
+) -> jintArray {
     let result = env.get_array_length(&groups).and_then(|len| {
         let mut ids = vec![0; len as usize];
         let mut weights = vec![0.0; env.get_array_length(&split)? as usize];
         env.get_int_array_region(&groups, 0, &mut ids)?;
         env.get_float_array_region(&split, 0, &mut weights)?;
+        let directions = if let Some(array) = axes {
+            let mut directions = vec![0; len as usize];
+            env.get_int_array_region(&array, 0, &mut directions)?;
+            Some(directions)
+        } else {
+            None
+        };
+        let poses = if let Some(array) = placements {
+            let mut data = vec![0.0; len as usize * 4];
+            env.get_float_array_region(&array, 0, &mut data)?;
+            Some(data)
+        } else {
+            None
+        };
         Ok(group_layout(
-            width, height, density, focus, scroll, &ids, &weights,
+            width,
+            height,
+            density,
+            focus,
+            scroll,
+            &ids,
+            &weights,
+            directions.as_deref(),
+            poses.as_deref(),
         ))
     });
     match result {

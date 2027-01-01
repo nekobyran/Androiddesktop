@@ -2453,6 +2453,11 @@ class DesktopSettingsPanel(
     }
 
     private fun buildStartMenuSettings(parent: LinearLayout) = with(parent) {
+        val indexPrefs = context.getSharedPreferences("androiddesktop.customization.v1", Context.MODE_PRIVATE)
+        addView(toggleRow(ui("后台文件索引"), ui("底栏搜索应用和文件。只索引可访问的文件名，不读取内容。关闭后清空索引，改用实时搜索。"),
+            indexPrefs.getBoolean("file_index_enabled", true), default = true) { enabled ->
+            indexPrefs.edit().putBoolean("file_index_enabled", enabled).apply()
+        })
         if (state.bottomBarLayoutStyle == DesktopBottomBarLayoutStyle.TripleIsland) {
             addView(infoRow(ui("磁贴"), ui("三段式底栏使用磁贴开始菜单。长按磁贴可调整大小、固定或分组。")))
         } else {

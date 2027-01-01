@@ -785,6 +785,8 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         startMenuTileNotifyRunnable?.let { startMenuPanel?.removeCallbacks(it) }
         startMenuTileNotifyRunnable = null
         startMenuPanel = null
+        barsState.startSurface = null
+        barsState.startMenuBody = null
         startMenuTiles = null
         startMenuTileSignature = ""
         finderClockView = null

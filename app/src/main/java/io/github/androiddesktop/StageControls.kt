@@ -16,6 +16,8 @@ import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.widget.doAfterTextChanged
 import eightbitlab.com.blurview.CroppedBlurView
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal class StageControls(private val host: StageActivity, private val area: FrameLayout) {
     private val dp = host::dp
@@ -239,7 +241,23 @@ internal class StageControls(private val host: StageActivity, private val area: 
     fun windowMenu(pane: StagePane) {
         val menu = list(pane.app.label)
         if (host.board.mode == StageMode.Stage) {
-            if (host.board.grouped(pane.app.instanceKey)) {
+            val id = pane.app.instanceKey
+            if (host.board.grouped(id)) {
+                val free = host.board.isFreeGroup(id)
+                row(menu, if (free) "恢复组内分屏" else "自由组合", R.drawable.ic_dashboard_24) {
+                    val members = host.panes.filter { host.board.sameGroup(id, it.app.instanceKey) }
+                    host.board.toggleFreeGroup(members.map { it.app.instanceKey }, members.map { it.bounds })
+                    host.arrange()
+                    host.save()
+                }
+                if (!free) {
+                    val vertical = host.board.groupVertical(id, host.scene.width, host.scene.workHeight)
+                    row(menu, if (vertical) "切换为上下分屏" else "切换为左右分屏", R.drawable.ic_swap_24) {
+                        host.board.flipGroupAxis(id, host.scene.width, host.scene.workHeight)
+                        host.arrange()
+                        host.save()
+                    }
+                }
                 row(menu, "移出应用组", R.drawable.ic_swap_24) {
                     host.board.separate(pane.app.instanceKey)
                     host.choose(host.panes.indexOf(pane))
@@ -271,36 +289,129 @@ internal class StageControls(private val host: StageActivity, private val area: 
         row(menu, "关闭窗口", R.drawable.ic_close_24) { host.close(pane) }
     }
 
+    private data class Combination(
+        val mode: StageMode,
+        val keys: List<String>,
+        val template: Int = -1,
+        val viewport: String? = null,
+        val focus: String = keys.first(),
+        val pinned: Set<String> = emptySet(),
+        val maximized: String = "",
+    ) {
+        fun encode(): String = JSONObject()
+            .put("mode", mode.name)
+            .put("apps", JSONArray(keys))
+            .put("template", template)
+            .put("viewport", viewport)
+            .put("focus", focus)
+            .put("pinned", JSONArray(pinned))
+            .put("maximized", maximized)
+            .toString()
+
+        companion object {
+            fun decode(value: String): Combination {
+                if (!value.startsWith('{')) {
+                    // Earlier releases stored the mode ordinal followed by pipe-separated app identities.
+                    val mode = StageMode.entries[value.substringBefore(':').toInt()]
+                    return Combination(mode, value.substringAfter(':').split('|'))
+                }
+                val json = JSONObject(value)
+                fun strings(name: String): List<String> {
+                    val data = json.getJSONArray(name)
+                    return List(data.length()) { data.getString(it) }
+                }
+                return Combination(
+                    StageMode.valueOf(json.getString("mode")), strings("apps"),
+                    json.getInt("template"), json.getString("viewport"), json.getString("focus"),
+                    strings("pinned").toSet(), json.getString("maximized"),
+                )
+            }
+        }
+    }
+
+    private fun captureCombination(): Combination {
+        val keys = host.panes.map { it.app.instanceKey }
+        return Combination(
+            host.board.mode, keys, host.board.template, host.board.saveState(keys),
+            host.focused?.app?.instanceKey ?: keys.first(),
+            host.panes.filter { it.pinned }.mapTo(linkedSetOf()) { it.app.instanceKey },
+            host.maximized?.app?.instanceKey.orEmpty(),
+        )
+    }
+
+    private fun restoreCombination(group: Combination) {
+        loadApps { apps ->
+            val current = host.panes.associateBy { it.app.instanceKey }
+            val catalog = apps.associateBy { it.instanceKey }
+            val targets = group.keys.mapNotNull { current[it]?.app ?: catalog[it] }
+            if (targets.isEmpty()) {
+                DesktopFeedback.show(area, "组合中的应用均不可用")
+                return@loadApps
+            }
+            // Add first so closing the last old window never opens the empty-workspace picker.
+            host.maximized = null
+            targets.filterNot { it.instanceKey in current }.forEach { host.add(it, false) }
+            current.filterKeys { it !in group.keys }.values.forEach(host::close)
+            host.panes.sortBy { group.keys.indexOf(it.app.instanceKey) }
+            host.board.reset()
+            host.board.select(group.mode)
+            host.board.template = group.template
+            host.board.restoreState(host.panes.map { it.app.instanceKey }, group.viewport)
+            host.panes.forEach { it.pinned = it.app.instanceKey in group.pinned }
+            host.focus = host.panes.indexOfFirst { it.app.instanceKey == group.focus }.coerceAtLeast(0)
+            host.maximized = host.panes.firstOrNull { it.app.instanceKey == group.maximized }
+            // choose() with centering would reset the infinite camera and ribbon scroll.
+            host.choose(host.focus, center = false)
+            if (targets.size < group.keys.size) {
+                DesktopFeedback.show(area, "已跳过 ${group.keys.size - targets.size} 个不可用应用")
+            }
+        }
+    }
+
     private fun groups() {
         val menu = list("应用组合")
         val saved = host.prefs.getStringSet("groups", emptySet()).orEmpty()
         if (host.panes.isNotEmpty()) row(menu, "保存当前组合", R.drawable.ic_save_24) {
-            val group = host.board.mode.ordinal.toString() + ":" + host.panes.joinToString("|") { it.app.instanceKey }
+            val group = captureCombination().encode()
             host.prefs.edit().putStringSet("groups", saved + group).apply()
             groups()
         }
-        saved.forEach { group ->
-            val keys = group.substringAfter(':').split('|')
-            val mode = StageMode.entries[group.substringBefore(':').toInt()]
-            val names = keys.map { key -> allApps.find { it.instanceKey == key }?.label ?: key.substringBefore('@').substringAfterLast('.') }
-            row(menu, mode.title + " · " + names.joinToString("、"), R.drawable.ic_apps_24) {
-                loadApps { apps ->
-                    val targets = keys.mapNotNull { key -> apps.find { it.instanceKey == key } }
-                    if (targets.isEmpty()) return@loadApps
-                    host.panes.toList().filter { it.app.instanceKey !in keys }.forEach { host.close(it) }
-                    dismiss()
-                    targets.forEach { host.add(it, false) }
-                    host.panes.sortBy { keys.indexOf(it.app.instanceKey) }
-                    host.focus = 0
-                    host.changeMode(mode)
+        if (saved.isEmpty()) {
+            if (host.panes.isEmpty()) row(menu, "先添加应用", R.drawable.ic_add_24) { picker() }
+            return
+        }
+        val parent = overlay
+        loadApps { apps ->
+            if (overlay !== parent) return@loadApps
+            val catalog = (apps + host.panes.map { it.app }).associateBy { it.instanceKey }
+            saved.sorted().forEachIndexed { index, value ->
+                val group = Combination.decode(value)
+                val names = group.keys.joinToString("、") { id ->
+                    catalog[id]?.label ?: id.substringBefore('@').substringAfterLast('.')
                 }
-            }
-            row(menu, "删除组合", R.drawable.ic_delete_24) {
-                host.prefs.edit().putStringSet("groups", saved - group).apply()
-                groups()
+                val layout = if (group.mode == StageMode.Tiles)
+                    StageGeometry.presets.getOrNull(group.template) ?: "自动布局" else group.mode.title
+                val title = "${index + 1}. $layout · $names"
+                val line = LinearLayout(host).apply { gravity = Gravity.CENTER_VERTICAL }
+                val open = BuiltinMaterialActions.text(host).apply {
+                    text = title
+                    isAllCaps = false
+                    isSingleLine = false
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setIconResource(R.drawable.ic_apps_24)
+                    setOnClickListener {
+                        dismiss()
+                        restoreCombination(group)
+                    }
+                }
+                line.addView(open, LinearLayout.LayoutParams(0, -2, 1f))
+                action(line, R.drawable.ic_delete_24, "删除组合 $title", 48) {
+                    host.prefs.edit().putStringSet("groups", saved - value).apply()
+                    groups()
+                }
+                menu.addView(line, LinearLayout.LayoutParams(-1, -2))
             }
         }
-        if (host.panes.isEmpty() && saved.isEmpty()) row(menu, "先添加应用", R.drawable.ic_add_24) { picker() }
     }
 
     private fun loadApps(done: (List<DesktopApp>) -> Unit) {

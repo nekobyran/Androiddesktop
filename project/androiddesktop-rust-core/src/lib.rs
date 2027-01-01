@@ -19,6 +19,7 @@ pub use desktop_core_jni::*;
 mod desktop_identity_migration;
 mod dock_windows;
 mod editor_search;
+mod file_search;
 mod file_signature;
 mod hegimi_actions;
 mod hegimi_memory;

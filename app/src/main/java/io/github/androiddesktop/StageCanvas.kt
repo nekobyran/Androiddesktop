@@ -56,7 +56,7 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                 host.focused?.app?.instanceKey.orEmpty()) } == true && maxOf(dx, dy) > slop
             StageMode.Ribbon -> dx > slop && dx > dy * 1.4f
             StageMode.Panorama -> maxOf(dx, dy) > slop && touched != host.focused
-            StageMode.Infinite -> host.board.overview && maxOf(dx, dy) > slop
+            StageMode.Infinite -> (host.board.overview || touched == null) && maxOf(dx, dy) > slop
             else -> false
         }
     }
@@ -114,7 +114,10 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val hit = touched
                 if (event.actionMasked == MotionEvent.ACTION_UP && scrolling && hit != null && hit != host.focused) {
-                    if (mode == StageMode.Stage && host.focused?.bounds?.contains(event.x.toInt(), event.y.toInt()) == true) {
+                    if (mode == StageMode.Stage && host.panes.any {
+                            host.board.sameGroup(it.app.instanceKey, host.focused?.app?.instanceKey.orEmpty()) &&
+                                it.bounds.contains(event.x.toInt(), event.y.toInt())
+                        }) {
                         host.attachToPrimary(hit)
                         return true
                     }
@@ -138,11 +141,13 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         if (host.board.mode == StageMode.Stage) {
             val primary = host.focused?.app?.instanceKey ?: return
             val members = host.panes.indices.filter { host.board.sameGroup(primary, host.panes[it].app.instanceKey) }
-            if (members.size > 1) {
-                val first = frames[members[0]]
-                val second = frames[members[1]]
+            if (host.board.isFreeGroup(primary)) return
+            for (slot in 0 until members.lastIndex) {
+                val first = frames[members[slot]]
+                val second = frames[members[slot + 1]]
+                if (first.isEmpty || second.isEmpty) continue
                 val vertical = first.left != second.left
-                divider(members[0], vertical,
+                divider(members[slot], vertical,
                     if (vertical) (first.right + second.left) / 2 else first.centerX(),
                     if (vertical) first.centerY() else (first.bottom + second.top) / 2)
             }
@@ -192,6 +197,15 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
         val first = host.panes[index]
         val original = first.bounds.width()
         val savedFraction = board.splits[key]
+        val id = first.app.instanceKey
+        val oldWidth = board.ribbonWidth(id)
+        val members = if (board.mode == StageMode.Stage)
+            host.panes.filter { board.sameGroup(id, it.app.instanceKey) } else emptyList()
+        val ids = members.map { it.app.instanceKey }
+        val before = board.groupWeights(ids)
+        val weights = before.copyOf()
+        val slot = members.indexOf(first)
+        val span = members.sumOf { if (vertical) it.bounds.width() else it.bounds.height() }.coerceAtLeast(1)
         var pending = false
         val preview = Runnable {
             pending = false
@@ -205,14 +219,17 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                     down = raw
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val delta = raw - down
+                    var delta = raw - down
                     if (board.mode == StageMode.Ribbon) {
                         board.resizeRibbon(first.app.instanceKey, (original + delta) / width)
                     } else if (board.mode == StageMode.Stage) {
-                        val members = host.panes.filter { board.sameGroup(first.app.instanceKey, it.app.instanceKey) }
-                        val from = if (vertical) first.bounds.left else first.bounds.top
-                        val to = if (vertical) members.last().bounds.right else members.last().bounds.bottom
-                        board.splitGroup(first.app.instanceKey, (start + delta - from) / maxOf(1, to - from))
+                        val pair = before[slot] + before[slot + 1]
+                        val minimum = pair * .2f
+                        val left = (before[slot] + delta / span).coerceIn(minimum, pair - minimum)
+                        weights[slot] = left
+                        weights[slot + 1] = pair - left
+                        board.setGroupWeights(ids, weights)
+                        delta = (left - before[slot]) * span
                     } else board.splits[key] = (start + delta) / extent
                     if (vertical) grip.translationX = delta else grip.translationY = delta
                     if (!pending) {
@@ -249,7 +266,12 @@ internal class StageCanvas(private val host: StageActivity) : FrameLayout(host) 
                             start()
                         }
                     } else {
-                        if (cancelled && tiled) board.splits[key] = savedFraction
+                        if (cancelled) when (board.mode) {
+                            StageMode.Tiles -> board.splits[key] = savedFraction
+                            StageMode.Ribbon -> board.restoreRibbonWidth(id, oldWidth)
+                            StageMode.Stage -> board.setGroupWeights(ids, before)
+                            else -> Unit
+                        }
                         host.dividerDrag = false
                         post {
                             host.arrange(false)

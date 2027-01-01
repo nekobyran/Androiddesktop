@@ -91,7 +91,8 @@ internal class StagePane(
     fun configure(mode: StageMode, side: Boolean, focused: Boolean, maximized: Boolean) {
         thumbnail = side || (mode == StageMode.Infinite && host.board.overview)
         shield.visibility = if (thumbnail) VISIBLE else GONE
-        val movable = !maximized && (mode == StageMode.Desktop || mode == StageMode.Infinite)
+        val groupMember = mode == StageMode.Stage && !side && host.board.isFreeGroup(app.instanceKey)
+        val movable = !maximized && (mode == StageMode.Desktop || mode == StageMode.Infinite || groupMember)
         val bar = if (movable) host.dp(if (host.resources.configuration.screenHeightDp < 500) 28 else 36) else 0
         if ((session.layoutParams as LayoutParams).topMargin != bar) {
             session.layoutParams = LayoutParams(-1, -1).apply { topMargin = bar }
@@ -113,11 +114,15 @@ internal class StagePane(
         var downX = 0f
         var downY = 0f
         val original = Rect()
+        var groupBounds: Rect? = null
         handle.setOnTouchListener { _, event ->
             val scene = host.scene
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     original.set(bounds)
+                    groupBounds = if (host.board.mode == StageMode.Stage) {
+                        host.board.freeGroupBounds(app.instanceKey) ?: return@setOnTouchListener false
+                    } else null
                     downX = event.rawX
                     downY = event.rawY
                     if (host.board.mode == StageMode.Infinite) scene.prepareCamera()
@@ -128,16 +133,21 @@ internal class StagePane(
                     val next = Rect(original)
                     val height = scene.workHeight
                     val free = host.board.mode == StageMode.Infinite
+                    val group = groupBounds
+                    val left = group?.left ?: 0
+                    val top = group?.top ?: 0
+                    val right = group?.right ?: scene.width
+                    val bottom = group?.bottom ?: height
                     if (event.actionMasked != MotionEvent.ACTION_CANCEL) {
                         if (resize) {
-                            val maxWidth = if (free) scene.width * 2 else scene.width - next.left
-                            val maxHeight = if (free) height * 2 else height - next.top
+                            val maxWidth = if (free) scene.width * 2 else right - next.left
+                            val maxHeight = if (free) height * 2 else bottom - next.top
                             next.right = next.left + (next.width() + dx).coerceIn(minOf(host.dp(238), maxWidth), maxWidth)
                             next.bottom = next.top + (next.height() + dy).coerceIn(minOf(host.dp(140), maxHeight), maxHeight)
                         } else {
                             next.offset(dx, dy)
-                            if (!free) next.offsetTo(next.left.coerceIn(0, maxOf(0, scene.width - next.width())),
-                                next.top.coerceIn(0, maxOf(0, height - next.height())))
+                            if (!free) next.offsetTo(next.left.coerceIn(left, maxOf(left, right - next.width())),
+                                next.top.coerceIn(top, maxOf(top, bottom - next.height())))
                         }
                     }
                     if (event.actionMasked == MotionEvent.ACTION_MOVE) {
@@ -147,7 +157,8 @@ internal class StagePane(
                         }
                     } else {
                         if (event.actionMasked == MotionEvent.ACTION_UP) {
-                            host.board.floating(app.instanceKey, next, scene.width, height)
+                            if (group != null) host.board.moveFreeGroupPane(app.instanceKey, next, group)
+                            else host.board.floating(app.instanceKey, next, scene.width, height)
                             host.save()
                         }
                         host.arrange(animate = false)
