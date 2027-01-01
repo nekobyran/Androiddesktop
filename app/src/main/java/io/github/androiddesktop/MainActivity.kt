@@ -160,8 +160,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         var dockIdleHideToken by this@MainActivity::dockIdleHideToken
         val dockMagnificationItems get() = this@MainActivity.dockMagnificationItems
         var dockPreviewPopup by this@MainActivity::dockPreviewPopup
-        var dockPreviewThumb by this@MainActivity::dockPreviewThumb
-        var dockPreviewTitle by this@MainActivity::dockPreviewTitle
         var dockPreviewWindowId by this@MainActivity::dockPreviewWindowId
         val dockPreviewTimers get() = this@MainActivity.dockPreviewTimers
         var toolsPanel by this@MainActivity::toolsPanel
@@ -417,8 +415,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val dockMagnificationItems = mutableListOf<DockMagnificationItem>()
     private var dockPreviewPopup: AttachedBarCard? = null
 
-    private var dockPreviewThumb: ImageView? = null
-    private var dockPreviewTitle: TextView? = null
 
     private var dockPreviewWindowId = -1
 
@@ -2135,7 +2131,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         desktopHost.dockState.gallery?.clear()
         dockPreviewWindowId = -1
         dockMinimizedThumbs.values.forEach(NiriWindowMotion::unbindPreview)
-        dockPreviewThumb?.let(NiriWindowMotion::unbindPreview)
         NiriWindowMotion.clearPreviews(cancelAnimations = true)
         if (::rootLayer.isInitialized) dockPreviewTimers.clear()
         if (::rootLayer.isInitialized) displayModeTransition.dispose()

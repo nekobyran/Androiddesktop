@@ -849,8 +849,6 @@ internal fun MainActivity.DesktopHost.hideDockWindowPreview() {
             fun finish() {
                 dockPreviewDismissing = false
                 popup.visibility = View.GONE
-                dockPreviewThumb = null
-                dockPreviewTitle = null
             }
             if (AppMotion.reducedMotion(this)) finish()
             else popup.animate().alpha(0f).setDuration(MotionTokens.ExitMs).withEndAction { finish() }.start()
@@ -1251,6 +1249,10 @@ private fun MainActivity.DesktopHost.dockButton(
             contentDescription = automationId(label) ?: label
 
             AppMotion.installPressFeedback(this)
+            setOnLongClickListener {
+                showDockMenu(it, null)
+                true
+            }
             setOnClickListener {
                 dockState.feedback.hide()
                 onClick()

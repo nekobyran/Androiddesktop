@@ -578,7 +578,6 @@ internal fun MainActivity.DesktopHost.applyWorkspaceState(
             }
             val laidOut = layoutWorkspace(state)
             syncFocusRing(laidOut)
-            if (dockPreviewWindowId == laidOut.focusedWindowId && dockPreviewWindowId >= 0) hideDockWindowPreview()
             syncWindowFreezeFocus(laidOut)
             applyWorkspaceResources(laidOut)
             laidOut.windows.forEach { window ->

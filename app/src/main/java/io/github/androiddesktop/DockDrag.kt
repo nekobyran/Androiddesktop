@@ -6,6 +6,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
+import androidx.core.view.drawToBitmap
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -34,7 +36,7 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
     private var ghost: ImageView? = null
     private var session: Session? = null
     private var ignoreUntilUp = false
-    val active get() = press != null || session != null
+    val active get() = press != null || session != null || desktopSource != null
     val dragging get() = session != null
     private val root get() = host.rootLayer
     private val point = IntArray(2)
@@ -59,10 +61,16 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
     fun itemAt(x: Float, y: Float): View? = host.dockMagnificationItems.asReversed()
         .firstOrNull { it.container.tag is DesktopApp && hit(it.icon, x, y) }?.container
 
+    fun binAt(x: Float, y: Float): Boolean {
+        val drag = session
+        return if (drag != null) drag.receiverAt(x, y, ::isDockBin) != null
+        else (itemAt(x, y)?.tag as? DesktopApp)?.let { isDockBin(it.instanceKey) } == true
+    }
+
     fun touch(owner: View, e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             ignoreUntilUp = false
-            if (e.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) return false
+            if (desktopSource != null || e.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) return false
             val box = itemAt(e.rawX, e.rawY) ?: return false
             val item = host.dockMagnificationItems.first { it.container === box }
             val icon = item.icon
@@ -133,8 +141,12 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
     private fun follow(down: Press, x: Float, y: Float) {
         val copy = ghost ?: return
         root.getLocationOnScreen(point)
-        val left = x - down.grabX * 1.12f
-        val top = y - down.grabY * 1.12f - 12f * density
+        val lift = when (host.customization.dockDirection) {
+            DesktopBarDirection.Bottom, DesktopBarDirection.Right -> -12f * density
+            DesktopBarDirection.Top, DesktopBarDirection.Left -> 12f * density
+        }
+        val left = x - down.grabX * 1.12f + if (vertical) lift else 0f
+        val top = y - down.grabY * 1.12f + if (vertical) 0f else lift
         copy.x = left - point[0]
         copy.y = top - point[1]
         val center = axis(left, top) + copy.layoutParams.width / 2f
@@ -249,6 +261,52 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
         }
     }
 
+    private var desktopSource: View? = null
+
+    fun desktop(view: View, record: DesktopItemRecord?, x: Float, y: Float, drop: Boolean): Boolean {
+        if (record == null || !host.isDockGlassInitialized || !host.dockGlass.isShown) {
+            endExternal()
+            return false
+        }
+        val over = overBar(x, y)
+        if (drop && over && record.id != RecycleBinStore.ICON_ID && binAt(x, y)) {
+            endExternal()
+            host.desktopItemHost.moveToRecycleBin(listOf(record))
+            return true
+        }
+        if (drop && !over) {
+            endExternal()
+            return false
+        }
+        if (!drop && desktopSource == null) {
+            val icon = (view as? ViewGroup)?.getChildAt(0) ?: view
+            val image = ImageView(root.context).apply {
+                setImageBitmap(icon.drawToBitmap())
+                elevation = host.dp(90).toFloat()
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            root.addView(image, FrameLayout.LayoutParams(icon.width, icon.height, Gravity.TOP or Gravity.LEFT))
+            desktopSource = view
+            view.alpha = 0f
+            ghost = image
+        }
+        root.getLocationOnScreen(point)
+        ghost?.let {
+            it.x = x - point[0] - it.layoutParams.width * .5f
+            it.y = y - point[1] - it.layoutParams.height * .5f
+        }
+        if (!over) {
+            clearExternalSlot()
+            return false
+        }
+        val entry = host.dockDesktopItem(record, drop)
+        if (entry == null) {
+            endExternal()
+            return false
+        }
+        return external(entry.instanceKey, x, y, drop, entry)
+    }
+
     fun overBar(x: Float, y: Float) = host.isDockGlassInitialized && host.dockGlass.isShown &&
         hit(host.dockGlass, x, y)
 
@@ -273,11 +331,21 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
         return true
     }
 
-    fun endExternal() {
+    private fun clearExternalSlot() {
         val drag = session ?: return
         if (!drag.external) return
         drag.reset()
         session = null
+    }
+
+    fun endExternal() {
+        desktopSource?.let {
+            it.alpha = 1f
+            desktopSource = null
+            ghost?.let(root::removeView)
+            ghost = null
+        }
+        clearExternalSlot()
         flushRefresh()
     }
 
@@ -298,51 +366,97 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
         private val canCollect = !host.isDockCollection(key) && !isDockBin(key)
         private val pitch = density * (host.customization.dockIconSizeDp + host.customization.dockIconSpacingDp) *
             host.customization.dockSizePercent / 100f
-        private val divider = state.dockRunningDivider.let {
+        private val divider = if (host.isDockSession(key.substringBeforeLast('@'))) {
+            Float.NEGATIVE_INFINITY
+        } else state.dockRunningDivider.let {
             it.getLocationOnScreen(point)
             if (vertical) point[1] + it.height / 2f else point[0] + it.width / 2f
         }
+        private val launcher = state.dockContentBar.getChildAt(0)
         private val displacement = Array(items.size) { SpringState(0f) }
+        private val extent = SpringState(0f)
+        private val rule = SpringState(0f)
+        private var halfGap = 0f
+        private var ruleGoal = 0f
+
+        private fun moveFrame(half: Float, line: Float) {
+            launcher.shift(-half)
+            state.dockRunningDivider.shift(line)
+            state.dockMinimizedRow.shift(half)
+            (host.dockGlass as DockMagnifyingSurface).previewSlot(half)
+        }
         private var frame: ValueAnimator? = null
         private var goal = IntArray(items.size + 2)
+        private var initialized = false
+        private var restingOnTarget = false
         val section get() = goal[0]
         var folder: String? = null
         var bin: View? = null
         private var highlighted: View? = null
 
+        // The receiving icon must not evade a drop when its neighbours move.
+        // Test its slot in the original row, then let the row settle around it.
+        fun receiverAt(x: Float, y: Float, accepts: (String) -> Boolean): Pair<String, View>? {
+            if (!bar.contains(x.toInt(), y.toInt())) return null
+            val position = axis(x, y)
+            for (i in items.indices) {
+                val (id, box) = items[i]
+                if (i == index || !accepts(id)) continue
+                val half = (if (vertical) box.height else box.width) * .5f
+                if (abs(position - resting[i]) <= half) return items[i]
+            }
+            return null
+        }
+
         fun move(x: Float, y: Float, center: Float) {
             val away = !external && maxOf(bar.left - x, x - bar.right, bar.top - y, y - bar.bottom) > 36 * density
+            val trash = receiverAt(x, y, ::isDockBin)
             bin = if (index in 0 until pinned && !external) {
-                items.firstOrNull { (id, box) -> isDockBin(id) && hit(box, x, y) }?.second
-                    ?: host.desktopItemHost.recycleBinAnchor()?.takeIf { away && hit(it, x, y) }
+                trash?.second ?: host.desktopItemHost.recycleBinAnchor()?.takeIf { away && hit(it, x, y) }
             } else null
             val target = if (canCollect && (external || index in 0 until pinned)) {
-                items.firstOrNull { (id, box) -> host.isDockCollection(id) && hit(box, x, y) }
+                receiverAt(x, y, host::isDockCollection)
             } else null
-            if (highlighted !== target?.second) {
-                highlighted?.isActivated = false
+            folder = target?.first
+            val receiving = target?.second ?: bin?.takeIf { it === trash?.second }
+            if (highlighted !== receiving) {
                 highlighted?.scaleX = 1f
                 highlighted?.scaleY = 1f
-                highlighted = target?.second
-                highlighted?.isActivated = true
-                highlighted?.scaleX = 1.1f
-                highlighted?.scaleY = 1.1f
+                highlighted = receiving
+                receiving?.scaleX = 1.1f
+                receiving?.scaleY = 1.1f
             }
-            folder = target?.first
             for (i in centers.indices) {
                 centers[i] = resting[i] + if (external) 0 else goal[i + 2]
             }
             val discard = away || bin != null
             val updated = DesktopCoreNative.dockDragLayout(centers, index, pinned, axis(x, y), center,
                 divider, pitch, discard || folder != null, external)
-            if (goal.contentEquals(updated)) return
+            if (receiving != null) updated.fill(0, 2)
+            if (goal.contentEquals(updated) && initialized && restingOnTarget == (receiving != null)) return
+            restingOnTarget = receiving != null
+            initialized = true
             goal = updated
+            halfGap = when {
+                restingOnTarget -> 0f
+                section == REMOVE && index >= 0 -> -pitch / 2
+                section != REMOVE && index < 0 -> pitch / 2
+                else -> 0f
+            }
+            ruleGoal = when {
+                index >= pinned && section == PIN -> pitch
+                section == REMOVE && index >= pinned -> -halfGap
+                else -> halfGap
+            }
             ghost?.alpha = if (discard) .65f else 1f
             if (reduced) {
                 items.forEachIndexed { i, pair -> pair.second.shift(goal[i + 2].toFloat()) }
+                moveFrame(halfGap, ruleGoal)
             } else if (frame?.isRunning != true) {
                 frame = animateSpring { dt ->
-                    var running = false
+                    var running = extent.advance(halfGap, dt, 26f, .78f, .05f)
+                    if (rule.advance(ruleGoal, dt, 26f, .78f, .05f)) running = true
+                    moveFrame(extent.position, rule.position)
                     displacement.forEachIndexed { i, spring ->
                         if (spring.advance(goal[i + 2].toFloat(), dt, 26f, .78f, .05f)) running = true
                         items[i].second.shift(spring.position)
@@ -354,9 +468,9 @@ internal class DockDrag(private val host: MainActivity.DesktopHost) {
 
         fun reset() {
             frame?.cancel()
+            moveFrame(0f, 0f)
             items.forEach { it.second.shift(0f) }
             highlighted?.apply {
-                isActivated = false
                 scaleX = 1f
                 scaleY = 1f
             }

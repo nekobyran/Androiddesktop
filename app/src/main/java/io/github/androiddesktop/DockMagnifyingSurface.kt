@@ -124,6 +124,25 @@ internal class DockMagnifyingSurface(
         }
     }
 
+    fun previewSlot(halfWidth: Float) {
+        spread = halfWidth
+        drift = 0f
+        material?.fitDock(vertical, spread, drift)
+        if (!studio) {
+            val dx = if (vertical) 0f else spread
+            val dy = if (vertical) spread else 0f
+            contour.rewind()
+            contour.addRoundRect(-dx, -dy, width + dx, height + dy, radius, radius, Path.Direction.CW)
+            region.setEmpty()
+            if (spread != 0f) {
+                val pad = kotlin.math.abs(spread).roundToInt() + 1
+                region.setPath(contour, Region(-pad, -pad, width + pad, height + pad))
+            }
+            invalidateOutline()
+            invalidate()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         animator?.cancel()
         super.onDetachedFromWindow()

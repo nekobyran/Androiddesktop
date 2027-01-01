@@ -649,7 +649,10 @@ internal fun MainActivity.DesktopHost.bindLauncherActions(target: View, app: Des
             if (mobile) showMobileLauncherItemMenu(app, target)
             else showLauncherItemMenu(app, target)
         }
-        target.setOnContextClickListener { menu(); true }
+        target.setOnContextClickListener {
+            menu()
+            true
+        }
         run {
             val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
             var downRawX = 0f

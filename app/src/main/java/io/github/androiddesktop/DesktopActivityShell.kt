@@ -164,13 +164,7 @@ internal fun MainActivity.DesktopHost.buildDesktopShell(): View {
                 blurTarget = desktopBlurTarget,
                 wallpaperBlurTarget = wallpaperBlurTarget,
                 store = desktopItemStore,
-                dockDrop = { record, x, y, drop ->
-                    val entry = record?.let { dockDesktopItem(it, drop && dockDrag.overBar(x, y)) }
-                    if (entry == null) {
-                        dockDrag.endExternal()
-                        false
-                    } else dockDrag.external(entry.instanceKey, x, y, drop, entry)
-                },
+                dockDrop = dockDrag::desktop,
                 availableApps = {
                     val fallback = if (customization.displayMode == DesktopDisplayMode.Android) {
                         listOf(settingsApp(), agentApp())
@@ -688,12 +682,9 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         dockState.gallery = null
         dockPreviewPopup?.let {
             it.animate().cancel()
-            dockPreviewThumb?.let(NiriWindowMotion::unbindPreview)
             if (it.parent === rootLayer) rootLayer.removeView(it)
         }
         dockPreviewPopup = null
-        dockPreviewThumb = null
-        dockPreviewTitle = null
         finderBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }
         if (isDockHolderInitialized && dockHolder.parent === rootLayer) rootLayer.removeView(dockHolder)
         bottomBar?.let { if (it.parent === rootLayer) rootLayer.removeView(it) }

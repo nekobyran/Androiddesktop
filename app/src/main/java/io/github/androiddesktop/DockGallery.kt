@@ -114,7 +114,10 @@ internal class DockGallery(private val host: MainActivity.DesktopHost) {
         background = Material3Tokens.surface(Material3Tokens.SurfaceContainerHigh, dp(16))
         setPadding(dp(5), dp(5), dp(5), dp(5))
         setOnClickListener { click() }
-        setOnHoverListener { _, event -> hover(event); false }
+        setOnHoverListener { _, event ->
+            hover(event)
+            false
+        }
     }
 
     private fun layoutPage(): Boolean {
@@ -146,8 +149,6 @@ internal class DockGallery(private val host: MainActivity.DesktopHost) {
             isEnabled = page + 1 < pages
             alpha = if (isEnabled) 1f else .35f
         }, edge, dp(32))
-        host.dockPreviewThumb = tiles[host.dockPreviewWindowId] ?: tiles.values.first()
-        host.dockPreviewTitle = titles[host.dockPreviewWindowId]
         return true
     }
 

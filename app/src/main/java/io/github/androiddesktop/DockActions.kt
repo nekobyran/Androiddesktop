@@ -14,6 +14,10 @@ private const val LINK = "androiddesktop.docklink."
 private const val GROUP = "androiddesktop.dockgroup."
 private const val FOLDER = "androiddesktop.dockfolder."
 private const val BIN = "androiddesktop.dockbin"
+private const val START = "androiddesktop.dockstart"
+
+internal fun MainActivity.DesktopHost.isDockSession(name: String) =
+    name == aswWindowPackage || name == remoteWindowPackage || name == internalWebAppPackage
 
 internal fun isDockBin(key: String) = key.substringBeforeLast('@') == BIN
 
@@ -37,7 +41,12 @@ internal fun MainActivity.DesktopHost.activateDockItem(app: DesktopApp, anchor: 
     when {
         name.startsWith(GROUP) -> return openDockGroup(app, anchor)
         name.startsWith(FOLDER) -> return desktopItemHost.openFolderChild(name.removePrefix(FOLDER), anchor)
-        name == BIN -> return desktopItemHost.openFolderChild(RecycleBinStore.ICON_ID, anchor)
+        name == START -> {
+            if (startMenuPanel == null) startMenuPanel = buildStartMenuPanel().also { rootLayer.addView(it) }
+            toggleStartMenu()
+            return
+        }
+        name == BIN -> return openDesktopTrash()
         name.startsWith(LINK) -> {
             val path = dockPrefs.getString("path.$key", null) ?: return
             if (path.startsWith("/asw/")) openAswPath(path)
@@ -49,7 +58,7 @@ internal fun MainActivity.DesktopHost.activateDockItem(app: DesktopApp, anchor: 
     }
     val windows = dockWindows(key)
     if (windows.isEmpty()) {
-        if (key in pinnedDockIdentities) openAppFromChrome(app, anchor)
+        if (key in pinnedDockIdentities && !isDockSession(name)) openAppFromChrome(app, anchor)
         return
     }
     val visible = windows.filterNot { it in minimizedWindowIds }
@@ -78,6 +87,7 @@ internal fun MainActivity.DesktopHost.resolveDockEntry(key: String): DesktopApp?
     val name = key.substringBeforeLast('@')
     val label = when {
         name == BIN -> "回收站"
+        name == START -> "开始菜单"
         name.startsWith(FOLDER) -> desktopItemStore.gridItems().find { it.id == name.removePrefix(FOLDER) }?.title
         name.startsWith(LINK) || name.startsWith(GROUP) -> dockPrefs.getString("label.$key", null)
         else -> return resolveAppIdentity(key)
@@ -88,6 +98,7 @@ internal fun MainActivity.DesktopHost.resolveDockEntry(key: String): DesktopApp?
 internal fun MainActivity.DesktopHost.dockLinkIcon(app: DesktopApp): Drawable? {
     val resource = when {
         app.packageName == BIN -> R.drawable.ic_delete_24
+        app.packageName == START -> R.drawable.ic_apps_24
         app.packageName.startsWith(LINK) -> R.drawable.ic_desktop_file_24
         isDockCollection(app.instanceKey) -> R.drawable.ic_folder_24
         else -> return null
@@ -146,7 +157,7 @@ private fun MainActivity.DesktopHost.openDockGroup(app: DesktopApp, anchor: View
     val items = members(app.instanceKey).mapNotNull { key ->
         val member = resolveDockEntry(key) ?: return@mapNotNull null
         DesktopMaterialDialogItem(member.label, {
-            if (member.packageName.startsWith(LINK)) activateDockItem(member, anchor, -1)
+            if (member.packageName.startsWith(LINK) || member.packageName == START) activateDockItem(member, anchor, -1)
             else {
                 val id = dockWindows(key).firstOrNull()
                 if (id == null) openAppFromChrome(member, anchor) else focusColumn(id)
@@ -232,7 +243,11 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
                 action("${windowApps[id]?.label}  #$id$state") { focusColumn(id) }
             }
             if (windows.isNotEmpty()) {
-                action("新建窗口") { openAppInDesktopWindow(app, anchor, isHostedToolApp(app)) }
+                if (!isDockSession(app.packageName)) action("新建窗口") {
+                    val mode = if (isHostedToolApp(app)) DisplayMode.PlaceholderSurface else DisplayMode.PrivilegedVirtualDisplay
+                    addWindow(app, mode, app.label, allowDuplicate = true,
+                        launchOriginRect = NiriWindowMotion.anchorRect(anchor, rootLayer))
+                }
                 action(if (windows.size == 1) "关闭窗口" else "关闭全部窗口") {
                     windows.forEach { id -> if (id in columnViews) removeColumn(id) }
                 }
@@ -264,7 +279,7 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
                         },
                     ))
                 }
-            } else {
+            } else if (!isDockSession(app.packageName) || key in pinnedDockIdentities) {
                 action(if (key in pinnedDockIdentities) "从 Dock 移除" else "固定到 Dock") {
                     togglePinnedDockApp(app)
                 }
@@ -278,6 +293,12 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
             }
         }
         action("新建收纳") { editGroup(null) }
+        for ((name, label) in listOf(START to "开始菜单", BIN to "回收站")) {
+            val shortcut = DesktopApp(label, name, "", label)
+            if (shortcut.instanceKey !in pinnedDockIdentities) {
+                action("添加$label") { togglePinnedDockApp(shortcut) }
+            }
+        }
         val looks = addSubMenu("材质设置")
         for ((style, label) in listOf(DesktopSurfaceStyle.Liquid to "液态玻璃",
              DesktopSurfaceStyle.Gaussian to "磨砂玻璃", DesktopSurfaceStyle.Acrylic to "亚克力",
@@ -297,8 +318,7 @@ internal fun MainActivity.DesktopHost.showDockMenu(anchor: View, app: DesktopApp
 internal fun MainActivity.DesktopHost.handleDockFileTarget(
     file: io.github.androiddesktop.files.DesktopFileDrag, x: Float, y: Float, commit: Boolean,
 ): Boolean {
-    val target = dockDrag.itemAt(x, y)?.tag as? DesktopApp ?: return false
-    if (target.packageName != BIN) return false
+    if (!dockDrag.binAt(x, y)) return false
     dockDrag.endExternal()
     if (commit) {
         val record = desktopItemStore.load().firstOrNull { it.id == file.desktopRecordId && it.filePath == file.path }
