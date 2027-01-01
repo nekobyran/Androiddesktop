@@ -323,6 +323,61 @@ class DesktopTopBarRuntimeTest {
     }
 
     @Test
+    fun mobileAppInsets() {
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".nyxuribar"))
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        val mobile = store.load(DesktopDisplayMode.Android)
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        store.save(mobile.copy(displayMode = DesktopDisplayMode.Android, navigationTakeoverEnabled = false,
+            lockLandscape = false, mobileDockEnabled = false))
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var host: MainActivity.DesktopHost
+                scenario.onActivity { host = it.widgetOwner }
+                await("mobile workspace") { onMainValue { host.workspaceStarted && host.windowLayer.width > 0 } }
+                lateinit var panel: DesktopSettingsPanel
+                onMain {
+                    host.addWindow(host.settingsApp(), DisplayMode.PlaceholderSurface, "系统栏", allowDuplicate = true)
+                    panel = host.settingsPanels.values.last()
+                }
+                await("mobile window placed") { onMainValue {
+                    panel.isShown && panel.height > 0 && host.fullscreenFront &&
+                        (panel.parent as View).height == host.rootLayer.height
+                } }
+                onMain {
+                    val surface = panel.parent as HostedAppSurface
+                    val safe = host.desktopSafeInsets
+                    assertTrue("system bar insets", safe.top + safe.bottom > 0)
+                    assertEquals(host.rootLayer.width, surface.width)
+                    assertEquals(safe.top, panel.top)
+                    assertEquals(surface.height - safe.bottom, panel.bottom)
+                    val image = android.graphics.Bitmap.createBitmap(surface.width, surface.height, android.graphics.Bitmap.Config.ARGB_8888)
+                    surface.draw(android.graphics.Canvas(image))
+                    val x = surface.width / 2
+                    val color = (panel.background as android.graphics.drawable.ColorDrawable).color
+                    fun matches(y: Int) {
+                        val pixel = image.getPixel(x, y)
+                        for (shift in listOf(0, 8, 16, 24)) {
+                            assertTrue("background at y=$y", abs(((color ushr shift) and 255) - ((pixel ushr shift) and 255)) <= 1)
+                        }
+                    }
+                    if (safe.top > 0) matches(safe.top / 2)
+                    if (safe.bottom > 0) matches(surface.height - 1 - safe.bottom / 2)
+                    image.recycle()
+                }
+            }
+        } finally {
+            store.save(mobile)
+            store.save(original)
+            prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
+        }
+    }
+
+    @Test
     fun detailedBackgrounds() = withIslandDesktop { activity, _, _ ->
         val host = activity.widgetOwner
         val store = WindowAppearanceStore(activity)

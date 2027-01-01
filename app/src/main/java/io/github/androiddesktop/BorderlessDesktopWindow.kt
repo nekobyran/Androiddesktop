@@ -699,15 +699,20 @@ class BorderlessDesktopWindow(
         updateImmersiveControls()
     }
 
+    private fun insetTarget(): View {
+        val surface = contentHost.getChildAt(0) as? HostedAppSurface
+        return if (surface == null || surface.getChildAt(0) is EmbeddedAppSurfaceView) contentHost else surface
+    }
+
     fun applyMobileInsets(safe: Rect) {
         if (!mobileFullscreenActive) return
-        contentHost.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        insetTarget().setPadding(safe.left, safe.top, safe.right, safe.bottom)
     }
 
     fun setMobileFullscreenMode(value: Boolean) {
         if (mobileFullscreenActive == value) return
         mobileFullscreenActive = value
-        if (!value) contentHost.setPadding(0, 0, 0, 0)
+        if (!value) insetTarget().setPadding(0, 0, 0, 0)
         invalidate()
         fitWindowContent()
         updateImmersiveControls()
