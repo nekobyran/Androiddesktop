@@ -13,6 +13,11 @@ const modes = [
 const enabled = (state, id) => state.plugins.some(p => p.official && p.id === id && p.enabled);
 const messages = state => state.sessions.find(s => String(s.id) === String(state.sessionId))?.messages || [];
 const names = {
+  settings_read:"读取独立设置", settings_update:"修改独立设置", get_context_remaining:"查看上下文余量",
+  new_context:"开始新上下文", wait_for_environment:"等待运行环境", sleep:"等待新输入",
+  request_user_input_async:"发送问题", send_message_to_user_async:"发送进展", request_permissions:"请求目录权限",
+  list_available_plugins_to_install:"查找可安装插件", request_plugin_install:"确认插件安装",
+  list_agents:"查看子代理", send_message:"传递消息", followup_task:"追加任务", interrupt_agent:"中断子代理",
   desktop_settings_get:"读取桌面配置", desktop_settings_set:"修改桌面配置", settings_catalog:"查找设置项",
   settings_open:"打开设置", settings_controls:"查看设置控件", settings_apply:"调整设置",
   ide_open_project:"打开工程", ide_open_file:"打开源码", ide_read_file:"读取源码", ide_write_file:"写入源码",
@@ -231,7 +236,7 @@ export function createActions({ el, icon, button, send, getState, fill, open, no
       for (const [label,value] of values) info.append(el("dt","",label),el("dd","",value));
       panel.append(info,note("查询不会发起授权。通道偏好和 Root 授权记录不代表当前连接。内置窗口可独立运行。"));
       container.append(panel);
-    } else container.append(note("正在检查授权和服务状态…"));
+    } else container.append(note(snapshot.probeError || "正在检查授权和服务状态…"));
     const items = snapshot.windows;
     container.append(note(new Date(snapshot.time).toLocaleTimeString() + " · " + items.length + " 个应用窗口"));
     const list = el("div", "act-list");

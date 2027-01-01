@@ -2,13 +2,169 @@ use crate::{jni_command_result, jni_string_arg, jni_string_result};
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jstring};
 use jni::JNIEnv;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fmt;
 
-const MAX_GOAL_CHARS: usize = 2_000;
+const MAX_GOAL_CHARS: usize = 4_000;
 const MAX_STEPS: usize = 32;
 const MAX_STEP_CHARS: usize = 400;
+
+// Wire format and transitions follow openai/codex rust-v0.169.0, ext/goal (Apache-2.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum GoalStatus {
+    Active,
+    Paused,
+    Blocked,
+    UsageLimited,
+    BudgetLimited,
+    Complete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lifecycle {
+    status: GoalStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_budget: Option<i64>,
+    tokens_used: i64,
+    elapsed_ms: i64,
+    created_at: u64,
+    updated_at: u64,
+}
+
+fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+impl Lifecycle {
+    fn new(token_budget: Option<i64>) -> Self {
+        let now = timestamp();
+        Self {
+            status: GoalStatus::Active,
+            token_budget,
+            tokens_used: 0,
+            elapsed_ms: 0,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn account(&mut self, tokens: i64, elapsed_ms: i64) {
+        if self.status != GoalStatus::Active || (tokens == 0 && elapsed_ms == 0) {
+            return;
+        }
+        self.tokens_used = self.tokens_used.saturating_add(tokens);
+        self.elapsed_ms = self.elapsed_ms.saturating_add(elapsed_ms);
+        self.updated_at = timestamp();
+        if self.token_budget.is_some_and(|budget| self.tokens_used >= budget) {
+            self.status = GoalStatus::BudgetLimited;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateGoal {
+    objective: String,
+    token_budget: Option<i64>,
+}
+
+fn lifecycle(raw: &str, request: &str) -> Result<String, String> {
+    let mut state = parse_state(raw).map_err(|error| error.message)?;
+    let request: Value = serde_json::from_str(request).map_err(|err| err.to_string())?;
+    let args = &request["args"];
+    let name = request["name"].as_str().ok_or("缺少目标操作")?;
+    if let Some(meta) = &mut state.lifecycle {
+        let tokens = request["tokens"].as_i64().ok_or("缺少目标用量")?;
+        let elapsed = request["elapsed"].as_i64().ok_or("缺少目标用时")?;
+        if tokens < 0 || elapsed < 0 {
+            return Err("目标用量和用时不能为负".into());
+        }
+        meta.account(tokens, elapsed);
+    }
+    let mut completed = false;
+    match name {
+        "get_goal" | "account" => {
+            if !args.as_object().is_some_and(|params| params.is_empty()) {
+                return Err("读取目标不接受参数".into());
+            }
+        }
+        "create_goal" => {
+            let input: CreateGoal = serde_json::from_value(args.clone())
+                .map_err(|_| "请提供 objective 字符串和可选的正整数 token_budget")?;
+            let objective = normalize_goal(&input.objective).map_err(|error| error.message)?;
+            if objective.is_empty() {
+                return Err("目标不能为空".into());
+            }
+            if input.token_budget.is_some_and(|limit| limit <= 0) {
+                return Err("token_budget 必须是正整数".into());
+            }
+            if state.lifecycle.as_ref().is_some_and(|meta| meta.status != GoalStatus::Complete) {
+                return Err("当前会话已有未完成目标，不能覆盖".into());
+            }
+            state.revision = state.revision.checked_add(1).ok_or("计划版本号已达上限")?;
+            state.goal = objective;
+            state.lifecycle = Some(Lifecycle::new(input.token_budget));
+        }
+        "update_goal" => {
+            if !args.as_object().is_some_and(|params| params.len() == 1) {
+                return Err("update_goal 只能修改 status".into());
+            }
+            let meta = state.lifecycle.as_mut().ok_or("当前会话没有目标")?;
+            let next = match args["status"].as_str() {
+                Some("complete") => GoalStatus::Complete,
+                Some("blocked") => GoalStatus::Blocked,
+                Some("paused") => GoalStatus::Paused,
+                _ => return Err("status 只允许 complete、blocked 或 paused".into()),
+            };
+            completed = next == GoalStatus::Complete;
+            if completed || !matches!(meta.status, GoalStatus::BudgetLimited | GoalStatus::UsageLimited) {
+                meta.status = next;
+                meta.updated_at = timestamp();
+            }
+        }
+        _ => return Err("未知目标操作".into()),
+    }
+    let mut response = json!({"goal": null, "remainingTokens": null, "completionBudgetReport": null});
+    if let Some(meta) = &state.lifecycle {
+        let seconds = meta.elapsed_ms / 1000;
+        response["goal"] = json!({
+            "threadId": request["sessionId"], "objective": state.goal, "status": meta.status,
+            "tokensUsed": meta.tokens_used, "timeUsedSeconds": seconds,
+            "createdAt": meta.created_at, "updatedAt": meta.updated_at,
+        });
+        if let Some(budget) = meta.token_budget {
+            response["goal"]["tokenBudget"] = json!(budget);
+            response["remainingTokens"] = json!((budget - meta.tokens_used).max(0));
+        }
+        if completed && (meta.token_budget.is_some() || seconds > 0) {
+            response["completionBudgetReport"] = json!(
+                "目标已完成。若有预算，请报告 goal.tokensUsed 和 goal.tokenBudget。用时大于零时，请简要报告 goal.timeUsedSeconds。"
+            );
+        }
+    }
+    Ok(json!({"state": state, "response": response}).to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_androiddesktop_HegimiGoalsNative_lifecycle(
+    mut env: JNIEnv,
+    _class: JClass,
+    state: JString,
+    request: JString,
+) -> jstring {
+    let result = (|| {
+        let state = jni_string_arg(&mut env, &state, "goal state")?;
+        let request = jni_string_arg(&mut env, &request, "goal request")?;
+        lifecycle(&state, &request)
+    })();
+    jni_command_result(&mut env, result, "goal lifecycle")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalError {
@@ -60,6 +216,8 @@ struct GoalState {
     goal: String,
     steps: Vec<GoalStep>,
     revision: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lifecycle: Option<Lifecycle>,
 }
 
 impl Default for GoalState {
@@ -68,6 +226,7 @@ impl Default for GoalState {
             goal: String::new(),
             steps: Vec::new(),
             revision: 0,
+            lifecycle: None,
         }
     }
 }
@@ -204,7 +363,7 @@ fn parse_state(raw: &str) -> Result<GoalState, GoalError> {
     })?;
     if object
         .keys()
-        .any(|key| !matches!(key.as_str(), "goal" | "steps" | "revision"))
+        .any(|key| !matches!(key.as_str(), "goal" | "steps" | "revision" | "lifecycle"))
     {
         return Err(GoalError::new(
             "invalid_state",
@@ -224,8 +383,17 @@ fn parse_state(raw: &str) -> Result<GoalState, GoalError> {
         .ok_or_else(|| {
             GoalError::new("invalid_state", "保存的会话目标状态缺少计划步骤。")
         })?;
+    let goal = normalize_goal(goal)?;
+    let lifecycle = match object.get("lifecycle") {
+        Some(value) => Some(serde_json::from_value(value.clone()).map_err(|_| {
+            GoalError::new("invalid_state", "保存的目标状态或用量无效。")
+        })?),
+        None if !goal.is_empty() => Some(Lifecycle::new(None)),
+        None => None,
+    };
     Ok(GoalState {
-        goal: normalize_goal(goal)?,
+        goal,
+        lifecycle,
         steps: normalize_steps(steps)?,
         revision,
     })
@@ -291,8 +459,16 @@ pub fn apply(raw: &str, payload_json: &str) -> Result<String, GoalError> {
     let revision = current.revision.checked_add(1).ok_or_else(|| {
         GoalError::new("revision_overflow", "计划版本号已达到上限，无法继续修改。")
     })?;
+    let lifecycle = if goal == current.goal {
+        current.lifecycle
+    } else if goal.is_empty() {
+        None
+    } else {
+        Some(Lifecycle::new(None))
+    };
     encode_state(&GoalState {
         goal,
+        lifecycle,
         steps,
         revision,
     })
@@ -305,6 +481,16 @@ fn render_instructions(state: &GoalState, tools_available: bool) -> Option<Strin
     let mut lines = Vec::new();
     if state.goal.is_empty() {
         lines.push("当前会话未设置目标。".to_string());
+    } else if let Some(meta) = &state.lifecycle {
+        if meta.status != GoalStatus::Active {
+            lines.push(format!("会话目标状态为 {}，不要自动继续该目标。", json!(meta.status)));
+        } else {
+            lines.push("当前会话目标".to_string());
+        }
+        lines.push(state.goal.clone());
+        if let Some(budget) = meta.token_budget {
+            lines.push(format!("目标已使用 {} 个 token，预算为 {budget}。", meta.tokens_used));
+        }
     } else {
         lines.push("当前会话目标".to_string());
         lines.push(state.goal.clone());
@@ -422,6 +608,7 @@ fn update_tool(current: &GoalState, args_json: &str) -> Result<GoalState, GoalEr
     })?;
     Ok(GoalState {
         goal: current.goal.clone(),
+        lifecycle: current.lifecycle.clone(),
         steps,
         revision,
     })

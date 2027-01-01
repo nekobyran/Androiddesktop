@@ -514,7 +514,7 @@ class DesktopSettingsPanel(
             },
         )
 
-    private fun pickProfilePicture(banner: Boolean) {
+    internal fun pickProfilePicture(banner: Boolean) {
         val picker = onPickAvatar
         if (picker == null) DesktopFeedback.show(this, ui("无法打开图片选择器"))
         else picker { uri -> saveProfileAvatar(uri, if (banner) "banner" else "avatar") }
@@ -530,10 +530,27 @@ class DesktopSettingsPanel(
             .setView(input)
             .setNegativeButton(ui("取消"), null)
             .setPositiveButton(ui("保存")) { _, _ ->
-                val name = input.text?.toString()?.trim().orEmpty().ifEmpty { ui("用户") }
-                profilePrefs.edit().putString("name", name).apply()
-                profileName?.text = name
+                setProfileName(input.text?.toString().orEmpty())
             }.show()
+    }
+
+    internal fun setProfileName(value: String) {
+        val name = value.trim().ifEmpty { ui("用户") }
+        profilePrefs.edit().putString("name", name).apply()
+        profileName?.text = name
+    }
+
+    internal fun bannerChoices() = MONET_SEEDS.map(::formatSeed)
+
+    internal fun setProfileCover(value: String) {
+        if (value == "wallpaper") {
+            profilePrefs.edit().remove("bannerColor").putBoolean("followWallpaper", true).apply()
+        } else {
+            val color = MONET_SEEDS.firstOrNull { formatSeed(it).equals(value,true) }
+                ?: error("请选择可用的封面颜色")
+            profilePrefs.edit().putInt("bannerColor", color).apply()
+        }
+        refreshProfileAvatar()
     }
 
     private fun saveProfileAvatar(uri: String, target: String) {
@@ -2159,7 +2176,7 @@ class DesktopSettingsPanel(
             renderCategory(Category.TopBar, animate = false)
         })
         addView(toggleRow(ui("显示顶栏"), null, state.finderEnabled, default = DesktopCustomization.Default.finderEnabled) { update { copy(finderEnabled = it) } })
-        addView(sliderRow(ui("高度"), state.finderHeightDp, 48, 72, " dp", default = DesktopCustomization.Default.finderHeightDp) { update { copy(finderHeightDp = it) } })
+        addView(sliderRow(ui("高度"), state.finderHeightDp, 56, 72, " dp", default = DesktopCustomization.Default.finderHeightDp) { update { copy(finderHeightDp = it) } })
         // 需求 14：顶栏透明度入口，同时影响顶栏本体与展开卡片（卡片由 cardSurfaceColor 取同源透明度）。
         addView(sliderRow(ui("透明度"), state.finderOpacityPercent, 20, 100, "%", default = DesktopCustomization.Default.finderOpacityPercent) {
             update { copy(finderOpacityPercent = it) }

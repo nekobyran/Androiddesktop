@@ -31,64 +31,191 @@ class NekoAgentWorkspace(
 
     internal fun windowSnapshot(): List<Window> = windows()
 
-    private data class Pending(val name: String, val artifactId: String?, val packageName: String, val priorWindows: Set<Int>)
+    private data class Pending(
+        val name: String,
+        val artifactId: String?,
+        val packageName: String,
+        val priorWindows: Set<Int>,
+        val callId: String,
+    )
     private val prefs = context.applicationContext.getSharedPreferences("neko_agent_workspace", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val runId = UUID.randomUUID().toString()
     private val artifacts = mutableMapOf<String, LinkedHashMap<String, JSONObject>>()
+    private val processes = mutableMapOf<String, MutableMap<Int, String>>()
     init {
         val saved = runCatching { JSONObject(prefs.getString("artifacts", "{}")!!) }.getOrDefault(JSONObject())
+        var changed = false
         saved.keys().forEach { sessionId ->
             val list = saved.optJSONArray(sessionId) ?: return@forEach
             val map = linkedMapOf<String, JSONObject>()
             for (i in 0 until list.length()) {
                 val item = list.getJSONObject(i)
+                if (item.optString("kind") == "command" && item.optString("status") in setOf("running", "waiting")) {
+                    val exit = item.opt("exitCode") as? Number
+                    val status = when {
+                        exit != null -> if (exit.toInt() == 0) "completed" else "failed"
+                        registered(sessionId, item) -> {
+                            processes.getOrPut(sessionId) { mutableMapOf() }[item.getInt("processId")] = item.getString("id")
+                            "waiting"
+                        }
+                        else -> {
+                            forgetProcess(sessionId, item)
+                            "unknown"
+                        }
+                    }
+                    if (status != item.optString("status")) {
+                        item.put("status", status)
+                        changed = true
+                    }
+                }
                 map[item.getString("id")] = item
             }
             artifacts[sessionId] = map
         }
+        if (changed) saveArtifacts()
     }
-    private val pending = mutableMapOf<String, Pending>()
-    private val notes = runCatching { JSONArray(prefs.getString("notes", "[]")) }.getOrDefault(JSONArray())
+    private val pending = mutableMapOf<String, MutableList<Pending>>()
 
-    fun toolStart(sessionId: String, name: String, args: JSONObject) {
+    private fun registered(sessionId: String, item: JSONObject): Boolean {
+        val token = item.opt("processRegistration") as? String ?: return false
+        return HegimiUnifiedExec.registration(sessionId, item.optInt("processId", -1)) == token
+    }
+
+    private fun forgetProcess(sessionId: String, item: JSONObject) {
+        processes[sessionId]?.remove(item.optInt("processId", -1), item.getString("id"))
+        item.remove("processRegistration")
+        item.remove("processId")
+    }
+    private val notes = runCatching { JSONArray(prefs.getString("notes", "[]")) }.getOrDefault(JSONArray())
+    private val commandTools = setOf(
+        "exec_command", "write_stdin", "terminal_run", "shell", "asl_run", "linux_run", "neko_linux_run",
+        "android_shell", "adb_shell", "adb_action", "ide", "agent_install", "asl_install", "opencode_install",
+        "asw_install", "asw_install_pcl2", "open_pcl2",
+    )
+
+    fun toolStart(sessionId: String, name: String, args: JSONObject, callId: String = "") {
+        val calls = pending.getOrPut(sessionId) { mutableListOf() }
+        if (callId.isNotEmpty() && calls.any { it.callId == callId && it.name == name }) return
         val existing = windows()
         val windowId = args.optInt("window_id", -1)
         val window = existing.firstOrNull { it.id == windowId }
         val packageName = if (name == "app_launch") args.optString("package") else ""
-        val commandTools = setOf("terminal_run", "shell", "asl_run", "linux_run", "neko_linux_run", "android_shell", "adb_shell", "adb_action", "ide", "agent_install", "asl_install", "opencode_install", "asw_install", "asw_install_pcl2", "open_pcl2")
+        val processId = if (name == "write_stdin") args.optInt("session_id", -1) else -1
+        val previous = processes[sessionId]?.get(processId)?.let { entries(sessionId)[it] }
+            ?.takeIf { item ->
+                val token = HegimiUnifiedExec.registration(sessionId, processId)
+                if (token != null) token == item.opt("processRegistration")
+                else !item.has("processRegistration") || calls.any { it.artifactId == item.optString("id") }
+            }
         val artifact = when {
+            previous != null -> previous
             window != null && (name.startsWith("browser_") || name.startsWith("computer_") || name.startsWith("window_")) -> windowArtifact(sessionId, window)
-            name in commandTools -> JSONObject().put("id", "command:${UUID.randomUUID()}")
-                .put("kind", "command").put("title", name)
-                .put("subtitle", args.optString("command").ifBlank { args.toString() })
-                .put("windowId", -1).also { entries(sessionId)[it.getString("id")] = it }
+            name in commandTools -> {
+                val subtitle = when (name) {
+                    "exec_command" -> args.optString("cmd")
+                    "write_stdin" -> "session_id=$processId"
+                    else -> args.optString("command").ifBlank { args.toString() }
+                }
+                JSONObject().put("id", "command:${UUID.randomUUID()}")
+                    .put("kind", "command").put("title", name).put("subtitle", subtitle)
+                    .put("windowId", -1).also { entries(sessionId)[it.getString("id")] = it }
+            }
             else -> null
         }
         artifact?.put("status", "running")
-        pending[sessionId] = Pending(name, artifact?.optString("id"), packageName, existing.map { it.id }.toSet())
-        saveArtifacts()
+        calls.add(Pending(name, artifact?.optString("id"), packageName,
+            if (packageName.isEmpty()) emptySet() else existing.map { it.id }.toSet(), callId))
+        if (artifact != null) saveArtifacts()
     }
 
-    fun toolResult(sessionId: String, name: String, output: String) {
-        val call = pending.remove(sessionId) ?: return
-        if (call.name != name) return
-        var artifact = call.artifactId?.let { entries(sessionId)[it] }
-        if (call.packageName.isNotBlank() && !output.startsWith("启动失败") && !output.startsWith("错误")) {
+    private fun resultObject(output: String): JSONObject? {
+        if (!output.startsWith('{')) return null
+        return try {
+            JSONObject(output)
+        } catch (_: org.json.JSONException) {
+            // Shell output can be arbitrary text beginning with a brace.
+            null
+        }
+    }
+
+    private fun appendOutput(artifact: JSONObject, text: String) {
+        val joined = artifact.optString("output") + text
+        val start = (joined.length - 12000).coerceAtLeast(0)
+        artifact.put("output", joined.substring(if (start > 0 && joined[start].isLowSurrogate()) start + 1 else start))
+    }
+
+    fun toolResult(sessionId: String, name: String, output: String, callId: String = "") {
+        val calls = pending[sessionId] ?: return
+        val index = calls.indexOfFirst { it.name == name && it.callId == callId }
+        if (index < 0) return
+        val call = calls.removeAt(index)
+        if (calls.isEmpty()) pending.remove(sessionId)
+        var target = call.artifactId?.let { entries(sessionId)[it] }
+        val text = output.trimStart()
+        val result = resultObject(text)
+        val unified = name == "exec_command" || name == "write_stdin"
+        val exit = (result?.opt("exit_code") as? Number ?: result?.opt("exitCode") as? Number)?.toInt()
+        val error = result?.takeUnless { it.isNull("error") }?.optString("error").orEmpty()
+        val failed = text.startsWith("错误") || text.startsWith("启动失败") ||
+            text.startsWith("已取消") || text.startsWith("已停止") || text.startsWith("插件调用已取消") ||
+            error.isNotBlank() || result?.opt("ok") == false || result?.opt("success") == false ||
+            (exit != null && exit != 0) || result?.optString("status") in setOf("failed", "cancelled", "canceled", "stopped", "interrupted")
+        if (call.packageName.isNotBlank() && !failed) {
             val matching = windows().filter { it.packageName == call.packageName }
             val actualWindow = matching.lastOrNull { it.id !in call.priorWindows } ?: matching.firstOrNull { it.focused }
-            if (actualWindow != null) artifact = windowArtifact(sessionId, actualWindow)
+            if (actualWindow != null) target = windowArtifact(sessionId, actualWindow)
         }
-        artifact?.put("status", if (output.startsWith("错误") || output.startsWith("启动失败")) "failed" else "completed")
-        artifact?.put("output", output.take(12000))
+        val artifact = target ?: return
+        val id = artifact.getString("id")
+        // A rejected concurrent poll may arrive after the successful reader delivered the exit code.
+        if (unified && artifact.has("exitCode")) return
+        val continuation = if (unified && exit == null) result?.optInt("session_id", -1)?.takeIf { it > 0 } else null
+        if (unified) {
+            if (continuation != null) {
+                val token = HegimiUnifiedExec.registration(sessionId, continuation)
+                artifact.put("processId", continuation).put("processRegistration", token)
+                processes.getOrPut(sessionId) { mutableMapOf() }[continuation] = id
+            }
+            if (exit != null) {
+                forgetProcess(sessionId, artifact)
+                artifact.put("exitCode", exit)
+            }
+            appendOutput(artifact, result?.optString("output", output) ?: output)
+            if (error.isNotBlank() && result?.has("output") == true) appendOutput(artifact, "\n$error")
+        } else {
+            artifact.put("output", output.take(12000))
+        }
+        val status = when {
+            unified && exit != null -> if (failed) "failed" else "completed"
+            calls.any { it.artifactId == id } -> "running"
+            continuation != null || unified && registered(sessionId, artifact) -> "waiting"
+            unified && artifact.has("processId") -> "unknown"
+            failed -> "failed"
+            unified -> "unknown"
+            else -> "completed"
+        }
+        if (status == "unknown") forgetProcess(sessionId, artifact)
+        artifact.put("status", status)
         saveArtifacts()
     }
 
-    /** Ends the pending artifact when a turn is cancelled or fails; this does not stop its underlying task. */
+    /** A failed model turn is not evidence that a background command exited. */
     fun finishTurn(sessionId: String, reason: String) {
-        val call = pending.remove(sessionId) ?: return
-        val artifact = call.artifactId?.let { entries(sessionId)[it] } ?: return
-        artifact.put("status", "failed").put("output", reason)
+        val ids = pending.remove(sessionId).orEmpty().mapNotNull { it.artifactId }.toMutableSet()
+        ids.addAll(processes[sessionId].orEmpty().values)
+        if (ids.isEmpty()) return
+        for (id in ids) {
+            val artifact = entries(sessionId)[id] ?: continue
+            if (artifact.optString("status") !in setOf("running", "waiting")) continue
+            if (registered(sessionId, artifact)) {
+                artifact.put("status", "waiting")
+                continue
+            }
+            forgetProcess(sessionId, artifact)
+            artifact.put("status", if (artifact.optString("kind") == "command") "unknown" else "failed")
+            appendOutput(artifact, if (artifact.optString("output").isEmpty()) reason else "\n$reason")
+        }
         saveArtifacts()
     }
 
@@ -97,7 +224,26 @@ class NekoAgentWorkspace(
         val result = JSONArray()
         var changed = false
         entries(sessionId).values.forEach { artifact ->
-            val item = JSONObject(artifact.toString()).apply { remove("uri") }
+            if (artifact.optString("status") == "waiting" && artifact.has("processRegistration") &&
+                !registered(sessionId, artifact)) {
+                forgetProcess(sessionId, artifact)
+                artifact.put("status", "unknown")
+                changed = true
+            }
+            val item = JSONObject(artifact.toString()).apply {
+                remove("uri")
+                remove("processRegistration")
+            }
+            val notice = when (item.optString("status")) {
+                "waiting" -> "等待读取结果（session_id=${item.getInt("processId")}）"
+                "unknown" -> "命令状态未知，未取得退出码"
+                else -> null
+            }
+            if (notice != null) {
+                item.put("subtitle", "$notice · ${item.optString("subtitle")}")
+                val output = item.optString("output")
+                item.put("output", if (output.isBlank()) notice else "$output\n$notice")
+            }
             if (item.optInt("windowId", -1) >= 0) {
                 val window = if (item.optString("id").startsWith("window:$runId:")) current[item.optInt("windowId")] else null
                 if (window == null) item.put("status", "closed") else {
@@ -153,6 +299,7 @@ class NekoAgentWorkspace(
     internal fun removeSession(sessionId: String) {
         artifacts.remove(sessionId)
         pending.remove(sessionId)
+        processes.remove(sessionId)
         for (i in notes.length() - 1 downTo 0) {
             if (notes.getJSONObject(i).optString("sessionId") == sessionId) notes.remove(i)
         }

@@ -288,8 +288,8 @@ window.addEventListener("message", (event) => {
         send("sidebar-result", {sessionId:event.sessionId, requestId:event.requestId, result});
         break;
       }
-      case "inspector-preview":
-        layoutPlugin?.preview(event);
+      case "file-panel-closed":
+        layoutPlugin?.fileClosed(event);
         break;
       case "workspace-preview":
         agentWorkspace.preview(event);
@@ -690,9 +690,12 @@ function updateComposer() {
   const pending = session?.pendingImages || [];
   const imagesAllowed = !!state && modelConnected(state) && state.config.imageInput === true;
   const sessionId = String(state?.sessionId ?? "");
-  $("send").disabled = !state || busy || pendingSends.has(sessionId) || !!session?.pendingImageLoading
+  const steer = busy && !pending.length && !!$("input").value.trim() && !/^\/tool\s/i.test($("input").value.trim());
+  $("send").disabled = !state || (busy && !steer) || pendingSends.has(sessionId) || !!session?.pendingImageLoading
     || (!pending.length && !$("input").value.trim()) || (pending.length > 0 && !imagesAllowed);
-  $("send").hidden = busy;
+  $("send").hidden = busy && !steer;
+  $("send").setAttribute("aria-label",busy ? "补充当前任务" : "发送");
+  $("send").title = $("send").getAttribute("aria-label");
   $("stop").hidden = !busy;
 
   const attachments = $("composer-attachments");
@@ -1481,7 +1484,7 @@ $("input").addEventListener("keydown", (event) => {
 });
 $("composer").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!state || state.busy || $("send").disabled) return;
+  if (!state || $("send").disabled) return;
   const text = $("input").value;
   const sessionId = String(state.sessionId);
   let prompt = text.trim();
@@ -1564,11 +1567,11 @@ const agentWorkspace = window.NekoWorkspace.create({
     if (focus) input.focus();
     updateComposer();
   },
-  onOpenChange: (open, section) => {
+  onOpenChange: (open, section, file) => {
     if (open) {
       $("input").blur();
       detailsOpen = !!layoutPlugin;
-      if (layoutPlugin) { selectPanel(""); layoutPlugin.dock(section); }
+      if (layoutPlugin) { selectPanel(""); layoutPlugin.dock(section,file); }
       if (drawerMode()) sidebarOpen = false;
       applyLayout();
     }
@@ -1581,7 +1584,7 @@ function drawerMode() {
 function refreshLayoutPlugin() {
   const enabled = pagePluginEnabled(chatLayout);
   if (enabled && !layoutPlugin) {
-    layoutPlugin = chatLayout.install({ $, make, icon, button, toggleSidebar, getState:()=>state,
+    layoutPlugin = chatLayout.install({ revealInspector() { detailsOpen=true; if (drawerMode()) sidebarOpen=false; selectPanel(""); applyLayout(); }, $, make, icon, button, toggleSidebar, getState:()=>state,
       workspace:agentWorkspace,openAction,fill,showSessionMenu,switchConversation,send,
       sidebarVisible: () => sidebarOpen,
       setSidebar(open) { sidebarOpen = open; applyLayout(); },

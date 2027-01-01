@@ -36,13 +36,14 @@ internal class HegimiBackgroundWindows(context: Context) {
         return org.json.JSONArray(windows.values.filter { it.owner === owner && !it.owner.cancelled }.map { it.json() })
     }
 
-    fun preview(session: String, displayId: Int): android.graphics.Bitmap = synchronized(operations) {
+    fun preview(session: String, displayId: Int): android.graphics.Bitmap {
         val owner = synchronized(owners) { owners[session] } ?: error("后台会话已关闭")
         val window = windows[displayId]?.takeIf { it.owner === owner } ?: error("后台窗口已关闭")
         checkTarget(window)
         val capture = core.captureDisplay(displayId)
         val bitmap = capture.bitmap ?: error(capture.response)
-        try {
+        return try {
+            check(windows[displayId] === window) { "后台窗口已切换" }
             checkTarget(window)
             bitmap
         } catch (error: Exception) {

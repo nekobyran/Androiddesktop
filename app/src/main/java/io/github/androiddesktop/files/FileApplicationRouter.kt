@@ -138,11 +138,29 @@ class FileApplicationRouter(
         defaultsFile.openRead().bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
     } else JSONObject()
 
+    @Synchronized
     private fun saveDefault(extension: String, id: String) {
         val value = defaults().put(extension, id)
         val output = defaultsFile.startWrite()
         try { output.write(value.toString().toByteArray(Charsets.UTF_8)); defaultsFile.finishWrite(output) }
         catch (error: Exception) { defaultsFile.failWrite(output); throw error }
+    }
+
+    internal fun associations(extension: String, handler: String?): Pair<String, List<FileApplicationChoice>> {
+        require(extension.isNotBlank() && extension.none { it.isWhitespace() || it == '/' || it == '\\' }) {
+            "请输入有效的文件后缀"
+        }
+        val title = "file.$extension"
+        val options = listOf(FileApplicationChoice("ask", "每次询问")) + choices(title, mimeType(title))
+        if (handler != null) {
+            require(options.any { it.id == handler }) { "请选择该后缀的可用应用" }
+            saveDefault(extension, handler)
+        }
+        val saved = defaults().optString(extension)
+        val effective = options.firstOrNull { it.id == saved } ?: options.firstOrNull {
+            it.builtin != null || it.special != null
+        } ?: options.first()
+        return effective.id to options
     }
 
     private fun choices(title: String, mimeType: String): List<FileApplicationChoice> {

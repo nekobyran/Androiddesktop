@@ -49,7 +49,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
         val chatgpt: Boolean get() = pluginId == HegimiModelProviders.OPENAI && accountId != null
     }
 
-    data class ContextUsage(val used: Long, val limit: Long? = null, val source: String = "upstream")
+    data class ContextUsage(val used: Long, val limit: Long? = null, val source: String = "upstream", val billed: Long = used)
 
     data class ImageView(val title: String, val bytes: ByteArray)
     data class Step(val role: String, val text: String, val toolName: String? = null, val toolArgs: String? = null,
@@ -59,6 +59,7 @@ class AgentEngine(private val bus: ShellCommandBus) {
 
     /** 外部扩展工具（插件等）：并入在线 tools 数组，并在原生工具缺失时兜底分发。 */
     internal interface ExtensionTools {
+        fun controls(): HegimiTurnControls? = null
         fun toolSearch(): HegimiToolSearch? = null
         fun hostedToolEnabled(id: String): Boolean = false
         fun recallImage(id: String): ImageView? = null

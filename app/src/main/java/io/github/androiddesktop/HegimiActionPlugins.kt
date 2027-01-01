@@ -33,7 +33,9 @@ internal class HegimiActionPlugins(
             Triple(JOURNAL, "执行记录", "筛选工具结果，查看异常并整理交接草稿"),
         )
         private val readOnly = setOf(HegimiToolSearch.NAME, HegimiSidebar.NAME, "desktop_settings_get",
-            "settings_catalog", "settings_controls", "ide_read_file", "ide_build_result",
+            "files_stat", "files_open", "get_goal", "get_context_remaining", "sleep", "wait_for_environment", "send_message_to_user_async",
+            "request_user_input_async", "list_agents", HegimiPluginRequests.LIST,
+            "settings_catalog", "settings_controls", HegimiSettingOwners.READ, "ide_read_file", "ide_build_result",
             "list_mcp_resources", "list_mcp_resource_templates",
             "read_mcp_resource", "clock", "request_user_input", "read_file", "list_dir", "grep_files",
             "delay", "wait", "wait_agent", "window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions",
@@ -75,6 +77,8 @@ internal class HegimiActionPlugins(
         hiddenBrowser.clear()
     }
     fun tools(id: String): List<String> = schemas.keys.filter { owner(it) == id }
+    fun browserSurface(session: String) = if (enabled(BACKGROUND) && enabled(HegimiWorkspacePlugins.BROWSER))
+        hiddenBrowser.surface(session) else null
 
     fun mode(session: String) = prefs.getString("mode:$session", "execute") ?: "execute"
     fun restriction(session: String, name: String): String? {
@@ -222,11 +226,20 @@ internal class HegimiActionPlugins(
                 lastWindowSession = session
                 val current = JSONObject().put("time", System.currentTimeMillis()).put("windows", snapshot())
                 lastSnapshot = current
+                main.postDelayed({
+                    if (lastSnapshot === current && !current.has("permissions") && !current.has("probeError")) {
+                        current.put("probeError", "授权检查超时，请重新查询")
+                        changed()
+                    }
+                }, 12_000)
                 CoreIoDispatcher.execute {
-                    val data = status.probe()
+                    val data = runCatching { status.probe() }
                     main.post {
                         if (lastSnapshot === current && enabled(WINDOWS) && enabled("official-desktop")) {
-                            current.put("permissions", data.put("desktopStarted", workspace.desktopStarted()))
+                            data.fold({
+                                current.remove("probeError")
+                                current.put("permissions", it.put("desktopStarted", workspace.desktopStarted()))
+                            }, { current.put("probeError", "授权检查失败，请检查服务后重试") })
                             changed()
                         }
                     }
@@ -332,12 +345,15 @@ internal class HegimiActionPlugins(
             check(available(name, session)) { "当前会话未授权该工具或尚无资料" }
             if (owner(name) == BACKGROUND) {
                 if (name == "window_background_browser") {
-                    return onMain {
+                    val result = onMain {
                         check(available(name, session)) { "后台浏览器已停用" }
                         hiddenBrowser.perform(session, args)
-                    }.get(25, TimeUnit.SECONDS).toString()
+                    }.get(25, TimeUnit.SECONDS)
+                    changed()
+                    return result.toString()
                 }
                 val response = background.invoke(session, name, args)
+                if (name == "window_background_create" || name == "window_background_close") changed()
                 if (name == "window_background_list") {
                     response.put("browser_open", onMain { hiddenBrowser.exists(session) })
                 }

@@ -14,7 +14,7 @@ internal object HegimiParallelTools {
         "files_list", "files_search", "office_info", "media_info",
         "reference_list", "reference_search", "reference_read", "delay", "wait", "wait_agent")
     private const val WIDTH = 4
-    private val controls = setOf("send_input", "close_agent", "resume_agent")
+    private val controls = setOf("send_input", "close_agent", "resume_agent", "interrupt_agent", "send_message", "followup_task")
     fun independent(name: String) = name in reads
     private val pool = Executors.newFixedThreadPool(WIDTH) { task ->
         Thread(task, "hegimi-tool-read").apply { isDaemon = true }
@@ -47,6 +47,8 @@ internal object HegimiParallelTools {
             }
             pending.add(executor(name).submit(Runnable(action)))
         }
+
+        fun activeReads() = readers.any { !it.isDone } || agentWaits.any { !it.isDone }
 
         fun drain(before: String) {
             readers.forEach { it.get() }
