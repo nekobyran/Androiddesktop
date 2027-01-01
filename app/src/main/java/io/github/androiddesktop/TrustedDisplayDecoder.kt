@@ -213,6 +213,12 @@ class TrustedDisplayDecoder(
         fun formatFor(codec: MediaCodec): MediaFormat =
             MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (Build.VERSION.SDK_INT >= 30 && codec.codecInfo
+                        .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                        .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
                 configureAdaptiveBounds(codec, this)
             }
         val recoveryCodec = if (recoverBlackFrame) findSoftwareAvcDecoderName(null) else null

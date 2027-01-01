@@ -342,9 +342,7 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
                 dockIdleHideToken += 1
                 desktopChromeViews().forEach { view ->
                     if (view is DesktopTopBarLayout) {
-                        val keepBar = fullscreenFront && !chromeSuppressedByShell &&
-                            !compactPickerExpanded && customization.finderEnabled && desktopWindowModeActive()
-                        view.setChromeShown(keepBar)
+                        view.setChromeShown(false)
                         return@forEach
                     }
                     view.animate().cancel()

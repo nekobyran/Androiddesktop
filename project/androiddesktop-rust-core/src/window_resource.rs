@@ -60,6 +60,14 @@ pub(crate) fn plan(
     if live == 0 {
         return result;
     }
+    if live == 1 {
+        let only = candidates[0];
+        result[0] = refresh;
+        result[1] = 1;
+        result[only + 2] = refresh;
+        result[cpu_start + only] = 100;
+        return result;
+    }
 
     // Scale the aggregate budget with the available cores, but keep every
     // visible producer at a usable minimum and never exceed its display rate.
