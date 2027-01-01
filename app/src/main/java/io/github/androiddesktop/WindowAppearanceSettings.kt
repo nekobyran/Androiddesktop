@@ -11,7 +11,7 @@ internal fun DesktopSettingsPanel.addWindowAppearance(
     initial: String, select: (String) -> Unit, pick: () -> Unit, changed: () -> Unit,
 ) {
     val storage = WindowAppearanceStore(context)
-    val labels = linkedMapOf(WindowAppearanceStore.GLOBAL to ui("全部自有应用"))
+    val labels = linkedMapOf(WindowAppearanceStore.GLOBAL to ui("全局（含桌面选中图标）"))
     apps.forEach { labels[it.packageName] = it.label }
     labels.putIfAbsent(STAGE_PACKAGE, ui("台前调度"))
     val group = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -38,7 +38,7 @@ internal fun DesktopSettingsPanel.addWindowAppearance(
         group.addView(toggleRow(ui("模糊窗口背景"), ui("未选择壁纸时模糊下方桌面。"), look.blur, true) {
             save(look.copy(blur = it))
         })
-        group.addView(sliderRow(ui("窗口模糊半径"), look.radiusDp, 1, 40, " dp", 22) {
+        group.addView(sliderRow(ui(if (key.isEmpty()) "全局模糊半径" else "窗口模糊半径"), look.radiusDp, 1, 40, " dp", 22) {
             save(look.copy(radiusDp = it))
         })
         group.addView(actionRow(if (key.isEmpty()) ui("恢复默认窗口背景") else ui("跟随全局外观"),

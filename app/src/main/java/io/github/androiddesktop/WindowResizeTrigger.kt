@@ -93,7 +93,7 @@ internal class ResizeTriggerFrame(private val density: Float) {
         tint.color = ColorUtils.setAlphaComponent(Material3Tokens.Primary, if (blur) 66 else 42)
         val saved = canvas.save()
         val gap = minOf(handleHalf, w / 2 - edge)
-        if (gap > 0) canvas.clipOutHandle(w / 2 - gap, w / 2 + gap, minOf(edge, handleHeight))
+        if (gap > 0) excludeControl(canvas, w / 2 - gap, 0, w / 2 + gap, minOf(edge, handleHeight))
         band(canvas, w, edge, blur)
         canvas.restoreToCount(saved)
         val sides = canvas.save()
@@ -110,9 +110,9 @@ internal class ResizeTriggerFrame(private val density: Float) {
     }
 
     @Suppress("DEPRECATION")
-    private fun Canvas.clipOutHandle(left: Int, right: Int, bottom: Int) {
-        if (android.os.Build.VERSION.SDK_INT >= 26) clipOutRect(left, 0, right, bottom)
-        else clipRect(left.toFloat(), 0f, right.toFloat(), bottom.toFloat(), android.graphics.Region.Op.DIFFERENCE)
+    fun excludeControl(canvas: Canvas, left: Int, top: Int, right: Int, bottom: Int) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) canvas.clipOutRect(left, top, right, bottom)
+        else canvas.clipRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), android.graphics.Region.Op.DIFFERENCE)
     }
 }
 

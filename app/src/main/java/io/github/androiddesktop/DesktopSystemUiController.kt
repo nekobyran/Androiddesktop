@@ -606,7 +606,14 @@ class DesktopSystemUiController(
             val gap = bar.gap
             val entryWidth = runningAppEntryWidthPx() + dp(TOP_BAR_BUTTON_SPACING_DP)
             val appCount = if (taskbarEnabled) renderedRunningCount else 0
-            val reserve = minOf(island.preferredWidth(idleWidth), (width - dp(96) - gap * 2).coerceAtLeast(0))
+            // Keep the same direct control-center entry in every layout, even while the island expands.
+            fun cost(view: View) = view.layoutParams.width + dp(TOP_BAR_BUTTON_SPACING_DP)
+            val required = buttons[BarWidget.ControlCenter]?.let { control ->
+                dp(8) + cost(control) + if (priority.size > 1) cost(overflow) else 0
+            } ?: dp(48)
+            val maxSide = ((width - gap * 2 - dp(48)) / 2).coerceAtLeast(0)
+            val reservedSide = required.coerceAtMost(maxSide).coerceAtLeast(dp(48))
+            val reserve = minOf(island.preferredWidth(idleWidth), (width - reservedSide * 2 - gap * 2).coerceAtLeast(0))
             val side = ((width - reserve - gap * 2) / 2).coerceAtLeast(0)
             val slots = ((side - dp(8)).coerceAtLeast(0) / entryWidth)
             val taskSlots = minOf(appCount, slots, MAX_TOP_BAR_RUNNING_APPS + 1)
@@ -649,7 +656,6 @@ class DesktopSystemUiController(
                 bar.post { if (!disposed && dmsBarLayout === bar) refreshRunningApps(force = true) }
             }
             var rightSpace = (side - dp(8)).coerceAtLeast(0)
-            fun cost(view: View) = view.layoutParams.width + dp(TOP_BAR_BUTTON_SPACING_DP)
             val needsOverflow = priority.sumOf { cost(it) } > rightSpace
             overflow.visibility = if (needsOverflow) View.VISIBLE else View.GONE
             if (needsOverflow) rightSpace -= cost(overflow)
@@ -1781,7 +1787,12 @@ class DesktopSystemUiController(
             return
         }
         inbox = null
-        val targetAnchor = anchor ?: activePanelAnchor ?: barSurface
+        val targetAnchor = anchor ?: if (title == activity.desktopText("控制中心")) {
+            val bar = dmsBarLayout
+            bar?.findViewWithTag<View>("topbar-ControlCenter")?.takeIf { it.isShown }
+                ?: bar?.findViewWithTag<View>("topbar-status-overflow")?.takeIf { it.isShown }
+                ?: barSurface
+        } else activePanelAnchor ?: barSurface
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(16))

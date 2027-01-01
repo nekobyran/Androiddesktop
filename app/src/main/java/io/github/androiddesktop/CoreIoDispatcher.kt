@@ -63,8 +63,9 @@ object CoreIoDispatcher {
      * Starts one window on its own worker. Session creation includes core authentication and
      * VirtualDisplay setup, so it must not wait behind another window's resize or release.
      */
-    fun executeWindowStart(block: () -> Unit) {
-        windowStartExecutor.execute(block)
+    fun executeWindowStart(urgent: Boolean = false, block: () -> Unit) {
+        if (urgent) WindowFrameLimitDispatcher.execute(true, block)
+        else windowStartExecutor.execute(block)
     }
 
     fun continueInputAfter(displayId: Int, delayMs: Long, block: () -> Unit) {

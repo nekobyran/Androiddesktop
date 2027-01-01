@@ -233,7 +233,23 @@ internal class NiriTileDrag(private val host: MainActivity.DesktopHost) {
         private fun showDestination() {
             val next = DesktopCoreNative.niriDropTarget(rows, px, py, offset.roundToInt(),
                 layer.width, layer.height, gap, density)
+            // A nearest gap always exists, even far out on empty desktop. Only commit inside its hit area.
+            val row = rows.indices.step(7).first { rows[it] == next[0] }
+            val x = px + offset
+            val reach = 32f * density + gap * 0.5f
+            val near = when (next[1]) {
+                0 -> abs(x - rows[row + 2]) <= reach || (row == 0 && px <= 20f * density)
+                1 -> abs(x - rows[row + 4]) <= reach || layer.width - px <= 20f * density
+                2 -> x in rows[row + 2].toFloat()..rows[row + 4].toFloat() && abs(py - rows[row + 3]) <= reach
+                else -> x in rows[row + 2].toFloat()..rows[row + 4].toFloat() && abs(py - rows[row + 5]) <= reach
+            }
+            if (!near || px !in 0f..layer.width.toFloat() || py !in 0f..layer.height.toFloat()) {
+                destination = null
+                hint.visibility = View.INVISIBLE
+                return
+            }
             if (next.contentEquals(destination)) return
+            hint.visibility = View.VISIBLE
             destination = next
             if (!options.hint) return
             val params = hint.layoutParams as FrameLayout.LayoutParams

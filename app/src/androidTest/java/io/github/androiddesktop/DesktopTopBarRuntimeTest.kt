@@ -235,7 +235,7 @@ class DesktopTopBarRuntimeTest {
         check: (MainActivity, DesktopCustomizationStore, DesktopSystemUiController) -> Unit,
     ) {
         val context = instrumentation.targetContext
-        assumeTrue(context.packageName.endsWith(".nyxuribar"))
+        assumeTrue(context.packageName.endsWith(".nyxuribar") || context.packageName.endsWith(".fitkeys"))
         val store = DesktopCustomizationStore(context)
         val original = store.load()
         val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
@@ -348,6 +348,43 @@ class DesktopTopBarRuntimeTest {
             onMain { message()?.let { DesktopNotificationRepository.dismissVisible(listOf(it)) } }
         }
         await("live notification removal") { message() == null }
+    }
+
+    @Test
+    fun fullWidthCenterAndControlsShareConnectedSurface() = withIslandDesktop(configure = {
+        it.copy(finderLayoutStyle = DesktopTopBarLayoutStyle.FullWidth, finderConnectedRadiusDp = 23,
+            barWidgets = TopBarWidgets(), finderSurfaceStyle = DesktopSurfaceStyle.Gaussian)
+    }) { activity, _, controller ->
+        val bar = readField<DesktopTopBarLayout>(activity, "finderBar")
+        val popup = readField<Lazy<DmsConnectedPopout>>(controller, "topBarPopout\$delegate")
+        val control = bar.findViewWithTag<View>("topbar-ControlCenter")
+        await("full-width control center") { onMainValue {
+            bar.layoutStyle == DesktopTopBarLayoutStyle.FullWidth && control.isShown && control.width > 0 &&
+                bar.center.width > 0 && activity.hasWindowFocus()
+        } }
+        fun surface() = readField<View?>(popup.value, "surfaceView")
+        fun awaitPanel(title: String) = await(title) { onMainValue {
+            readField<String?>(controller, "activePanelTitle") == activity.desktopText(title) &&
+                readField<android.animation.ValueAnimator?>(popup.value, "bodyAnimator") == null
+        } }
+        onMain { check(control.performClick()) }
+        awaitPanel("控制中心")
+        lateinit var shared: View
+        onMain {
+            shared = requireNotNull(surface())
+            check(bar.center.performClick())
+        }
+        awaitPanel("日期与时间")
+        onMain {
+            check(surface() === shared)
+            check(!readField<Boolean>(popup.value, "segmented"))
+            check(readField<IslandContour?>(popup.value, "contour") == null)
+            val radius = readField<Float>(popup.value, "radiusPx")
+            check(kotlin.math.abs(radius - 23f * bar.resources.displayMetrics.density) < 0.5f)
+            check(control.performClick())
+        }
+        awaitPanel("控制中心")
+        onMain { check(surface() === shared) }
     }
 
     @Test

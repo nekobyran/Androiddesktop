@@ -163,7 +163,7 @@ private class SurfaceDisplayOutput(
 
     private companion object {
         const val TAG = "EmbeddedDisplayOutput"
-        val copies = Executors.newSingleThreadExecutor { task ->
+        val copies = Executors.newFixedThreadPool(2) { task ->
             Thread(task, "Androiddesktop-frame-copy").apply { isDaemon = true }
         }
     }

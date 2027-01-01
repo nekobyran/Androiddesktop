@@ -57,6 +57,11 @@ class LauncherIconPreloader(
         changed.toSet().also { changed.clear() }
     }
 
+    internal fun publishShortcut(key: String, drawable: Drawable): Unit = synchronized(lock) {
+        cache[key] = drawable
+        changed += key
+    }
+
     fun invalidatePackages(packages: Collection<String>, userId: Int = android.os.Process.myUid() / 100_000) =
         invalidate(packages.map { DesktopCoreNative.desktopAppIdentity(it, userId) })
 
@@ -64,6 +69,7 @@ class LauncherIconPreloader(
     fun invalidate(keys: Collection<String>) = synchronized(lock) {
         keys.forEach { key ->
             generations[key] = (generations[key] ?: 0) + 1
+            changed.add(key)
             cache.remove(key)
         }
     }
@@ -91,6 +97,7 @@ class LauncherIconPreloader(
                     false
                 } else {
                     cache[key] = resolved
+                    changed.add(key)
                     true
                 }
             }

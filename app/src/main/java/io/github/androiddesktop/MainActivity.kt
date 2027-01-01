@@ -1727,6 +1727,10 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
             }
             bindLauncherActions(this, app, icon)
         }
+
+        fun updateIcon(app: DesktopApp) {
+            icon.setImageDrawable(resolveLauncherIconFast(app))
+        }
     }
 
     private inner class LauncherTileIconView : androidx.appcompat.widget.AppCompatImageView(this@MainActivity) {

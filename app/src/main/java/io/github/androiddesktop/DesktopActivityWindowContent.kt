@@ -181,17 +181,10 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 val targetPackage = window.app.packageName.trim()
         if (isSettingsApp(window.app)) {
             surface.background.alpha = 0
-            val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, window.id) {
-                settingsPanels.containsKey(it) || fileManagerPanels.containsKey(it) || embeddedSessions[it]?.isStarting() == true
-            }
             val panel = DesktopSettingsPanel(
                 context = this,
                 store = customizationStore,
                 onCustomizationChanged = { updated -> applyDesktopCustomization(updated) },
-                onBackdrop = { style ->
-                    val look = WindowAppearanceStore(surface.context).resolve(targetPackage)
-                    backdrop.apply(look.image, style.blurEnabled && style.globalBlurAll && look.blur, look.radiusDp, style.wallpaperOnly)
-                },
                 onCursorPreview = { (rootLayer as? DesktopPointerRoot)?.configure(it) },
                 onPickWallpaper = { pickDesktopWallpaper() },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
@@ -261,16 +254,6 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 onOpenFile = ::openFileDocument,
             )
             surface.background.alpha = 0
-            val backdrop = SettingsBackdrop(surface, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, window.id) {
-                settingsPanels.containsKey(it) || fileManagerPanels.containsKey(it) || embeddedSessions[it]?.isStarting() == true
-            }
-            val appearance = WindowAppearanceStore(surface.context)
-            panel.installBackdrop(customization.surfaces) { style ->
-                val look = appearance.resolve(window.app.packageName)
-                val blur = style.blurEnabled && style.globalBlurAll && look.blur && look.radiusDp > 0
-                backdrop.apply(look.image, blur, look.radiusDp, style.wallpaperOnly)
-                io.github.androiddesktop.files.FileWindowStyle(style, look.image != null || blur)
-            }
             fileManagerPanels[window.id] = panel
             surface.addView(
                 panel,
@@ -755,9 +738,7 @@ private fun MainActivity.DesktopHost.bindWindowBackdrop(
     surface: FrameLayout? = null,
     dialog: Boolean = false,
 ) {
-    val backdrop = SettingsBackdrop(frame, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, frame.windowId) {
-        settingsPanels.containsKey(it)
-    }
+    val backdrop = SettingsBackdrop(frame, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, frame.windowId) { embeddedSessions[it]?.isStarting() == true }
     val store = WindowAppearanceStore(frame.context)
     val packageName = when (panel) {
         is AswRfbView -> aswPackage
@@ -780,7 +761,6 @@ private fun MainActivity.DesktopHost.bindWindowBackdrop(
             backgroundOpacity = minOf(terminal.normalizedOpacity, opacity),
         )
         val clearHost = panel is TerminalPanel && terminal.transparentBackground
-        frame.hasWindowBlur = blur && radius > 0
         frame.background.alpha = if (clearHost) 0 else frameAlpha
         backdrop.apply(look?.image, blur, radius, style.wallpaperOnly)
         surface?.background?.alpha = when {
@@ -865,8 +845,27 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
         content.applyBuiltinDisplayMode(customization.displayMode)
         setContent(content)
         setWindowCorners(customization.windowRadiusDp)
-        if (settingsPanels.containsKey(id) || fileManagerPanels.containsKey(id)) {
+        val settings = settingsPanels[id]
+        val files = fileManagerPanels[id]
+        if (settings != null) {
             background.alpha = 0
+            val backdrop = SettingsBackdrop(this, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, id) { embeddedSessions[it]?.isStarting() == true }
+            settings.onBackdrop = { style ->
+                val look = WindowAppearanceStore(context).resolve(windowApps.getValue(id).packageName)
+                backdrop.apply(look.image, style.blurEnabled && style.globalBlurAll && look.blur, look.radiusDp, style.wallpaperOnly)
+            }
+            settings.applyBackdrop(customization.surfaces)
+        } else if (files != null) {
+            background.alpha = 0
+            val backdrop = SettingsBackdrop(this, shellLayoutState.wallpaperBlurTarget, desktopItemLayer, windowLayer, id) { embeddedSessions[it]?.isStarting() == true }
+            val appearance = WindowAppearanceStore(context)
+            val packageName = windowApps.getValue(id).packageName
+            files.installBackdrop(customization.surfaces) { style ->
+                val look = appearance.resolve(packageName)
+                val blur = style.blurEnabled && style.globalBlurAll && look.blur && look.radiusDp > 0
+                backdrop.apply(look.image, blur, look.radiusDp, style.wallpaperOnly)
+                io.github.androiddesktop.files.FileWindowStyle(style, look.image != null || blur)
+            }
         } else if (content is WirelessDebugGuidePanel) {
             bindWindowBackdrop(this, content)
         } else if (content is FrameLayout && id !in embeddedSessions) {

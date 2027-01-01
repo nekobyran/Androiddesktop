@@ -198,8 +198,7 @@ class EmbeddedAppSurfaceView(
     private var launchAccepted = false
     private var lastLaunchResponse = ""
     private var decodedFrameSeen = false
-    private var probingDecoder = -1L
-    private var probingRender = -1L
+    private val firstProbe = FirstFrameProbe(mainHandler)
     private var firstFrameDecoderRecoveryAttempts = 0
     private var firstFrameRelaunchAttempts = 0
     private var firstFrameRelaunchEvents = 0
@@ -722,7 +721,7 @@ class EmbeddedAppSurfaceView(
 
         startWhenVisible = false
         coldStart.finish()
-        coldStart.submit(context) {
+        coldStart.submit(context) { urgent ->
             if (released || !output.isReady || !foregroundRequested) {
                 startWhenVisible = !released
                 startInFlight = false
@@ -730,19 +729,23 @@ class EmbeddedAppSurfaceView(
             } else {
                 // A burst may have changed the grid before this app got its turn.
                 val size = requestedSize()
-                createWindowDisplay(size[0].takeIf { it > 0 } ?: viewWidth, size[1].takeIf { it > 0 } ?: viewHeight)
+                createWindowDisplay(
+                    size[0].takeIf { it > 0 } ?: viewWidth,
+                    size[1].takeIf { it > 0 } ?: viewHeight,
+                    urgent,
+                )
             }
         }
     }
 
-    private fun createWindowDisplay(viewWidth: Int, viewHeight: Int) {
+    private fun createWindowDisplay(viewWidth: Int, viewHeight: Int, urgent: Boolean) {
         val (requestedWidth, requestedHeight) = resolution.target(viewWidth, viewHeight)
         val requestedFps = (sharedFrameBudgetFps.takeIf { it > 0 }
             ?: display?.refreshRate?.roundToInt() ?: DEFAULT_FPS).coerceIn(15, MAX_FPS)
 
         val detectPortrait = resolution.legacyLayout && !output.sameLayer
         val compact = compactViewport
-        CoreIoDispatcher.executeWindowStart {
+        CoreIoDispatcher.executeWindowStart(urgent) {
             val coreStatus = ensureShellCore()
             if (!coreStatus.ready) {
                 val bridge = ShizukuCoreBridge.get(context)
@@ -1207,7 +1210,7 @@ class EmbeddedAppSurfaceView(
                         if (confirmedDecoderGeneration == decoderGeneration &&
                             confirmedRenderingGeneration == renderingGeneration
                         ) {
-                            if (windowFocused && SystemClock.uptimeMillis() - lastInteractionMs < 2500L) {
+                            if (windowFocused && SystemClock.uptimeMillis() - lastInteractionMs in 250L..2500L) {
                                 cacheConfirmedSurfaceFrame()
                             }
                         } else verifyFirstFrame(info, 0)
@@ -1322,6 +1325,7 @@ class EmbeddedAppSurfaceView(
                 lastLaunchResponse = launch.response
                 Log.i("AndroiddesktopPerf", "launchAccepted display=${info.displayId} launchMs=${launchMs.toInt()}")
                 launchAccepted = true
+                if (directAttached) coldStart.onDirectLaunchAccepted()
                 startInFlight = false
                 publish(
                     State(
@@ -1343,11 +1347,14 @@ class EmbeddedAppSurfaceView(
         if (hasConfirmedSurface()) return
         val probeEpoch = decoderGeneration
         val renderEpoch = renderingGeneration
-        // 启动回执、解码输出与上屏回调可能同时到达，同一代只启动一条检查链。
-        if (attempt == 0) {
-            if (probingDecoder == probeEpoch && probingRender == renderEpoch) return
-            probingDecoder = probeEpoch
-            probingRender = renderEpoch
+        if (attempt == 0 && !firstProbe.begin(probeEpoch, renderEpoch, directAttached || decodedFrameSeen)) return
+        if (!directAttached && !decodedFrameSeen) {
+            firstProbe.awaitOutput(FRAME_PROBE_DELAY_MS * (FRAME_PROBE_RETRIES - 5) + 5 * 32L) {
+                if (!released && probeEpoch == decoderGeneration && renderEpoch == renderingGeneration) {
+                    retryFirstFrame(info, FRAME_PROBE_RETRIES, "等待解码器输出超时")
+                }
+            }
+            return
         }
         if (!output.isReady) {
             retryFirstFrame(info, attempt, "Surface 无效")
@@ -1366,7 +1373,7 @@ class EmbeddedAppSurfaceView(
             val visible = copied && WindowFrameCache.isVisibleFrame(bitmap)
             bitmap.recycle()
             val diagnostic = "copy=$copied visible=$visible decodedFrame=$decodedFrameSeen"
-            if (visible && (decodedFrameSeen || directAttached)) {
+            if (visible) {
                 confirmFirstFrameTask(info, attempt, diagnostic)
             } else {
                 retryFirstFrame(info, attempt, diagnostic)
@@ -1562,7 +1569,7 @@ class EmbeddedAppSurfaceView(
                     }
                     taskStillPresent || sessionFirstFrameConfirmed -> {
                         // 允许慢启动应用在后续上屏通知时继续确认，不把任务存在当成画面就绪。
-                        probingDecoder = -1L
+                        firstProbe.reset()
                         publish(currentState.copy(launched = sessionFirstFrameConfirmed,
                             message = "${displayLabel(info)} 等待现有应用会话的可见帧（$diagnostic）"))
                     }
@@ -1573,7 +1580,7 @@ class EmbeddedAppSurfaceView(
                         val relaunchAttempt = firstFrameRelaunchAttempts
                         startInFlight = true
                         launchAccepted = false
-                        probingDecoder = -1L
+                        firstProbe.reset()
                         decodedFrameSeen = false
                         Log.i(
                             "AndroiddesktopEmbedRecovery",
@@ -1646,7 +1653,7 @@ class EmbeddedAppSurfaceView(
                     foregroundResumeStartNanos = 0L
                     lastForegroundResumeMs = null
                     firstFrameRelaunchEvents++
-                    probingDecoder = -1L
+                    firstProbe.reset()
                     Log.i("AndroiddesktopEmbedRecovery", "target=$targetPackage displayId=${info.displayId} coldTaskRestart")
                     verifyFirstFrame(info, 0)
                 } else {
@@ -2011,6 +2018,11 @@ class EmbeddedAppSurfaceView(
         applyRenderingPolicy()
     }
 
+    internal fun prioritizeInteraction() {
+        coldStart.prioritize()
+        resumeIdleOutput()
+    }
+
     internal fun resumeIdleOutput() {
         warmStart.prioritize()
         if (!idleOutputRequested) return
@@ -2340,7 +2352,7 @@ class EmbeddedAppSurfaceView(
             }
         }
         // New display attachments must not queue behind every existing tile's resize.
-        if (attaching && !focused) CoreIoDispatcher.executeWindowStart(current)
+        if (attaching && !focused) CoreIoDispatcher.executeWindowStart(block = current)
         else WindowFrameLimitDispatcher.execute(focused, current)
     }
 
@@ -2467,6 +2479,7 @@ class EmbeddedAppSurfaceView(
     }
 
     private fun forwardTouch(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) coldStart.prioritize()
         val info = sessionInfo ?: return
         val action = event.actionMasked
         if (action !in SUPPORTED_TOUCH_ACTIONS) return
