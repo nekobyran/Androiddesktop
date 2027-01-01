@@ -67,6 +67,8 @@ class DesktopFileDragIntegrationTest {
                     overlay.getChildAt(1) is android.widget.ImageView
             } }
             instrumentation.waitForIdleSync()
+            await("startup backdrop drawn") { onMain { overlay.isLaidOut && overlay.isShown && overlay.alpha == 1f } }
+            awaitFrame(overlay)
             screenshot("launch-blur.png")
             onMainAction {
                 host.rootLayer.removeView(overlay)
@@ -82,6 +84,7 @@ class DesktopFileDragIntegrationTest {
                 }
             } }
             instrumentation.waitForIdleSync()
+            awaitFrame(host.rootLayer)
             screenshot("widget-grid.png")
         }
     }
@@ -116,6 +119,7 @@ class DesktopFileDragIntegrationTest {
                     descendants(original).any { it.contentDescription == "文件 项目笔记.txt" }
             } }
             instrumentation.waitForIdleSync()
+            awaitFrame(frame)
             screenshot("files-blur.png")
             onMainAction {
                 source.applyBackdrop(owner.customization.surfaces.copy(blurEnabled = false))
@@ -253,7 +257,7 @@ class DesktopFileDragIntegrationTest {
         context.getSharedPreferences(DesktopOnboardingOverlay.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).commit()
         val settings = DesktopCustomizationStore(context)
-        settings.save(settings.load().copy(displayMode = DesktopDisplayMode.Android, desktopColumns = 6, desktopRows = 6))
+        settings.save(settings.load().copy(displayMode = DesktopDisplayMode.Android, desktopColumns = 6, desktopRows = 6, desktopCardsEnabled = false))
         val store = DesktopItemStore(context)
         val folder = store.load().firstOrNull { it.title == "常用工具" && it.kind == DesktopItemKind.Folder }?.id
             ?: store.addFolder("常用工具", 0, 0)
@@ -714,6 +718,17 @@ class DesktopFileDragIntegrationTest {
         if (screenshotName != null) screenshot(screenshotName)
         tap(requireNotNull(bounds).let { it.exactCenterX() to it.exactCenterY() })
     }
+    private fun awaitFrame(view: View) {
+        val ready = java.util.concurrent.CountDownLatch(1)
+        onMainAction {
+            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated) {
+                view.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
+                view.invalidate()
+            } else view.postOnAnimation { view.postOnAnimation { ready.countDown() } }
+        }
+        assertTrue(ready.await(3, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
     private fun screenshot(name: String) {
         val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
         try { File(evidence, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } } finally { bitmap.recycle() }

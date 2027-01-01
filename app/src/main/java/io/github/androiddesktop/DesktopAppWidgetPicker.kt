@@ -98,6 +98,7 @@ internal class DesktopAppWidgetPicker(
     private val onSelect: (DesktopAppWidgetPickerEntry) -> Unit,
     private val onReconfigure: (Int) -> Unit,
 ) : LinearLayout(activity) {
+    private var columns = 2
     private val list = LinearLayout(activity)
     private val search = createDesktopMaterialTextField(activity, "搜索应用或小组件")
     private val currentUserId = android.os.Process.myUid() / 100_000
@@ -225,7 +226,7 @@ internal class DesktopAppWidgetPicker(
         )
     }
 
-    private var columns = 2
+
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)

@@ -48,13 +48,35 @@ internal class DesktopPhotoWidgets(private val owner: MainActivity.DesktopHost) 
             owner.customizationStore.save(updated)
             owner.applyDesktopCustomization(updated)
         }
-        val offset = 16 + (cards.size % 6) * 18
+        val slot = initialPosition()
         attach(JSONObject().put("id", UUID.randomUUID().toString())
             .put("images", JSONArray(uris.map(Uri::toString)))
-            .put("x", dp(offset)).put("y", dp(offset))
+            .put("x", slot.first).put("y", slot.second)
             .put("w", dp(200)).put("h", dp(152))
             .put("seconds", 10))
         save()
+    }
+
+    private fun initialPosition(): Pair<Int, Int> {
+        val occupied = mutableListOf<android.graphics.Rect>()
+        val origin = IntArray(2).also(layer::getLocationOnScreen)
+        fun include(view: View) {
+            val rect = android.graphics.Rect()
+            if (!view.getGlobalVisibleRect(rect)) return
+            rect.offset(-origin[0] - layer.paddingLeft, -origin[1] - layer.paddingTop)
+            occupied.add(rect)
+        }
+        owner.desktopItemHost.selectionViews().values.forEach(::include)
+        repeat(layer.childCount) { include(layer.getChildAt(it)) }
+        val w = (layer.width - layer.paddingLeft - layer.paddingRight - dp(200)).coerceAtLeast(0)
+        val h = (layer.height - layer.paddingTop - layer.paddingBottom - dp(152)).coerceAtLeast(0)
+        val step = dp(20).coerceAtLeast(1)
+        val candidate = android.graphics.Rect()
+        for (y in 0..h step step) for (x in 0..w step step) {
+            candidate.set(x, y, x + dp(200), y + dp(152))
+            if (occupied.none { android.graphics.Rect.intersects(it, candidate) }) return x to y
+        }
+        return w / 2 to h / 2
     }
 
     private fun attach(data: JSONObject) {

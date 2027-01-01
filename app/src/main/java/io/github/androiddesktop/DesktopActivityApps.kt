@@ -118,6 +118,7 @@ internal fun MainActivity.DesktopHost.openAppInDesktopWindow(app: DesktopApp, la
 internal fun MainActivity.DesktopHost.createLaunchOverlay(app: DesktopApp): FrameLayout = with(hostActivity) {
     FrameLayout(this).apply {
         alpha = 0f
+        translationZ = ((0 until rootLayer.childCount).maxOfOrNull { rootLayer.getChildAt(it).z } ?: 0f) + 1f
         // 不拦截触摸：快速连点 A/B/C 时后一次点击必须能落到下一个图标上。
         isClickable = false
         isFocusable = false

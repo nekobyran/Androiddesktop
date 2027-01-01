@@ -61,6 +61,7 @@ class FileTabTransferTest {
                             onMessage = {},
                             onOpenFile = { _, _, _ -> },
                         )
+                        panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
                         panels += panel
                         host.addView(panel, FrameLayout.LayoutParams(-1, -1))
                         return panel
@@ -142,12 +143,15 @@ class FileTabTransferTest {
             scenario.onActivity { activity ->
                 controller = AndroidFileManagerController(activity)
                 panel = TabbedFileManagerPanel(activity, controller, activity, onDetachTab = {}, onCloseWindow = {}, onMessage = {}, onOpenFile = { _, _, _ -> })
+                panel.applyBuiltinMode(DesktopDisplayMode.Desktop)
                 activity.setContentView(panel)
                 repeat(2) { ctrl(panel, KeyEvent.KEYCODE_T) }
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity {
                 strip = descendants(panel).filterIsInstance<TabLayout>().single()
+                assertEquals(3, strip.tabCount)
+                assertTrue(strip.isShown)
                 original = (0 until strip.tabCount).map { requireNotNull(strip.getTabAt(it)?.customView) }
                 assertTrue(original[0].performClick())
                 assertEquals(0, strip.selectedTabPosition)

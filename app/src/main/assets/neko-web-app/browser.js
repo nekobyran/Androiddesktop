@@ -211,11 +211,9 @@ function moveTabDrag(event) {
   const overSource = event.clientX >= 0 && event.clientX < window.innerWidth;
   drag.outside = drag.outside ? !overSource || Math.abs(dy) > 30 : Math.abs(dy) > Math.max(52, Math.abs(dx) * .65);
   const followX = horizontal && !drag.outside ? dx : 0;
-  const center = drag.rect.left + drag.rect.width / 2 + followX;
   const from = drag.slots.findIndex(slot => slot.node === drag.item);
-  drag.toIndex = drag.slots.filter(({ node, rect }) =>
-    node !== drag.item && center > rect.left + rect.width / 2).length;
   const step = drag.rect.width + (parseFloat(getComputedStyle($("browser-tabs")).columnGap) || 0);
+  drag.toIndex = Math.min(drag.slots.length - 1, Math.max(0, from + Math.round(followX / step)));
   drag.slots.forEach(({ node }, index) => {
     if (node === drag.item) return;
     const shift = index > from && index <= drag.toIndex ? -step :
