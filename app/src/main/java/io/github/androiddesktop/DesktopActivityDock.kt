@@ -19,6 +19,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
+import androidx.core.view.doOnLayout
 import eightbitlab.com.blurview.CroppedBlurView as BlurView
 import java.util.Locale
 import kotlin.math.floor
@@ -29,6 +30,7 @@ internal class DesktopActivityDockState {
     val runningOrder = linkedSetOf<String>()
     val minimizedGroups = mutableMapOf<String, List<Int>>()
     var refreshPending = false
+    var arrival: DockArrival? = null
     var gallery: DockGallery? = null
     lateinit var feedback: DockFeedback
     lateinit var dockAppsRow: LinearLayout
@@ -99,6 +101,7 @@ internal fun MainActivity.DesktopHost.applyDebugDockPreviewOverride() {
 internal fun MainActivity.DesktopHost.buildDock(): View {
     with(dockState) {
         with(hostActivity) {
+            arrival = null
             dockMagnificationItems.clear()
             dockHoverActive = false
             edgeRevealed = false
@@ -492,18 +495,18 @@ internal fun MainActivity.DesktopHost.refreshDockLayout() {
                 applyDesktopItemChromeInsets()
                 return
             }
-            dockContentBar.post {
-                if (!isDockGlassInitialized || customization.mobileDockActive) return@post
+            dockContentBar.doOnLayout { content ->
+                if (content !== dockContentBar || !isDockGlassInitialized || customization.mobileDockActive) return@doOnLayout
                 val vertical = customization.activeDockDirection.vertical
                 val scale = customization.dockScale
                 val minimumMain = dp(((48 + customization.dockIconSizeDp) * scale).roundToInt())
                 val edgeBudget = dp(if (layoutMetrics.compactPhone) 20 else 42)
-                            val params = dockGlass.layoutParams as? FrameLayout.LayoutParams ?: return@post
-                val viewportParams = dockViewport.layoutParams as? FrameLayout.LayoutParams ?: return@post
+                            val params = dockGlass.layoutParams as? FrameLayout.LayoutParams ?: return@doOnLayout
+                val viewportParams = dockViewport.layoutParams as? FrameLayout.LayoutParams ?: return@doOnLayout
                 if (vertical) {
                     val containerHeight = rootLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
                     val availableHeight = (containerHeight - edgeBudget).coerceAtLeast(minimumMain)
-                    val targetHeight = dockContentBar.measuredHeight.coerceAtLeast(minimumMain).coerceAtMost(availableHeight)
+                    val targetHeight = content.measuredHeight.coerceAtLeast(minimumMain).coerceAtMost(availableHeight)
                     if (params.height != targetHeight) {
                         params.height = targetHeight
                         viewportParams.height = targetHeight
@@ -513,7 +516,7 @@ internal fun MainActivity.DesktopHost.refreshDockLayout() {
                 } else {
                     val containerWidth = rootLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
                     val availableWidth = (containerWidth - edgeBudget).coerceAtLeast(minimumMain)
-                    val targetWidth = dockContentBar.measuredWidth.coerceAtLeast(minimumMain).coerceAtMost(availableWidth)
+                    val targetWidth = content.measuredWidth.coerceAtLeast(minimumMain).coerceAtMost(availableWidth)
                     if (params.width != targetWidth) {
                         params.width = targetWidth
                         viewportParams.width = targetWidth
@@ -564,12 +567,8 @@ internal fun MainActivity.DesktopHost.dockWindowPlan(): DesktopDockModel {
 /** Keep existing item Views while native policy changes their target or position. */
 private fun MainActivity.DesktopHost.reconcileDockRow(row: LinearLayout, desired: List<View>) {
     with(hostActivity) {
-        if (row.layoutTransition == null && !AppMotion.reducedMotion(this)) {
-            row.layoutTransition = android.animation.LayoutTransition().apply {
-                setDuration(180L)
-                enableTransitionType(android.animation.LayoutTransition.CHANGING)
-                enableTransitionType(android.animation.LayoutTransition.DISAPPEARING)
-            }
+        if (row !== dockState.dockMinimizedRow && desired.any { it.parent == null }) {
+            prepareDockArrival()
         }
         (0 until row.childCount).map(row::getChildAt).filter { it !in desired }.forEach { child ->
             dockMagnificationItems.removeAll { it.container === child }
@@ -660,6 +659,7 @@ internal fun MainActivity.DesktopHost.refreshDockApps() {
             desktopSystemUi?.refreshRunningApps()
             if (!isDockAppsRowInitialized) return
             val plan = dockWindowPlan()
+            if (runningDockViews.keys.any { it in pinnedDockIdentities }) prepareDockArrival()
             runningDockViews.keys.retainAll(plan.running.mapNotNull { windowApps[it]?.instanceKey }.toSet())
             val live = plan.running.mapNotNull { windowApps[it]?.instanceKey }
             runningOrder.retainAll(live.toSet())
@@ -1086,6 +1086,11 @@ internal fun MainActivity.DesktopHost.dockSurfaceThicknessPx(): Int {
     }
 }
 
+internal fun MainActivity.DesktopHost.dockPitch(): Float {
+    val geometry = dockGeometry()
+    return (geometry.iconSizePx + geometry.iconSpacingPx).toFloat()
+}
+
 private fun MainActivity.DesktopHost.dockItemGravity(): Int = with(hostActivity) {
     when (customization.activeDockDirection) {
         DesktopBarDirection.Bottom -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -1247,25 +1252,6 @@ private fun MainActivity.DesktopHost.appDockButton(
         }
         box.layoutParams = geometry.slot(customization.activeDockDirection.vertical)
         registerDockMagnificationItem(box, icon, glow, windowId, app.label)
-        if (!AppMotion.reducedMotion(this)) {
-            box.scaleX = 0.3f
-            box.scaleY = 0.3f
-            val pop = SpringState(0.3f)
-            var previous = 0L
-            android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 650L
-                addUpdateListener {
-                    val time = it.currentPlayTime
-                    val step = ((time - previous) * 0.001f).coerceIn(0.0005f, 0.05f)
-                    previous = time
-                    val moving = pop.advance(1f, step, 24f, 0.68f, 0.0005f)
-                    box.scaleX = if (it.animatedFraction == 1f) 1f else pop.position
-                    box.scaleY = box.scaleX
-                    if (!moving) it.cancel()
-                }
-                start()
-            }
-        }
         return box
     }
 }
@@ -1560,7 +1546,7 @@ private fun MainActivity.DesktopHost.dockPointerCell(
     null
 }
 
-private fun MainActivity.DesktopHost.currentDockMagnificationItems(): List<DockMagnificationItem> {
+internal fun MainActivity.DesktopHost.currentDockMagnificationItems(): List<DockMagnificationItem> {
     with(hostActivity) {
         dockMagnificationItems.removeAll { !it.container.isAttachedToWindow && it.container.parent == null }
         val vertical = customization.activeDockDirection.vertical
