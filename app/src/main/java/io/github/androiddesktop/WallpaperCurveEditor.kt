@@ -93,6 +93,7 @@ internal class WallpaperCurveEditor(
         val picker = DesktopDropdownField(context).apply {
             setHint("")
             setValue(context.desktopText(config.easing.label))
+            choices = { PaperEasing.entries.map { context.desktopText(it.label) } }
             contentDescription = context.desktopText("转场缓动") + "，" + context.desktopText(config.easing.label)
             onItemSelected = { setMode(PaperEasing.entries[it]) }
             setOnClickListener {

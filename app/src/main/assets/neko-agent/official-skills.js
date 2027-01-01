@@ -91,7 +91,7 @@ export function skillsPage(ui) {
     mcp: ["MCP","term","添加服务器",()=>ui.editMcp()],
     tools: ["工具","settings","权限规则",openPermissions]
   };
-  let current = "skills";
+  let current = Object.hasOwn(categories,ui.initialTab) ? ui.initialTab : "skills";
   const queries = new Map();
   const tabs = new Map();
   for (const key of Object.keys(categories)) {

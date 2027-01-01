@@ -32,7 +32,11 @@ internal class HegimiActionPlugins(
             Triple(LIBRARY, "会话资料", "仅搜索和读取你主动添加到当前会话的文字"),
             Triple(JOURNAL, "执行记录", "筛选工具结果，查看异常并整理交接草稿"),
         )
-        private val readOnly = setOf("list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "clock", "request_user_input", "read_file", "list_dir", "grep_files", "delay", "wait", "wait_agent", "window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions",
+        private val readOnly = setOf(HegimiToolSearch.NAME, HegimiSidebar.NAME, "desktop_settings_get",
+            "settings_catalog", "settings_controls", "ide_read_file", "ide_build_result",
+            "list_mcp_resources", "list_mcp_resource_templates",
+            "read_mcp_resource", "clock", "request_user_input", "read_file", "list_dir", "grep_files",
+            "delay", "wait", "wait_agent", "window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions",
             "reference_list", "reference_search", "reference_read", "agent_skill_list", "agent_skill_read")
         private val lock = Any()
     }

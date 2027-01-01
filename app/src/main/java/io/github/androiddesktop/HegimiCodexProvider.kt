@@ -18,6 +18,7 @@ internal class HegimiCodexProvider(context: Context, linux: LinuxEnvironment) : 
     val connected get() = enabled && account.isConnected()
     val state get() = account.stateJson().put("enabled", enabled)
     @Volatile internal var models: List<HegimiModels.Item> = emptyList()
+    @Volatile private var searchableModels: Set<String> = emptySet()
 
     fun attach(listener: () -> Unit) = account.addListener(listener)
     fun detach(listener: () -> Unit) = account.removeListener(listener)
@@ -30,6 +31,7 @@ internal class HegimiCodexProvider(context: Context, linux: LinuxEnvironment) : 
     fun pluginChanged(enabled: Boolean) {
         if (!enabled) {
             models = emptyList()
+            searchableModels = emptySet()
             account.stop()
         }
     }
@@ -45,6 +47,7 @@ internal class HegimiCodexProvider(context: Context, linux: LinuxEnvironment) : 
         check(available(config)) { "请先连接 Codex CLI 账号。" }
         val rpc = account.connection()
         val result = mutableListOf<HegimiModels.Item>()
+        val searchable = mutableSetOf<String>()
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
         do {
@@ -58,6 +61,7 @@ internal class HegimiCodexProvider(context: Context, linux: LinuxEnvironment) : 
                 if (entry.optBoolean("hidden")) continue
                 val model = (entry.opt("model") as? String)?.takeIf { it.isNotBlank() } ?: continue
                 val levels = entry.optJSONArray("supportedReasoningEfforts") ?: JSONArray()
+                if (entry.optBoolean("supportsSearchTool")) searchable.add(model)
                 val efforts = (0 until levels.length()).mapNotNull {
                     levels.optJSONObject(it)?.opt("reasoningEffort") as? String
                 }.distinct()
@@ -74,6 +78,7 @@ internal class HegimiCodexProvider(context: Context, linux: LinuxEnvironment) : 
             cursor = (page.opt("nextCursor") as? String)?.takeIf { it.isNotBlank() }
             cursor?.let { check(cursors.add(it)) { "Codex 模型分页重复。" } }
         } while (cursor != null)
+        searchableModels = searchable
         return result
     }
 
@@ -86,13 +91,16 @@ internal class HegimiCodexProvider(context: Context, linux: LinuxEnvironment) : 
             if (tools == null) append("请直接回答用户，不调用工具。")
             else {
                 append(AgentEngine.SYSTEM_PROMPT).append(HegimiParallelTools.INSTRUCTIONS)
-                append("\n仅使用 hegimi 命名空间中已授权的工具执行操作。")
+                append("\n设备操作仅使用 hegimi 命名空间中已授权的工具。")
+                if (tools.hostedToolEnabled(HegimiCodexTurn.CODE_MODE)) append("\n可使用 Codex 代码模式组合已授权的工具。")
+                if (tools.hostedToolEnabled(HegimiCodexTurn.WEB_SEARCH)) append("\n可使用 Codex 联网搜索。")
             }
             request.profileInstructions?.let { append("\n\n").append(it) }
             request.skill?.let { append("\n\n").append(it.title).append("\n").append(it.instructions) }
         }
         return HegimiCodexTurn(account, request.bus, tools,
-            { path -> request.engine.toolImage(path, tools) }, request.config, request.onUsage, request.emit)
+            { path -> request.engine.toolImage(path, tools) }, request.config, request.onUsage, request.emit,
+            request.config.model in searchableModels)
             .run(request.history, request.userMessage, instructions, request.images)
     }
 }

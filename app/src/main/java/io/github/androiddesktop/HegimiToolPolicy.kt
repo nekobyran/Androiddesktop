@@ -18,6 +18,8 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
     private val pending = ConcurrentHashMap<String, Approval>()
 
     fun group(name: String) = when {
+        name in HegimiSettingsPages.names || name.startsWith("desktop_settings_") -> "desktop"
+        name in HegimiIdeTools.names -> "terminal"
         name == "window_background_browser" -> "browser"
         name in setOf("window_background_list", "app_list", "window_list", "desktop_observe", "desktop_permissions") -> "inspect"
         name.startsWith("reference_") -> "references"
@@ -35,7 +37,9 @@ internal class HegimiToolPolicy(context: Context, private val changed: () -> Uni
     }
 
     fun rule(name: String): String =
-        prefs.getString("tool:" + (if (name == "view_image") "view_images" else name), null) ?: prefs.getString("group:" + group(name), null) ?: if (name == "apply_patch") "ask" else "allow"
+        prefs.getString("tool:" + (if (name == "view_image") "view_images" else name), null) ?:
+        prefs.getString("group:" + group(name), null) ?:
+        if (name in setOf("apply_patch", "settings_apply", "desktop_settings_set", "ide_build")) "ask" else "allow"
 
     fun save(key: String, value: String) {
         require(key.matches(Regex("(group|tool):[A-Za-z0-9_.-]{1,190}"))) { "工具标识无效" }

@@ -41,22 +41,22 @@ object AgentToolBridge {
                 .put("cmd", str("要执行的命令"))
                 .put("workdir", str("ASL 工作目录，默认 /root"))
                 .put("shell", str("ASL 内的 shell，默认 /bin/sh"))
-                .put("login", JSONObject().put("type", "boolean").put("description", "是否启动登录 shell，默认否"))
+                .put("login", JSONObject().put("type", "boolean").put("description", "是否启动登录 shell，默认开启"))
                 .put("tty", JSONObject().put("type", "boolean").put("description", "需要伪终端时启用，默认使用管道"))
-                .put("yield_time_ms", int("本次等待毫秒数，默认 10000，0 立即返回").put("minimum", 0).put("maximum", 300000))
+                .put("yield_time_ms", int("默认等待 10000 毫秒，实际范围为 250 到 30000 毫秒").put("minimum", 0).put("maximum", 300000))
                 .put("max_output_tokens", int("单次输出近似 Token 上限，默认 10000").put("minimum", 1).put("maximum", 65536)),
                 listOf("cmd")),
             buildCommand = { "" },
         ),
         ToolSpec(
             name = "write_stdin",
-            description = "向当前对话的执行进程原样写入字符，不自动添加换行。空字符串只读取新增输出。返回 session_id 时可继续调用。",
+            description = "向当前对话以 tty=true 启动的进程原样写入字符，不自动添加换行。空字符串只读取新增输出，管道进程也能轮询。返回 session_id 时可继续调用。",
             parameters = param(JSONObject()
                 .put("session_id", int("exec_command 返回的执行进程编号"))
                 .put("chars", str("原样写入的字符，空字符串仅轮询"))
-                .put("yield_time_ms", int("本次等待毫秒数，默认 1000，0 立即返回").put("minimum", 0).put("maximum", 300000))
+                .put("yield_time_ms", int("输入默认等待 250 毫秒，范围 250 到 30000。空轮询等待 5000 到 300000 毫秒").put("minimum", 0).put("maximum", 300000))
                 .put("max_output_tokens", int("单次输出近似 Token 上限，默认 10000").put("minimum", 1).put("maximum", 65536)),
-                listOf("session_id", "chars")),
+                listOf("session_id")),
             buildCommand = { "" },
         ),
         ToolSpec(

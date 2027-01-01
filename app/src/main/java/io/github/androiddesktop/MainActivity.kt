@@ -1458,6 +1458,16 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
 
     private fun settingsApp(): DesktopApp = desktopHost.settingsApp()
 
+    internal fun settingsForAgent(open: Boolean): DesktopSettingsPanel? {
+        if (open) openAppFromChrome(settingsApp())
+        return settingsPanels.values.lastOrNull { it.isAttachedToWindow }
+    }
+
+    internal fun ideForAgent(): IdePanel? {
+        openAppFromChrome(builtinDesktopApps().first { desktopHost.isIdeApp(it) })
+        return idePanels.values.lastOrNull { it.isAttachedToWindow }
+    }
+
     private fun fileManagerApp(): DesktopApp = desktopHost.fileManagerApp()
 
     private fun browserApp(): DesktopApp = desktopHost.browserApp()

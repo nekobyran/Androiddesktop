@@ -141,6 +141,15 @@ svg { width: 18px; height: 18px; flex: none; fill: currentColor; }
 .message { min-width: 0; margin: 0; color: var(--text); font-size: 14px; line-height: 1.62; overflow-wrap: anywhere; white-space: pre-wrap; }
 .message + .message { margin-top: 25px; }
 .turn-progress { margin-top: 14px; }
+#running-summary {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 5px 12px;
+  border-inline-start: 3px solid var(--accent);
+  margin: 0 8px 7px;
+  overflow-wrap: anywhere;
+}
 .turn-waiting { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--muted); }
 .turn-waiting::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: spin 950ms linear infinite; }
 .message-user {

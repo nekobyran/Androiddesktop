@@ -1,4 +1,4 @@
-export function installProjects({ $, button, icon, make, send, getState, closeSidebar, confirmAction, renderSessions }) {
+export function installProjects({ $, button, icon, make, send, getState, confirmAction, renderSessions }) {
   const directory = $("session-list");
   const collapsed = new Set(JSON.parse(localStorage.getItem("hegimi.project.closed") || "[]"));
   let ticket = 0, receive;
@@ -33,7 +33,17 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
     return b;
   }
   function edit(project, attach) {
-    const modal = make("dialog","project-dialog");
+    const modal = make(attach ? "dialog" : "section","project-dialog");
+    const previous = document.activeElement;
+    const close = () => {
+      receive = null;
+      if (attach && modal.open) modal.close();
+      modal.remove();
+      if (!attach) {
+        directory.hidden = false;
+        previous?.focus({preventScroll:true});
+      }
+    };
     const name = make("input");
     name.placeholder = "输入项目名称";
     name.maxLength = 80;
@@ -44,12 +54,12 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
     const area = make("div","project-folders");
     const header = make("div","project-heading");
     const title = attach ? "文件和文件夹" : project ? "项目设置" : "创建项目";
-    header.append(make("h2","",title),action("关闭","close",()=>modal.close()));
+    header.append(make("h2","",title),action("返回",attach?"close":"back",close));
     const save = button(attach ? "添加到对话" : project ? "保存" : title,()=>{
       if (attach) {
         if (!paths.size) return;
         attach([...paths]);
-        modal.close();
+        close();
         return;
       }
       if (!name.value.trim()) return name.focus();
@@ -79,8 +89,7 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
       if (event.event==="project-saved") {
         expand("root",true);
         expand(event.id,true);
-        modal.close();
-        if (!project) closeSidebar();
+        close();
         return;
       }
       if (event.ticket!==ticket) return;
@@ -91,10 +100,11 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
       const bar = make("div","project-heading");
       bar.append(action("返回","back",()=>stack.length ? browse(stack.pop()) : home()),
         make("span","",event.path || "选择位置"));
-      if(event.path)bar.append(button("选用此文件夹",()=>{paths.add(event.path);home();}));
+      if(event.path && event.selectable !== false)bar.append(button("选用此文件夹",()=>{paths.add(event.path);home();}));
       area.replaceChildren(bar);
       for (const child of event.children) {
-        if (child.directory) area.append(row(child.name,()=>{stack.push(event.path);browse(child.path);}));
+        if (child.ideProject) area.append(button("授权 IDE 工程 · " + child.name,()=>{paths.add(child.path);home();},"project-folder-row"));
+        else if (child.directory) area.append(row(child.name,()=>{stack.push(event.path);browse(child.path);}));
         else area.append(button(child.name,()=>{paths.add(child.path);home();},"project-folder-row"));
       }
       area.scrollTop=0;
@@ -105,9 +115,20 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
     modal.append(header);
     if (!attach) modal.append(make("label","","项目名称"),field,make("label","","源文件夹"));
     modal.append(area,save);
-    modal.onclose=()=>{receive=null;modal.remove();};
-    document.body.append(modal);
-    modal.showModal();
+    if (attach) {
+      modal.onclose=close;
+      document.body.append(modal);
+      modal.showModal();
+    } else {
+      directory.hidden=true;
+      directory.before(modal);
+      modal.addEventListener("keydown",event=>{
+        if (event.key==="Escape") {
+          event.stopPropagation();
+          close();
+        }
+      });
+    }
     if(attach)browse("");else name.focus();
   }
   const pinned=new Set(JSON.parse(localStorage.getItem("hegimi.pinned")||"[]"));
@@ -262,7 +283,6 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
         action("项目设置","more",()=>edit(p)),action("在此项目中新聊天","plus",()=>{
           expand(p.id,true);
           dispatch("start",{id:p.id});
-          closeSidebar();
         }));
       body.append(line,list);
     }
@@ -270,5 +290,9 @@ export function installProjects({ $, button, icon, make, send, getState, closeSi
     top.append(disclosure("root","项目","chevron",body,search),sort,action("创建项目","plus",()=>edit()));
     directory.replaceChildren(top,body);
   }
-  return {render, archivePage, pick:attach=>edit(null,attach), receive:event=>receive?.(event)};
+  function reveal(id) {
+    expand("root",true);
+    expand(id,true);
+  }
+  return {render, reveal, archivePage, pick:attach=>edit(null,attach), receive:event=>receive?.(event)};
 }

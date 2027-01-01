@@ -40,6 +40,15 @@ internal object HegimiWaitTools {
         binding.set(Binding(owner, resolve))
     }
 
+    fun takeWait(): (String, JSONObject) -> String {
+        val context = binding.get()
+        binding.remove()
+        return { name, args ->
+            if (context != null) binding.set(context)
+            invoke(name, args)
+        }
+    }
+
     fun checkActive(owner: Thread) {
         if (Thread.currentThread().isInterrupted || owner.isInterrupted || !owner.isAlive) {
             throw InterruptedException("等待已取消")

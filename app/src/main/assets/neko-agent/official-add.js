@@ -812,35 +812,56 @@ export function installQuestions({make,button,send}) {
     const respond = cancelled => {
       if (request.requestId !== current) return;
       const answers = Object.create(null);
-      for (const [id,input] of fields) {
-        if (!cancelled && !input.value.trim()) return input.focus();
-        answers[id]={answers:[input.value.trim()]};
+      for (const [id,field] of fields) {
+        const note = field.input.value.trim();
+        if (!cancelled && !field.selected && !field.skip && (!field.custom || !note)) {
+          if (!field.custom) return field.firstChoice.focus();
+          field.input.placeholder = "请选择一项或填写自己的回答";
+          return field.input.focus();
+        }
+        const answer = field.skip ? [] : [field.selected || request.otherLabel || "None of the above"];
+        if (note && !field.skip) answer.push("user_note: " + note);
+        answers[id]={answers:answer};
       }
       drafts.delete(current);
-      box.close();
       send("answer-question",{sessionId:request.sessionId,requestId:current,cancelled,answers});
     };
     box.oncancel = e => { e.preventDefault(); respond(true); };
-    for (const {id,header,question,options} of request.questions) {
+    for (const {id,header,question,options,isOther} of request.questions) {
       const field = make("section","ask-field");
       const input = make("textarea");
       input.rows=2;
-      input.placeholder="输入回答";
-      input.value=values.get(id)||"";
+      const saved = values.get(id) || {};
+      input.value=saved.note || "";
       input.setAttribute("aria-label",question);
-      fields.push([id,input]);
+      const entry = {input,selected:saved.selected,skip:saved.skip,custom:isOther !== false || !options.length};
+      fields.push([id,entry]);
       field.append(make("strong","",header),make("p","",question));
       const sync = () => {
-        values.set(id,input.value);
-        for (const b of field.querySelectorAll("button")) b.setAttribute("aria-pressed",String(b.firstChild.textContent===input.value));
+        input.placeholder=entry.selected ? "为选择补充说明（可选）" : "也可以直接输入自己的回答";
+        input.disabled=!!entry.skip;
+        input.hidden=!entry.custom && !entry.selected;
+        values.set(id,{note:input.value,selected:entry.selected,skip:entry.skip});
+        for (const b of field.querySelectorAll(".ask-choice")) {
+          b.setAttribute("aria-pressed",String(!entry.skip && b.dataset.choice===entry.selected));
+        }
+        skip.setAttribute("aria-pressed",String(!!entry.skip));
+        skip.textContent=entry.skip ? "已跳过，点击恢复" : "跳过这题";
       };
       input.oninput=sync;
       for (const {label,description} of options) {
-        const option=button("",()=>{ input.value=label; sync(); },"ask-choice");
+        const option=button("",()=>{
+          entry.selected=entry.selected===label && !entry.skip ? null : label;
+          entry.skip=false;
+          sync();
+        },"ask-choice");
+        option.dataset.choice=label;
+        entry.firstChoice ||= option;
         option.append(make("strong","",label),make("small","",description));
         field.append(option);
       }
-      field.append(input);
+      const skip=button("",()=>{ entry.skip=!entry.skip; sync(); },"small");
+      field.append(input,skip);
       box.append(field);
       sync();
     }
