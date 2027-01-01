@@ -33,6 +33,7 @@ class DisplayModeLifecycleRegressionTest {
     fun mobileDockPinsSurviveRecreationAndHomeRetainsTheApp() = withDesktop(DesktopDisplayMode.Android) {
         val store = DesktopCustomizationStore(context)
         store.save(store.load().copy(mobileDockEnabled = true, dockEnabled = false,
+            monochromeIcons = true, contentOnlyIcons = true,
             dockDirection = DesktopBarDirection.Left, dockMinimizeAnimationEnabled = false))
         val pins = context.getSharedPreferences("androiddesktop.dock", Context.MODE_PRIVATE)
         val original = pins.getString("pinned_identities_v2", null)
@@ -79,6 +80,7 @@ class DisplayModeLifecycleRegressionTest {
                 instrumentation.waitForIdleSync()
                 scenario.onActivity { activity ->
                     val host = readField<MainActivity.DesktopHost>(activity, "desktopHost")
+                    assertTrue(MonochromeIconTint.contentOnlyEnabled)
                     val dock = host.dockHolder
                     val back = dock.findViewWithTag<View>("mobile-dock-back")
                     val home = dock.findViewWithTag<View>("mobile-dock-home")
