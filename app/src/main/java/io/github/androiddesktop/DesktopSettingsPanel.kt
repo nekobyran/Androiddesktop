@@ -55,6 +55,7 @@ class DesktopSettingsPanel(
     private val onPickWallpaper: () -> Unit,
     private val onExtractWallpaper: () -> Int? = { null },
     private val onManageWorkspaces: (() -> Unit)? = null,
+    private val onWindowAdaptation: () -> Unit = {},
     private val onAddDesktopWidget: (DesktopWidgetType) -> Unit,
     private val onShowAppWidgetPicker: () -> Unit,
     private val shortcutStore: DesktopShortcutStore,
@@ -1839,8 +1840,15 @@ class DesktopSettingsPanel(
             onManageWorkspaces?.let { manage ->
                 addView(actionRow(ui("管理工作区"), ui("命名、保留空工作区或调整顺序"), R.drawable.ic_edit_24, manage))
             }
-            addView(toggleRow(ui("多指手势"), ui("三指左右切换列，上下切换工作区。四指上滑打开概览。"), state.workspaceGestures, default = DesktopCustomization.Default.workspaceGestures) {
+            addView(toggleRow(ui("窗口自适应"), ui("按应用方向打开窗口。关闭后画面随窗口拉伸，平铺时仍保留强制横屏。"), DesktopWindowPreferences.adaptive(context), default = true) {
+                DesktopWindowPreferences.setAdaptive(context, it)
+                onWindowAdaptation()
+            })
+            addView(toggleRow(ui("多指手势"), ui("三指左右或上下切换窗口，四指控制工作区和概览。"), state.workspaceGestures, default = DesktopCustomization.Default.workspaceGestures) {
                 update { copy(workspaceGestures = it) }
+            })
+            addView(actionRow(ui("自定义窗口手势"), ui("分别设置三指、四指的四个滑动方向"), R.drawable.ic_tune_24) {
+                showWindowGestures()
             })
             addView(toggleRow(ui("移动后切换工作区"), ui("移动窗口或整列时跟随到目标工作区。关闭后留在当前工作区。"),
                 state.followWorkspaceMove, default = DesktopCustomization.Default.followWorkspaceMove) {
@@ -2207,6 +2215,9 @@ class DesktopSettingsPanel(
         addBarWidgets(this, state.barWidgets)
         addView(toggleRow(ui("显示电量"), null, state.finderShowBattery, default = DesktopCustomization.Default.finderShowBattery) { update { copy(finderShowBattery = it) } })
         addView(toggleRow(ui("显示核心状态"), ui("区分 ADB shell 与 persistent core"), state.finderShowCoreStatus, default = DesktopCustomization.Default.finderShowCoreStatus) { update { copy(finderShowCoreStatus = it) } })
+        addView(actionRow(ui("通知使用权"), ui("在系统设置中允许消息中心和灵动岛读取手机通知")) {
+            DesktopNotificationAccess.open(context)
+        })
         val islandAppsRow = actionRow(
             ui("允许上岛的应用"),
             if (state.finderIslandAllowedPackages.isEmpty()) ui("尚未选择应用") else ui("已允许 %d 个应用").format(state.finderIslandAllowedPackages.size),

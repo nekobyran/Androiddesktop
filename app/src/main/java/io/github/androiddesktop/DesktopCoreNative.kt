@@ -11,6 +11,7 @@ object DesktopCoreNative {
         System.loadLibrary("androiddesktop_core")
     }
 
+    @JvmStatic external fun keymapCompile(commands: String, width: Int, height: Int): IntArray
     @JvmStatic external fun archiveCommand(request: String, progress: ArchiveProgress): String
     @JvmStatic external fun shellSample(previousTicks: Long, previousMs: Long): DoubleArray
 

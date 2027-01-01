@@ -26,7 +26,7 @@ internal class DesktopFileActions(private val desktop: MainActivity.DesktopHost)
         DesktopSelectionController(
             desktop.desktopLayer,
             desktop.desktopItemHost::selectionViews,
-            { desktop.customization.displayMode == DesktopDisplayMode.Desktop },
+            { desktop.desktopWindowModeActive() },
             desktop.desktopItemHost::setSelectedItems,
         ).apply {
             onEmptyLongPress = ::showMenu

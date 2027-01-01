@@ -75,6 +75,59 @@ class BuiltinMediaTest {
         }
 
     @Test
+    fun naturalImageWindowAndExternalTools() = naturalWindowAndExternalTools(BuiltinMediaKind.Image)
+
+    @Test
+    fun naturalVideoWindowAndExternalTools() = naturalWindowAndExternalTools(BuiltinMediaKind.Video)
+
+    private fun naturalWindowAndExternalTools(kind: BuiltinMediaKind) {
+        val context = instrumentation.targetContext
+        org.junit.Assume.assumeTrue(context.packageName.endsWith(".fitkeys"))
+        val store = DesktopCustomizationStore(context)
+        val original = store.load()
+        store.save(original.copy(displayMode = DesktopDisplayMode.Desktop))
+        val prefs = context.getSharedPreferences("androiddesktop.onboarding", 0)
+        val completed = prefs.getBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, false)
+        prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, true).apply()
+        try {
+            val source = if (kind == BuiltinMediaKind.Image) File(folder, "portrait.jpg").also(::createExifJpeg)
+                else File(folder, "landscape.mp4").also(::createAvcMp4)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.run {
+                    val opened = open(scenario, kind, source)
+                    val bench = requireNotNull(opened.panel.workbench)
+                    val aspect = if (kind == BuiltinMediaKind.Image) 2200f / 3200f else 320f / 240f
+                    var lastGeometry = ""
+                    await("natural $kind with right rail") { onMain {
+                        val frame = managedWindows(opened.activity).getValue(opened.windowId)
+                        val rail = bench.outsideTools
+                        val preview = field<View>(opened.panel, if (kind == BuiltinMediaKind.Image) "canvasView" else "playerView")
+                        val geometry = "$kind ratio=${bench.aspect} frame=${frame.x}+${frame.width}x${frame.height} preview=${preview.width}x${preview.height} rail=${rail.isShown} ${rail.x}+${rail.width} inset=${bench.railInset}"
+                        if (lastGeometry != geometry) {
+                            android.util.Log.i("MediaFitTest", geometry)
+                            lastGeometry = geometry
+                        }
+                        rail.isShown && rail.width > 0 && rail.x >= frame.x + frame.width &&
+                            rail.x + rail.width <= (rail.parent as View).width &&
+                            preview.height > 0 && kotlin.math.abs(preview.width - aspect * preview.height) <= 2f
+                    } }
+                    onMainAction {
+                        (opened.panel as BuiltinDisplayTarget).applyBuiltinMode(DesktopDisplayMode.Android)
+                        bench.showTools(true)
+                    }
+                    await("separate mobile $kind controls") { onMain {
+                        val bar = field<View>(bench, "barHost")
+                        !bench.outsideTools.isShown && bar.isShown && bar.height > 0
+                    } }
+                }
+            }
+        } finally {
+            store.save(original)
+            prefs.edit().putBoolean(DesktopOnboardingOverlay.KEY_COMPLETE, completed).apply()
+        }
+    }
+
+    @Test
     fun previewChromeFollowsToolsAndWindowStyle() {
         val image = File(folder, "preview.jpg").also(::createExifJpeg)
         val video = File(folder, "preview.mp4").also(::createAvcMp4)

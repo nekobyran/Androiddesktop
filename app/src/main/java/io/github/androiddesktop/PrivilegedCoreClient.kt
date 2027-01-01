@@ -366,6 +366,10 @@ class PrivilegedCoreClient(context: Context) {
         )
     }
 
+    internal fun keymapTouch(
+        displayId: Int, action: Int, downTime: Long, eventTime: Long, points: String,
+    ): Result = requestInput(displayId, "keymap-touch|$displayId|$action|$downTime|$eventTime|$points")
+
     fun key(displayId: Int, keyCode: Int): Result =
         requestInput(displayId, "key|$displayId|${keyCode.coerceAtLeast(0)}")
 
@@ -709,7 +713,7 @@ class PrivilegedCoreClient(context: Context) {
             if (response.isEmpty()) null else Result(response.startsWith("OK"), response)
         }
 
-        const val CORE_PROTOCOL_VERSION = 29
+        const val CORE_PROTOCOL_VERSION = 30
 
         fun isCurrentProtocolResponse(value: String): Boolean =
             value.startsWith("OK") && value.split(' ').contains("protocol=$CORE_PROTOCOL_VERSION")

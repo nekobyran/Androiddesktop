@@ -1117,7 +1117,7 @@ internal fun MainActivity.DesktopHost.launcherIsFullscreen(): Boolean = with(hos
 }
 
 internal fun MainActivity.DesktopHost.mobileHomeGestureAllowed(): Boolean = with(hostActivity) {
-    customization.displayMode == DesktopDisplayMode.Android &&
+    !desktopWindowModeActive() &&
             !desktopItemHost.isMobileSelectionActive() &&
             !hasDismissibleDesktopOverlay() &&
             columnViews.values.none { it.isShown }

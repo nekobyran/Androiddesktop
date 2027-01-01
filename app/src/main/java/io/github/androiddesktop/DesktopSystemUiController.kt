@@ -40,7 +40,6 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnNextLayout
@@ -432,6 +431,7 @@ class DesktopSystemUiController(
         }
         liveIsland = island
         DesktopNotificationRepository.observe(notificationChanged)
+        DesktopNotificationAccess.reconnect(activity)
         val centerPill = island.view
         centerPill.setOnClickListener { showDateTimePanel(it) }
         clock.setOnClickListener { centerPill.performClick() }
@@ -1356,10 +1356,10 @@ class DesktopSystemUiController(
     private fun refreshTopBarNotifications() {
         val notifications = DesktopNotificationRepository.snapshot()
         inbox?.takeIf { it.isShown && topBarPopout.isShowing }?.let {
-            val enabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
-            val visible = if (enabled) notifications else emptyList()
+            val access = DesktopNotificationAccess.state(activity)
+            val visible = if (access == DesktopNotificationAccess.State.Connected) notifications else emptyList()
             DesktopNotificationRepository.markRead(visible)
-            it.render(visible, enabled, silent)
+            it.render(visible, access, silent)
         }
         updateBell(notifications)
         if (activePanelAnchor === dmsBarLayout?.center) topBarPopout.refreshIslandHeader()
@@ -1632,14 +1632,15 @@ class DesktopSystemUiController(
             topBarPopout.dismiss()
             return
         }
+        DesktopNotificationAccess.reconnect(activity)
         val center = NotificationInbox(activity, ::toggleSilent, {
-            handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            handoffFromActivePanel { DesktopNotificationAccess.open(activity) }
         }, { topBarPopout.dismiss(false) })
-        val enabled = NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
-        val entries = if (enabled) DesktopNotificationRepository.snapshot() else emptyList()
+        val access = DesktopNotificationAccess.state(activity)
+        val entries = if (access == DesktopNotificationAccess.State.Connected) DesktopNotificationRepository.snapshot() else emptyList()
         DesktopNotificationRepository.markRead(entries)
         updateBell(entries)
-        center.render(entries, enabled, silent)
+        center.render(entries, access, silent)
         topBarPopout.show(bar, target, center, 416, dmsBarColor, requestedHeightPx = dp(536),
             connectedRadiusDp = callbacks.customization().finderConnectedRadiusDp)
         inbox = center
@@ -1763,7 +1764,7 @@ class DesktopSystemUiController(
             activity.desktopText("领航工作台") to { handoffFromActivePanel { callbacks.openWorkbench() } },
             activity.desktopText("移动模式") to { handoffFromActivePanel { callbacks.openMobileWorkbench() } },
             activity.desktopText("投屏与显示") to { handoffFromActivePanel { callbacks.showDisplayOutput() } },
-            activity.desktopText("通知设置") to { handoffFromActivePanel { activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } },
+            activity.desktopText("通知设置") to { handoffFromActivePanel { DesktopNotificationAccess.open(activity) } },
             activity.desktopText("启动台") to { handoffFromActivePanel { callbacks.showLauncher(false) } },
             activity.desktopText("显示桌面") to { handoffFromActivePanel { callbacks.showDesktop() } },
             activity.desktopText("搜索") to { handoffFromActivePanel { callbacks.showLauncher(true) } },

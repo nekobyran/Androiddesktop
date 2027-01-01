@@ -1858,6 +1858,8 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::niriManager.isInitialized &&
+            embeddedSessions[niriManager.focusedId]?.keymapOverlay()?.handleKey(event) == true) return true
         if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desktopHost.dockDrag.active) {
             if (event.action == KeyEvent.ACTION_DOWN) desktopHost.dockDrag.cancel()
             return true

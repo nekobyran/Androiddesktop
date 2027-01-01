@@ -6,7 +6,8 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.util.Log
+import android.os.Handler
+import android.os.Looper
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -35,7 +36,7 @@ object DesktopNotificationRepository {
         val appLabel: String,
         val title: String,
         val text: String,
-                        val postedAtMs: Long,
+        val postedAtMs: Long,
         val updatedAtMs: Long,
         val revision: Long,
 
@@ -55,7 +56,7 @@ object DesktopNotificationRepository {
         val clearable: Boolean = true,
     )
 
-        private val entries = ConcurrentHashMap<String, Entry>()
+    private val entries = ConcurrentHashMap<String, Entry>()
     private val revisionCounter = AtomicLong(0L)
     internal var dismiss: ((Array<String>) -> Unit)? = null
     internal var readThrough = 0L
@@ -79,7 +80,7 @@ object DesktopNotificationRepository {
     }
 
 
-        fun replaceAll(values: Array<StatusBarNotification>, packageManager: PackageManager) {
+    fun replaceAll(values: Array<StatusBarNotification>, packageManager: PackageManager) {
         entries.clear()
         values.forEach { posted(it, packageManager, updatedAtMs = it.postTime) }
     }
@@ -111,8 +112,8 @@ object DesktopNotificationRepository {
             appLabel = appLabel,
             title = title.ifBlank { appLabel },
             text = text,
-                                    postedAtMs = value.postTime,
-                        updatedAtMs = updatedAtMs,
+            postedAtMs = value.postTime,
+            updatedAtMs = updatedAtMs,
 
             revision = revisionCounter.incrementAndGet(),
 
@@ -138,27 +139,47 @@ object DesktopNotificationRepository {
         entries.remove(key)
     }
 
-        fun snapshot(): List<Entry> = entries.values.sortedByDescending { it.revision }
+    fun snapshot(): List<Entry> = entries.values.sortedByDescending { it.revision }
 
 }
 
 class DesktopNotificationListenerService : NotificationListenerService() {
     private val removeVisible: (Array<String>) -> Unit = { cancelNotifications(it) }
+    private val handler = Handler(Looper.getMainLooper())
+    private val sync = Runnable { syncActive() }
+    private var connected = false
 
     override fun onListenerConnected() {
+        connected = true
+        handler.removeCallbacks(sync)
+        syncActive()
+    }
+
+    private fun syncActive() {
+        if (!connected) return
+        val values = activeNotifications
+        if (values == null) {
+            handler.postDelayed(sync, 2500L)
+            return
+        }
+        DesktopNotificationRepository.replaceAll(values.sortedBy { it.postTime }.toTypedArray(), packageManager)
         DesktopNotificationRepository.dismiss = removeVisible
-        DesktopNotificationRepository.replaceAll(activeNotifications ?: emptyArray(), packageManager)
         DesktopNotificationRepository.notifyChanged()
     }
 
     private fun releaseListener() {
+        connected = false
+        handler.removeCallbacks(sync)
         if (DesktopNotificationRepository.dismiss === removeVisible) {
             DesktopNotificationRepository.dismiss = null
             DesktopNotificationRepository.clear()
         }
     }
 
-    override fun onListenerDisconnected() = releaseListener()
+    override fun onListenerDisconnected() {
+        releaseListener()
+        DesktopNotificationAccess.reconnect(this)
+    }
 
     override fun onDestroy() {
         releaseListener()
@@ -166,10 +187,9 @@ class DesktopNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn != null) {
+        if (connected && sbn != null) {
             DesktopNotificationRepository.posted(sbn, packageManager)
             DesktopNotificationRepository.notifyChanged()
-            Log.i("AndroiddesktopNotif", "posted package=${sbn.packageName} key=${sbn.key}")
         }
     }
 

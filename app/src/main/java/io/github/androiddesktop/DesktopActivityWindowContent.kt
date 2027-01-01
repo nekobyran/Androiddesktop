@@ -81,17 +81,22 @@ internal fun MainActivity.DesktopHost.addWindow(
 
 
         val id = windowSeq++
+        val fitMedia = mediaInitial != null && customization.displayMode == DesktopDisplayMode.Desktop &&
+            (mediaKind(app) == BuiltinMediaKind.Image || mediaKind(app) == BuiltinMediaKind.Video)
         val cascadeIndex = columnViews.size
         val initialBounds = restored?.floatingBounds ?: if (scratchpad) {
             windowManagementState.spaces.scratchpadId = id
             val inset = windowLayer.width / 10
             Rect(inset, dp(12), windowLayer.width - inset, windowLayer.height * 3 / 5)
+        } else if (customization.displayMode == DesktopDisplayMode.Desktop &&
+            (fitMedia || customization.windowMode == DesktopWindowMode.Freeform)) {
+            preferredWindowBounds(app, cascadeIndex)
         } else defaultInitialFloatingBounds(app, cascadeIndex)
         val state = niriManager.addWindow(
             id = id,
             app = app,
             initialFloatingBounds = initialBounds,
-            openFloating = scratchpad || restored?.floatingBounds != null || customization.windowMode == DesktopWindowMode.Freeform,
+            openFloating = fitMedia || scratchpad || restored?.floatingBounds != null || customization.windowMode == DesktopWindowMode.Freeform,
             // Keep settings in the narrowest preset that still fits the 800dp Nexus layout.
             width = when {
                 customization.windowMode != DesktopWindowMode.Rules -> null
@@ -145,60 +150,13 @@ internal fun MainActivity.DesktopHost.addWindow(
     }
 }
 
-/**
- * 需求 17：给内嵌应用挂上键位映射覆盖层。
- *
- * 覆盖层坐标是相对窗口内容区的归一化比例；注入时换算成该 display 的像素坐标，
- * 走 PrivilegedCoreClient 的 tap/touch/key 通道（与 neko window tap 同一条链路）。
- */
-private fun MainActivity.DesktopHost.attachKeymapOverlay(surface: FrameLayout, windowId: Int, packageName: String) {
-    with(hostActivity) {
-        val profile = runCatching { KeymapStore.load(this, packageName) }.getOrNull() ?: return
-        if (!profile.enabled || profile.controls.isEmpty()) return
-        val overlay = KeymapOverlayView(this, profile)
-        val core = PrivilegedCoreClient(applicationContext)
-        overlay.attach(object : KeymapOverlayView.Injector {
-            private var downAt = 0L
-            private fun displayId(): Int? = embeddedSessions[windowId]?.currentState?.displayId
-            override fun tap(x: Int, y: Int) {
-                displayId()?.let { id -> runCatching { core.tap(id, x, y) } }
-            }
-            override fun touch(down: Boolean, x: Int, y: Int) {
-                val id = displayId() ?: return
-                val now = android.os.SystemClock.uptimeMillis()
-                if (down) downAt = now
-                val action = if (down) 0 else 1
-                runCatching { core.touch(id, action, x, y, downAt.coerceAtLeast(now - 16), now) }
-            }
-            override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) {
-                val id = displayId() ?: return
-                Thread({
-                    val start = android.os.SystemClock.uptimeMillis()
-                    runCatching { core.touch(id, 0, x1, y1, start, start) }
-                    val steps = 6
-                    for (i in 1..steps) {
-                        val t = android.os.SystemClock.uptimeMillis()
-                        val x = x1 + (x2 - x1) * i / steps
-                        val y = y1 + (y2 - y1) * i / steps
-                        runCatching { core.touch(id, 2, x, y, start, t) }
-                        Thread.sleep((durationMs / steps).toLong().coerceAtLeast(8L))
-                    }
-                    val end = android.os.SystemClock.uptimeMillis()
-                    runCatching { core.touch(id, 1, x2, y2, start, end) }
-                }, "neko-keymap-swipe").apply { isDaemon = true; start() }
-            }
-            override fun key(keyCode: Int, down: Boolean) {
-                val id = displayId() ?: return
-                val now = android.os.SystemClock.uptimeMillis()
-                runCatching { core.keyEvent(id, if (down) 0 else 1, keyCode, now, now, 0, 0) }
-            }
-        })
-        surface.addView(
-            overlay,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-        )
-        overlay.bringToFront()
-    }
+internal fun EmbeddedAppSurfaceView.keymapOverlay(): KeymapOverlayView? {
+    val surface = parent as? FrameLayout ?: return null
+    return (0 until surface.childCount).firstNotNullOfOrNull { surface.getChildAt(it) as? KeymapOverlayView }
+}
+
+internal fun MainActivity.DesktopHost.reloadKeymaps() {
+    embeddedSessions.values.forEach { it.keymapOverlay()?.reload() }
 }
 
 internal fun MainActivity.DesktopHost.notifyHegimiSettingsChanged(updated: DesktopCustomization) {
@@ -235,6 +193,7 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 onPickWallpaper = { pickDesktopWallpaper() },
                 onExtractWallpaper = { wallpaperController.currentImageSeed() },
                 onManageWorkspaces = { showWorkspaceManager(this, windowManagementState.spaces) },
+                onWindowAdaptation = ::updateWindowAdaptation,
                 onManagePlugins = {
                     withWebAgent { it.showPluginManager() }.onFailure {
                         DesktopFeedback.show(rootLayer, desktopText("无法打开插件管理器"))
@@ -635,8 +594,11 @@ private fun MainActivity.DesktopHost.buildColumnView(
                 embedded,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
-            // 需求 17：该应用配置过键位映射时，在内容之上叠一层可自定义的虚拟按键。
-            attachKeymapOverlay(surface, window.id, targetPackage)
+            surface.addView(
+                KeymapOverlayView(this, window.app, embedded, windowLayer,
+                    { niriManager.isFocused(window.id) }, ::reloadKeymaps),
+                FrameLayout.LayoutParams(-1, -1),
+            )
         } else {
             val body = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -863,6 +825,10 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
                 },
         onMoveFinished = { _, _ -> },
         onResizeFinished = { windowId, bounds ->
+            if (customization.displayMode == DesktopDisplayMode.Desktop &&
+                niriManager.snapshot().windows.any { it.windowId == windowId && it.floating }) {
+                windowApps[windowId]?.let { DesktopWindowPreferences.remember(this, it, bounds) }
+            }
             remoteHostViews[windowId]?.let { remote ->
                 val frame = columnViews[windowId] as? BorderlessDesktopWindow
                 val chromeHeight = frame?.contentTopInsetPx() ?: 0
@@ -880,6 +846,13 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
     ).apply {
         tag = id
         tiledMove = tileDrag
+        embeddedSessions[id]?.let { session ->
+            val orientation = WindowAppOrientation.detect(hostActivity, windowApps.getValue(id))
+            onFloatingChanged = { floating ->
+                session.setWindowAdaptation(DesktopWindowPreferences.adaptive(hostActivity), floating, orientation)
+            }
+            onFloatingChanged?.invoke(niriManager.snapshot().windows.firstOrNull { it.windowId == id }?.floating == true)
+        }
         content.applyBuiltinDisplayMode(customization.displayMode)
         setContent(content)
         if (settingsPanels.containsKey(id)) {
@@ -895,7 +868,9 @@ internal fun MainActivity.DesktopHost.createManagedWindow(id: Int, content: View
                 val bench = panel.workbench
                 setMediaToolsVisible(bench?.toolsVisible == true)
                 if (bench != null) {
-                    bench.onToolsVisibilityChanged = ::setMediaToolsVisible
+                    bindMediaWindow(bench, { DesktopWindowPreferences.hasSize(hostActivity, windowApps.getValue(id)) }) {
+                        niriManager.isFocused(id)
+                    }
                 } else if (panel is MediaStartPanel) {
                     panel.setOnClickListener { setMediaToolsVisible(contentTopInsetPx() == 0) }
                 }
@@ -964,6 +939,37 @@ internal fun MainActivity.DesktopHost.attachManagedWindow(id: Int, frame: Border
         )
         frame.applyWindowBounds(initialBounds, notify = false)
         WorkbenchBridge.windowsChanged()
+    }
+}
+
+internal fun MainActivity.DesktopHost.preferredWindowBounds(app: DesktopApp, index: Int): Rect {
+    val defaults = defaultInitialFloatingBounds(app, index)
+    val orientation = WindowAppOrientation.detect(hostActivity, app)
+    if (windowLayer.width == 0 || windowLayer.height == 0) return defaults
+    if (!DesktopWindowPreferences.hasSize(hostActivity, app) &&
+        (orientation == WindowAppOrientation.Auto || !DesktopWindowPreferences.adaptive(hostActivity))) return defaults
+    return DesktopWindowPreferences.bounds(hostActivity, app, defaults, windowLayer.width, windowLayer.height, orientation)
+}
+
+internal fun MainActivity.DesktopHost.restoreDefaultWindowSize(id: Int) {
+    val app = windowApps[id] ?: return
+    val frame = columnViews[id] as? BorderlessDesktopWindow ?: return
+    DesktopWindowPreferences.clear(hostActivity, app)
+    NiriWindowMotion.cancelBounds(frame)
+    frame.applyWindowBounds(preferredWindowBounds(app, 0))
+    frame.refitMedia?.invoke()
+}
+
+private fun MainActivity.DesktopHost.updateWindowAdaptation() {
+    val adaptive = DesktopWindowPreferences.adaptive(hostActivity)
+    niriManager.snapshot().windows.forEach { window ->
+        val frame = columnViews[window.windowId] as? BorderlessDesktopWindow ?: return@forEach
+        frame.onFloatingChanged?.invoke(window.floating)
+        if (adaptive && window.floating && !frame.fullscreen && frame.onFloatingChanged != null &&
+            !DesktopWindowPreferences.hasSize(hostActivity, window.app) &&
+            WindowAppOrientation.detect(hostActivity, window.app) != WindowAppOrientation.Auto) {
+            frame.applyWindowBounds(preferredWindowBounds(window.app, 0))
+        }
     }
 }
 
