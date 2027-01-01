@@ -41,6 +41,7 @@ internal class DesktopOnboardingPermissions(
     }
 
     fun snapshot(): JSONObject = JSONObject()
+        .put("inbox", item(if (DesktopNotificationAccess.granted(activity)) "granted" else "denied"))
         .put("notifications", item(notificationStatus()))
         .put("files", item(filesStatus()))
         .put("core", item(coreStatus)
@@ -85,6 +86,7 @@ internal class DesktopOnboardingPermissions(
     fun request(permission: String): Result<Unit> = runCatching {
         check(!disposed) { "权限引导已关闭" }
         when (permission) {
+            "inbox" -> DesktopNotificationAccess.open(activity)
             "notifications" -> requestNotifications()
             "files" -> requestFiles()
             "core" -> openCoreSetup()
