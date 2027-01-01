@@ -27,7 +27,6 @@ final class BridgeState {
     // Guarded by the class monitor. A detached helper from a canceled launch cannot publish itself.
     private static UUID rootRequest;
     private static IBinder candidate;
-    private static UUID shizukuRequest;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final CopyOnWriteArraySet<Runnable> LISTENERS = new CopyOnWriteArraySet<>();
 
@@ -36,10 +35,7 @@ final class BridgeState {
         if (source == BridgeSource.NONE) return AttachResult.REJECTED;
         Connection current = liveConnection();
         if (current != null && current.binder == incoming && current.source == source) return AttachResult.ATTACHED;
-        if (!sourceOf(current).allowsStandaloneAttach(source, shizukuRequest != null)) {
-            // A standalone helper can retry if the pending UserService does not connect.
-            return current == null ? AttachResult.PENDING : AttachResult.IN_USE;
-        }
+        if (current != null) return AttachResult.IN_USE;
         if (source == BridgeSource.ROOT && request != null) {
             if (rootRequest == null || !rootRequest.toString().equals(request)) return AttachResult.REJECTED;
             if (candidate != null && candidate != incoming) return AttachResult.IN_USE;
@@ -51,7 +47,7 @@ final class BridgeState {
     }
 
     static synchronized boolean beginRoot(UUID request) {
-        if (rootRequest != null || shizukuRequest != null || liveConnection() != null) return false;
+        if (rootRequest != null || liveConnection() != null) return false;
         rootRequest = request;
         return true;
     }
@@ -73,23 +69,6 @@ final class BridgeState {
         candidate = null;
     }
 
-    static synchronized boolean beginShizuku(UUID request) {
-        if (shizukuRequest != null || rootRequest != null || liveConnection() != null) return false;
-        shizukuRequest = request;
-        return true;
-    }
-
-    static synchronized boolean attachShizuku(UUID request, IBinder incoming) throws RemoteException {
-        if (!sourceOf(liveConnection()).allowsShizukuAttach(request.equals(shizukuRequest))) return false;
-        if (incoming == null || !IWorkbenchService.DESCRIPTOR.equals(incoming.getInterfaceDescriptor())) return false;
-        publish(incoming, BridgeSource.SHIZUKU, null);
-        cancelShizuku(request);
-        return true;
-    }
-
-    static synchronized void cancelShizuku(UUID request) {
-        if (request.equals(shizukuRequest)) shizukuRequest = null;
-    }
 
     private static void publish(IBinder incoming, BridgeSource source, IBinder canvas) throws RemoteException {
         if (!incoming.pingBinder()) throw new RemoteException("辅助进程未响应");

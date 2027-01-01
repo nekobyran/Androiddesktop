@@ -4,11 +4,11 @@
 
 ## 源码
 
-本模块改编自 [PaperFly Stage v2.3.0](https://github.com/businiaoyo/paperfly-stage/tree/bb15bb7bb0d36fcaad70b3d06772e2391acdd7a5)，版权归 businiaoyo 所有，按 [MITNC-1.0](LICENSE) 分发，衍生版本须保留授权文本及第 2 节限制。安装包随附 assets/licenses/paperfly-stage.txt 和第三方许可。无线连接依赖使用上游随附的 LibADB Android BC，包名已隔离。隐藏接口声明仅参与编译。
+本模块改编自 [PaperFly Stage v2.3.0](https://github.com/businiaoyo/paperfly-stage/tree/bb15bb7bb0d36fcaad70b3d06772e2391acdd7a5)，版权归 businiaoyo 所有，按 [MITNC-1.0](LICENSE) 分发，衍生版本须保留授权文本及第 2 节限制。安装包随附 assets/licenses/paperfly-stage.txt 和第三方许可。无线连接由薮猫桌面提供。隐藏接口声明仅参与编译。
 
 ## 操作
 
-在工作台内按提示激活。展开边缘快捷胶囊，打开菜单，点击当前模式名称切换。系统版本、设备厂商和应用自身的多屏策略会影响能否打开窗口。
+从移动桌面打开台前调度即可进入工作台。缺少窗口权限时，在薮猫的权限面板中授权。展开边缘快捷胶囊，打开菜单，点击当前模式名称切换。系统版本、设备厂商和应用自身的多屏策略会影响能否打开窗口。
 
 - 台前调度使用主窗和待切换卡片，点卡片换主窗，拖入主区分屏。
 - 多任务平铺支持左右、上下、左一右二、左二右一、上一下二、上二下一、三列、四宫格、上三下一、上一下三、左一右三、左三右一。
@@ -20,6 +20,6 @@
 
 ## 集成
 
-应用身份和服务版本随 Androiddesktop 构建变体生成。宿主统一处理 Shizuku 授权。未接入纸飞的更新或反馈服务。输入转发使用原有反射分支，以便宿主继续支持 Android 7 起的旧设备。台前调度本身最低为 Android 10。
+应用身份和服务版本随 Androiddesktop 构建变体生成。桌面入口、快捷方式和服务断线恢复共用薮猫的窗口连接。台前调度不再自行配对或请求授权。连接时仍核对 Binder 调用方、版本和接口。未接入纸飞的更新或反馈服务。输入转发使用原有反射分支，以便宿主继续支持 Android 7 起的旧设备。台前调度本身最低为 Android 10。
 
 上游两个大型 Java 类按职责放在 src/parts 中。构建时按编号原样组合，不更改内部类、回调次序和动效代码。

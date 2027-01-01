@@ -36,40 +36,18 @@ android {
 
 dependencies {
     compileOnly project(':hidden-api-stubs')
-    implementation project(':wireless-adb')
-    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.84'
-    implementation 'dev.rikka.shizuku:api:13.1.5'
-    implementation 'dev.rikka.shizuku:provider:13.1.5'
     compileOnly 'androidx.annotation:annotation:1.9.1'
 }
 
 androidComponents {
     onVariants(selector().all()) { variant ->
-        def packageName = variant.buildType == 'debug' ? hostId + debugSuffix : hostId
-        def prepareScript = tasks.register("prepare${variant.name.capitalize()}StageActivation", PrepareStageActivation) {
-            template.set(layout.projectDirectory.file('src/activate.sh'))
-            hostPackage.set(packageName)
-        }
         def assembleSources = tasks.register("assemble${variant.name.capitalize()}StageSources", AssembleStageSources) {
             parts.set(layout.projectDirectory.dir('src/parts'))
         }
         variant.sources.java.addGeneratedSourceDirectory(assembleSources, { it.outputDirectory })
-        variant.sources.assets.addGeneratedSourceDirectory(prepareScript, { it.outputDirectory })
     }
 }
 
-abstract class PrepareStageActivation extends DefaultTask {
-    @InputFile abstract RegularFileProperty getTemplate()
-    @Input abstract Property<String> getHostPackage()
-    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
-
-    @TaskAction
-    void generate() {
-        def script = template.get().asFile.getText('UTF-8').replace('\r\n', '\n')
-        outputDirectory.file('activate.sh').get().asFile.setText(
-            script.replace('cn.paperfly.workbench |', hostPackage.get() + ' |'), 'UTF-8')
-    }
-}
 
 // Keep upstream nested classes, callbacks and animation code in their original order.
 abstract class AssembleStageSources extends DefaultTask {
