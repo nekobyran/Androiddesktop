@@ -1460,6 +1460,26 @@ class DesktopSystemUiController(
     private fun fillSoundPanel(body: LinearLayout) {
         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (callbacks.customization().displayMode == DesktopDisplayMode.Desktop) {
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = DmsPanelCards.cardBackground(activity)
+                setPadding(dp(12), dp(12), dp(12), dp(10))
+                addView(label(activity.desktopText("媒体音量"), 14f, true, Material3Tokens.OnSurface))
+                addView(DmsPanelCards.controlCenterSlider(
+                    activity, R.drawable.ic_volume_up_24, activity.desktopText("媒体音量"),
+                    current.toFloat(), valueTo = max.toFloat(),
+                    valueFormatter = { "${Math.round(it) * 100 / max}%" },
+                ) { next, fromUser ->
+                    if (fromUser) {
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                        refreshTopBarState()
+                    }
+                })
+            }
+            body.addView(card)
+            return
+        }
         val value = label("媒体音量 ${current * 100 / max}%", 12f, false, Material3Tokens.OnSurfaceVariant)
         body.addView(value)
         val volumeSlider = Slider(activity).apply {
@@ -1849,6 +1869,18 @@ class DesktopSystemUiController(
         val checked = state.checked ?: return infoRow(name, state.label)
         return LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
+            if (callbacks.customization().displayMode == DesktopDisplayMode.Desktop) {
+                background = DmsPanelCards.cardBackground(activity)
+                minimumHeight = dp(60)
+                setPadding(dp(14), dp(6), dp(12), dp(6))
+                val icon = if (name == activity.desktopText("蓝牙")) R.drawable.ic_bluetooth_24 else R.drawable.ic_wifi_24
+                addView(android.widget.ImageView(activity).apply {
+                    setImageResource(icon)
+                    imageTintList = android.content.res.ColorStateList.valueOf(
+                        if (checked) Material3Tokens.Primary else Material3Tokens.OnSurfaceVariant,
+                    )
+                }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
+            }
             addView(label(state.label, 13f, true, Material3Tokens.OnSurface), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(MaterialSwitch(activity).apply {
                 contentDescription = name

@@ -339,7 +339,9 @@ function revealWorkspace() {
 }
 
 function applyDisplayProfile(profile) {
+  const modeChanged = document.documentElement.dataset.displayMode !== profile.displayMode;
   document.documentElement.dataset.displayMode = profile.displayMode;
+  if (modeChanged && state?.chatgpt) publishOfficialState(OFFICIAL_CHATGPT_PANEL_ID, state.chatgpt);
   document.documentElement.toggleAttribute("data-reduced-motion", profile.reducedMotion === true);
   const density = Number(profile.density);
   const width = Number(profile.widthPx);
@@ -1407,7 +1409,8 @@ function publishOfficialState(pluginId, panelState) {
   const styles = getComputedStyle(document.documentElement);
   const theme = {};
   for (const key of ["surface", "panel", "text", "muted", "border", "accent", "accent-text", "error"]) theme[key] = styles.getPropertyValue(`--${key}`).trim();
-  instance.port.postMessage({ type: "official-panel-state", state: panelState, theme });
+  instance.port.postMessage({ type: "official-panel-state", state: panelState, theme,
+    displayMode: document.documentElement.dataset.displayMode });
 }
 
 function publishOfficialStates() {

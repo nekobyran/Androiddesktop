@@ -118,6 +118,7 @@ internal fun buildDesktopMaterialDialogContent(
     context: Context,
     spec: DesktopMaterialDialogSpec,
     handle: DesktopMaterialDialogHandle,
+    desktop: Boolean,
 ): View {
     if (spec.contentFillsDialog) {
         val content = requireNotNull(spec.content)
@@ -130,7 +131,8 @@ internal fun buildDesktopMaterialDialogContent(
 
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(24), dp(28), dp(24), dp(18))
+        if (desktop) setPadding(dp(20), dp(24), dp(20), dp(12))
+        else setPadding(dp(24), dp(28), dp(24), dp(18))
         background = Material3Tokens.surface(
             Material3Tokens.SurfaceContainerHigh,
             DesktopShape.px(context),
@@ -143,23 +145,40 @@ internal fun buildDesktopMaterialDialogContent(
         isFocusable = true
         isFocusableInTouchMode = true
         contentDescription = "Material 3 弹窗：${spec.title}"
+        androidx.core.view.ViewCompat.setAccessibilityPaneTitle(this, spec.title)
     }
-
-    root.addView(TextView(context).apply {
-        text = spec.title
-        gravity = Gravity.CENTER
-        textAlignment = View.TEXT_ALIGNMENT_CENTER
-        Material3Tokens.run { titleStyle(if (resources.configuration.screenHeightDp < 600) 19f else 22f) }
-    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
     val body = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
     }
+    val heading = TextView(context).apply {
+        text = spec.title
+        gravity = Gravity.CENTER
+        textAlignment = View.TEXT_ALIGNMENT_CENTER
+        Material3Tokens.run { titleStyle(if (resources.configuration.screenHeightDp < 600) 19f else 22f) }
+        if (desktop) {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            val symbol = when {
+                spec.items.isNotEmpty() -> R.drawable.ic_view_list_24
+                spec.content != null -> R.drawable.ic_tune_24
+                else -> R.drawable.ic_info_24
+            }
+            setCompoundDrawablesRelativeWithIntrinsicBounds(symbol, 0, 0, 0)
+            compoundDrawableTintList = ColorStateList.valueOf(Material3Tokens.Primary)
+            compoundDrawablePadding = dp(12)
+            androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
+        }
+    }
+    // On short desktops the heading scrolls with the body, leaving the actions reachable.
+    (if (desktop) body else root).addView(heading,
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
     spec.message?.takeIf { it.isNotBlank() }?.let { message ->
         body.addView(TextView(context).apply {
             text = message
-            Material3Tokens.run { bodyStyle(if (resources.configuration.screenHeightDp < 600) 11.5f else 13f) }
+            if (desktop) setLineSpacing(dp(2).toFloat(), 1f)
+            Material3Tokens.run { bodyStyle(if (desktop) 14f else if (resources.configuration.screenHeightDp < 600) 11.5f else 13f) }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(10)
         })
@@ -179,10 +198,20 @@ internal fun buildDesktopMaterialDialogContent(
         spec.items.forEach { item ->
             itemColumn.addView(MaterialButton(context).apply {
                 text = item.label
+                if (desktop) {
+                    setIconResource(R.drawable.ic_chevron_right_24)
+                    iconGravity = MaterialButton.ICON_GRAVITY_END
+                    iconTint = ColorStateList.valueOf(Material3Tokens.OnSurfaceVariant)
+                    iconSize = dp(20)
+                    insetTop = 0
+                    insetBottom = 0
+                    setPaddingRelative(dp(16), dp(10), dp(12), dp(10))
+                }
                 isAllCaps = false
                 shapeAppearanceModel = shapeAppearanceModel.withCornerSize(
                     com.google.android.material.shape.RelativeCornerSize(0.5f)
                 )
+                if (desktop) cornerRadius = dp(16)
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 minHeight = dp(48)
@@ -223,11 +252,30 @@ internal fun buildDesktopMaterialDialogContent(
                 )
                 isEnabled = action.enabled
                 minHeight = dp(48)
-                setTextColor(if (isPrimary) Material3Tokens.OnPrimaryContainer else Material3Tokens.Primary)
+                setTextColor(when {
+                    desktop && isPrimary -> Material3Tokens.OnPrimary
+                    isPrimary -> Material3Tokens.OnPrimaryContainer
+                    else -> Material3Tokens.Primary
+                })
                 backgroundTintList = ColorStateList.valueOf(
-                    if (isPrimary) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainerHigh,
+                    when {
+                        desktop && isPrimary -> Material3Tokens.Primary
+                        isPrimary -> Material3Tokens.PrimaryContainer
+                        desktop -> android.graphics.Color.TRANSPARENT
+                        else -> Material3Tokens.SurfaceContainerHigh
+                    },
                 )
                 rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(Material3Tokens.Primary, 54))
+                if (desktop) {
+                    setTextColor(ColorStateList(
+                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                        intArrayOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 98), currentTextColor),
+                    ))
+                    if (isPrimary) backgroundTintList = ColorStateList(
+                        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                        intArrayOf(ColorUtils.setAlphaComponent(Material3Tokens.OnSurface, 30), Material3Tokens.Primary),
+                    )
+                }
                 setOnClickListener {
                     action.onClick(handle)
                     if (action.dismissAfterClick) handle.dismiss()

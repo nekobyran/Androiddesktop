@@ -616,7 +616,8 @@ private fun MainActivity.DesktopHost.buildColumnView(
 internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
     with(hostActivity) {
         val handle = DesktopMaterialDialogHandle()
-        val content = buildDesktopMaterialDialogContent(this, spec, handle)
+        val desktop = usesDesktopWindows
+        val content = buildDesktopMaterialDialogContent(this, spec, handle, desktop)
         val ownerId = niriManager.snapshot().windows.firstOrNull { it.focused }?.windowId
         val id = windowSeq++
         val followsFilePicker = spec.compactFullscreen || (ownerId != null && ownerId in filePickerDialogs)
@@ -629,7 +630,7 @@ internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMat
         )
         val parentWidth = windowLayer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val parentHeight = windowLayer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val fillCompact = spec.compactFullscreen && (parentWidth < dp(720) || parentHeight < dp(620))
+        val fillCompact = !desktop && spec.compactFullscreen && (parentWidth < dp(720) || parentHeight < dp(620))
         val titleBarHeight = if (spec.compactFullscreen && !fillCompact &&
             customization.windowChromeStyle == DesktopWindowChromeStyle.TitleBar) {
             dp(customization.windowTitleBarHeightDp.coerceIn(32, 72))
@@ -640,7 +641,7 @@ internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMat
             inset = if (fillCompact) 0 else if (spec.compactFullscreen) dp(24) else dp(12),
             preferredWidth = if (fillCompact) parentWidth else dp(spec.preferredWidthDp),
             preferredHeight = if (fillCompact) parentHeight else dp(spec.preferredHeightDp) + titleBarHeight,
-            cascadeIndex = if (spec.compactFullscreen) 0 else columnViews.size,
+            cascadeIndex = if (spec.compactFullscreen || desktop) 0 else columnViews.size,
             cascadeStep = dp(10),
         )
         spec.onHostSize?.invoke(parentWidth, parentHeight, finalBounds.width(), finalBounds.height())
@@ -667,6 +668,7 @@ internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMat
             onMoveFinished = { _, _ -> },
             onResizeFinished = { _, _ -> },
             dialogStyle = true,
+            keepDesktopMargin = desktop,
             title = app.label,
             icon = resolveLauncherIconFast(app),
             chromeStyle = if (fillCompact) DesktopWindowChromeStyle.Handle else customization.windowChromeStyle,
@@ -680,7 +682,6 @@ internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMat
             }
             setContent(content)
             bindWindowBackdrop(this, content, dialog = true)
-            if (followsFilePicker) setDialogChromeVisible(!compactPickerExpanded)
         }
 
         attachManagedWindow(id, frame, finalBounds)
@@ -693,7 +694,7 @@ internal fun MainActivity.DesktopHost.showDesktopMaterialDialog(spec: DesktopMat
                         val width = workspace.width
                         val height = workspace.height
                         if (width <= 0 || height <= 0) return@post
-                        val compact = width < dp(720) || height < dp(620)
+                        val compact = !desktop && (width < dp(720) || height < dp(620))
                         val bounds = if (compact) Rect(0, 0, width, height) else DesktopCoreNative.defaultCenteredWindowBounds(
                             parentWidth = width,
                             parentHeight = height,

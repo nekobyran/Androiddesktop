@@ -896,7 +896,6 @@ internal fun MainActivity.DesktopHost.rebuildDesktopChrome() {
         applyDesktopSafeInsets()
         // 重建会换上新顶栏，必须把当前全屏前台状态重新应用到新实例。
         refreshFullscreenFront(force = true)
-        if (compactPickerExpanded) applyDesktopChromeSuppression()
         if (isLauncherPanelInitialized && launcherPanel.parent === rootLayer && launcherPanel.visibility == View.VISIBLE) {
             launcherPanel.bringToFront()
             if (launcherChromeSuppressed) setDesktopChromeSuppressed(true)

@@ -334,7 +334,7 @@ internal fun MainActivity.DesktopHost.applyDesktopChromeSuppression() {
                 it.bar.visibility = if (chromeSuppressedByShell) View.GONE else View.VISIBLE
                 it.refresh()
             }
-            val suppressed = chromeSuppressedByShell || (mobileHomeFocus && customization.mobileDockActive) || compactPickerExpanded || fullscreenFront
+            val suppressed = chromeSuppressedByShell || (mobileHomeFocus && customization.mobileDockActive) || fullscreenFront
             chromeSuppressed = suppressed
             if (suppressed) {
                 bottomBarInfo?.dismiss()

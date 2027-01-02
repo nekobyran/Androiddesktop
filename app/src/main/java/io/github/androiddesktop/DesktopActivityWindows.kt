@@ -58,21 +58,8 @@ internal fun MainActivity.DesktopHost.applyWindowWorkspaceChromeInsets() {
                 top = maxOf(top, maxOf(topBarHeightPx, topDockBottomPx) - dp(desktopLayerTopDp))
             }
         }
-        val workspaceHeight = desktopLayer.height - reserved.top - reserved.bottom
-        // 给文件导航、至少一行文件和确认栏预留空间。子弹窗打开期间继续保留完整工作区。
-        val expandPicker = desktopMode && filePickerDialogs.isNotEmpty() && desktopLayer.height > 0 &&
-            workspaceHeight < dp(216) && (niriManager.snapshot().focusedWindowId in filePickerDialogs ||
-                filePickerDialogs.any { it in closingWindowIds })
-        if (expandPicker != compactPickerExpanded) {
-            compactPickerExpanded = expandPicker
-            filePickerDialogs.forEach { id ->
-                (columnViews[id] as? BorderlessDesktopWindow)?.setDialogChromeVisible(!expandPicker)
-            }
-            if (expandPicker) desktopSystemUi?.dismissTopBarPanel()
-            applyDesktopChromeSuppression()
-        }
         val insets = when {
-            expandPicker || fullscreenFront || customization.windowMode == DesktopWindowMode.Freeform -> Rect()
+            fullscreenFront || customization.windowMode == DesktopWindowMode.Freeform -> Rect()
             else -> reserved
         }
         val params = windowLayer.layoutParams as FrameLayout.LayoutParams
@@ -98,7 +85,7 @@ internal fun MainActivity.DesktopHost.refreshFullscreenFront(force: Boolean = fa
             fullscreenFront = active
             applyFullscreenChromeState()
         }
-        if (fullscreenChanged || filePickerDialogs.isNotEmpty() || compactPickerExpanded) {
+        if (fullscreenChanged || filePickerDialogs.isNotEmpty()) {
             applyWindowWorkspaceChromeInsets()
         }
     }

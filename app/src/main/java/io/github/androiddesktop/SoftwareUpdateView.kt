@@ -40,6 +40,7 @@ internal class SoftwareUpdateView(context: Context) : LinearLayout(context) {
             val selected = if (SoftwareUpdateSchedule.isTestChannel(hostContext)) 1 else 0
             AppWindowDialog(context)
                 .setTitle("更新通道")
+                .setDesktopHint("稳定通道只接收正式版。测试通道也会收到预发布版本。")
                 .setSingleChoiceItems(arrayOf("稳定", "测试（含 alpha、beta）"), selected) { dialog, which ->
                     val prefs = SoftwareUpdateSchedule.preferences(hostContext)
                     val testChannel = which == 1
@@ -79,6 +80,7 @@ internal class SoftwareUpdateView(context: Context) : LinearLayout(context) {
             ).coerceAtLeast(0)
             AppWindowDialog(context)
                 .setTitle("检查周期")
+                .setDesktopHint("选择自动检查更新的间隔。选择后立即保存。")
                 .setSingleChoiceItems(SoftwareUpdateSchedule.INTERVAL_LABELS, current) { dialog, which ->
                     runCatching {
                         SoftwareUpdateSchedule.configure(hostContext, autoSwitch.isChecked, SoftwareUpdateSchedule.INTERVALS[which])

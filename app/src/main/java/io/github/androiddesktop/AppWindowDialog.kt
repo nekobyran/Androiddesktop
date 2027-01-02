@@ -10,7 +10,7 @@ import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.RadioButton
+import com.google.android.material.radiobutton.MaterialRadioButton
 import android.widget.RadioGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
@@ -37,6 +37,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
     private val actions = linkedMapOf<Int, Action>()
     private var title: CharSequence? = null
     private var message: CharSequence? = null
+    private var desktopHint: CharSequence? = null
     private var content: View? = null
     private var items: Array<out CharSequence>? = null
     private var checked: Int? = null
@@ -50,6 +51,7 @@ internal class AppWindowDialog(private val context: Context, private val platfor
 
     fun setTitle(value: CharSequence) = apply { title = value }
     fun setTitle(id: Int) = setTitle(context.getText(id))
+    fun setDesktopHint(hint: CharSequence) = apply { desktopHint = hint }
     fun setMessage(id: Int) = setMessage(context.getText(id))
     fun setMessage(value: CharSequence) = apply { message = value }
     fun setView(view: View) = apply { content = view }
@@ -150,18 +152,37 @@ internal class AppWindowDialog(private val context: Context, private val platfor
         val labels = items.orEmpty()
         val radio = checked?.let { selected ->
             RadioGroup(context).apply {
+                val density = resources.displayMetrics.density
+                fun dp(value: Int) = (density * value).toInt()
                 labels.forEachIndexed { index, label ->
-                    addView(RadioButton(context).apply {
+                    val option = MaterialRadioButton(context).apply {
+                        id = View.generateViewId()
                         text = label
-                        isChecked = selected == index
+                        textSize = 15f
+                        minHeight = dp(52)
+                        setOnCheckedChangeListener { _, active ->
+                            setTextColor(if (active) Material3Tokens.OnPrimaryContainer else Material3Tokens.OnSurface)
+                            background = Material3Tokens.ripple(
+                                if (active) Material3Tokens.PrimaryContainer else Material3Tokens.SurfaceContainer,
+                                dp(16),
+                            )
+                            setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
+                        }
+                        setTextColor(Material3Tokens.OnSurface)
+                        background = Material3Tokens.ripple(Material3Tokens.SurfaceContainer, dp(16))
+                        setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
                         setOnClickListener { choose?.onClick(this@AppWindowDialog, index) }
-                    })
+                    }
+                    addView(option, RadioGroup.LayoutParams(
+                        RadioGroup.LayoutParams.MATCH_PARENT, RadioGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { if (index > 0) topMargin = dp(6) })
+                    if (selected == index) check(option.id)
                 }
             }
         }
         return DesktopMaterialDialogSpec(
             title = title ?: context.desktopText("提示"),
-            message = message,
+            message = message ?: desktopHint,
             content = radio ?: content,
             items = if (radio != null) emptyList() else labels.mapIndexed { index, label ->
                 DesktopMaterialDialogItem(label, {
@@ -170,9 +191,11 @@ internal class AppWindowDialog(private val context: Context, private val platfor
                 })
             },
             preferredHeightDp = when {
+                content is android.widget.EditText -> 256
                 content != null -> 480
+                radio != null -> (210 + labels.size * 58).coerceAtMost(560)
                 labels.isNotEmpty() -> (180 + labels.size * 54).coerceAtMost(560)
-                else -> 300
+                else -> 244
             },
             negativeAction = action(DialogInterface.BUTTON_NEGATIVE),
             neutralAction = action(DialogInterface.BUTTON_NEUTRAL),

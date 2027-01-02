@@ -299,6 +299,71 @@ class DisplayModeLifecycleRegressionTest {
     }
 
     @Test
+    fun desktopChoicesAndCompactPickersKeepWorkspaceVisible() = withDesktop {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var frame: BorderlessDesktopWindow
+            lateinit var options: List<android.widget.RadioButton>
+            lateinit var picker: DesktopMaterialDialogHandle
+            var selected = -1
+            scenario.onActivity { activity ->
+                AppWindowDialog(activity).setTitle("更新通道")
+                    .setDesktopHint("稳定通道只接收正式版。测试通道也会收到预发布版本。")
+                    .setSingleChoiceItems(arrayOf("稳定", "测试（含 alpha、beta）"), 0) { dialog, index ->
+                        selected = index
+                        dialog.dismiss()
+                    }.setNegativeButton("取消", null).show()
+                frame = activity.widgetOwner.columnViews.values.filterIsInstance<BorderlessDesktopWindow>()
+                    .single { it.descendants.any { child -> child is android.widget.RadioButton } }
+                options = frame.descendants.filterIsInstance<android.widget.RadioButton>().toList()
+                assertEquals(2, options.size)
+                assertTrue(options.first().isChecked)
+            }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(600)
+            scenario.onActivity { activity ->
+                val layer = activity.widgetOwner.windowLayer
+                assertSame(layer, frame.parent)
+                assertTrue(frame.width in 1 until layer.width && frame.height in 1 until layer.height)
+                assertTrue(options.all { it.isShown && it.width > frame.width / 2 })
+                assertNotEquals(options.first().currentTextColor, options.last().currentTextColor)
+            }
+            val image = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            context.openFileOutput("desktop-choices.png", Context.MODE_PRIVATE).use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+            image.recycle()
+            scenario.onActivity { activity ->
+                options.last().performClick()
+                assertEquals(1, selected)
+                val layer = activity.widgetOwner.windowLayer
+                val density = activity.resources.displayMetrics.density
+                val w = minOf(layer.width, (580 * density).toInt())
+                val h = minOf(layer.height, (420 * density).toInt())
+                layer.layout(0, 0, w, h)
+                val panel = FrameLayout(activity)
+                picker = activity.showDesktopMaterialDialog(DesktopMaterialDialogSpec(
+                    title = "选择文件", content = panel, preferredWidthDp = 1000, preferredHeightDp = 680,
+                    compactFullscreen = true, contentFillsDialog = true,
+                ))
+                frame = generateSequence(panel as View?) { it.parent as? View }
+                    .filterIsInstance<BorderlessDesktopWindow>().first()
+                val bounds = frame.currentBounds()
+                assertTrue("initial picker bounds $bounds, layer $w x $h", bounds.width() < w && bounds.height() < h)
+                assertTrue(frame.clipToOutline)
+                layer.layout(0, 0, (w * 0.8f).toInt(), (h * 0.8f).toInt())
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val layer = activity.widgetOwner.windowLayer
+                val bounds = frame.currentBounds()
+                assertTrue("resized picker bounds $bounds", bounds.width() < layer.width && bounds.height() < layer.height)
+                picker.dismiss()
+            }
+        }
+    }
+
+    @Test
     fun promptsFollowTheActiveWindowMode() {
         for (mode in listOf(DesktopDisplayMode.Desktop, DesktopDisplayMode.Android)) withDesktop(mode) {
             ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->

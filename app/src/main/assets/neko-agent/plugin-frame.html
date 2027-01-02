@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'unsafe-inline' https://appassets.androidplatform.net/agent/app-window.css; img-src data:; base-uri 'none'; form-action 'none'">
   <title>hegimi 插件</title>
   <style>
     :root { color-scheme: dark; font: 14px/1.5 Roboto, system-ui, sans-serif; color: var(--text, #eee); background: var(--surface, #181818); }
@@ -16,6 +16,8 @@
     :focus-visible { outline: 2px solid var(--accent, #8051d8); }
     [role="alert"] { color: #ffb4ab; white-space: pre-wrap; }
   </style>
+  <link rel="stylesheet" href="app-window.css">
+  <script src="app-window.js" defer></script>
   <script src="plugin-frame.js" defer></script>
 </head>
 <body><main id="panel"></main></body>

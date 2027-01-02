@@ -34,6 +34,7 @@ class BorderlessDesktopWindow(
     private val onResizeFinished: (Int, Rect) -> Unit,
     private val windowActionItems: (Int) -> List<KotlinDesignActionMenu.Item> = { emptyList() },
     private val dialogStyle: Boolean = false,
+    private val keepDesktopMargin: Boolean = false,
     private var title: String = "",
     private val icon: Drawable? = null,
     private var chromeStyle: DesktopWindowChromeStyle = DesktopWindowChromeStyle.Handle,
@@ -199,9 +200,8 @@ class BorderlessDesktopWindow(
     private var mediaToolsVisible = true
     fun contentTopInsetPx(): Int =
         if (chromeStyle == DesktopWindowChromeStyle.TitleBar && mediaToolsVisible &&
-            !mobileFullscreenActive && dialogChromeVisible) chromeHeightPx else 0
+            !mobileFullscreenActive) chromeHeightPx else 0
     private var mobileFullscreenActive = false
-    private var dialogChromeVisible = true
     private val handle = FrameLayout(context)
     private var titleBar: LinearLayout? = null
     private var titleIcon: ImageView? = null
@@ -586,16 +586,18 @@ class BorderlessDesktopWindow(
     fun constrainedWindowBounds(bounds: Rect): Rect {
         val parentWidth = (parent as? View)?.width ?: 0
         val parentHeight = (parent as? View)?.height ?: 0
+        // Even a workspace smaller than the normal minimum must reveal the desktop.
+        val margin = if (keepDesktopMargin) minOf(dp(12), parentWidth / 10, parentHeight / 10) else 0
         val width = bounds.width().coerceAtLeast(effectiveMinWidthPx).let {
-            if (parentWidth > 0) it.coerceAtMost(parentWidth) else it
+            if (parentWidth > 0) it.coerceAtMost(parentWidth - 2 * margin) else it
         }
         val height = bounds.height().coerceAtLeast(effectiveMinHeightPx).let {
-            if (parentHeight > 0) it.coerceAtMost(parentHeight) else it
+            if (parentHeight > 0) it.coerceAtMost(parentHeight - 2 * margin) else it
         }
         val maxLeft = (parentWidth - width).coerceAtLeast(0)
         val maxTop = (parentHeight - height).coerceAtLeast(0)
-        val left = if (parentWidth > 0) bounds.left.coerceIn(0, maxLeft) else bounds.left.coerceAtLeast(0)
-        val top = if (parentHeight > 0) bounds.top.coerceIn(0, maxTop) else bounds.top.coerceAtLeast(0)
+        val left = if (parentWidth > 0) bounds.left.coerceIn(margin, maxLeft - margin) else bounds.left.coerceAtLeast(0)
+        val top = if (parentHeight > 0) bounds.top.coerceIn(margin, maxTop - margin) else bounds.top.coerceAtLeast(0)
         return Rect(left, top, left + width, top + height)
     }
 
@@ -731,18 +733,8 @@ class BorderlessDesktopWindow(
         clipToOutline = !edge
     }
 
-    fun setDialogChromeVisible(visible: Boolean) {
-        if (!dialogStyle || dialogChromeVisible == visible) return
-        dialogChromeVisible = visible
-        titleBar?.visibility = if (visible) View.VISIBLE else View.GONE
-        val params = contentHost.layoutParams as LayoutParams
-        params.topMargin = contentTopInsetPx()
-        contentHost.layoutParams = params
-        updateImmersiveControls()
-    }
-
     private fun updateImmersiveControls() {
-        val visible = !mobileFullscreenActive && dialogChromeVisible
+        val visible = !mobileFullscreenActive
         val showTitle = contentTopInsetPx() > 0
         titleBar?.visibility = if (showTitle) View.VISIBLE else View.GONE
         titleEffects?.let { it.visibility = if (showTitle && it.hasEffects()) View.VISIBLE else View.GONE }

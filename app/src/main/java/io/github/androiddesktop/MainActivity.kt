@@ -136,7 +136,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
         var bottomBar by this@MainActivity::bottomBar
         val launcherBlurChromeViews get() = this@MainActivity.launcherBlurChromeViews
         var chromeSuppressed by this@MainActivity::chromeSuppressed
-        var compactPickerExpanded by this@MainActivity::compactPickerExpanded
         var fullscreenFront by this@MainActivity::fullscreenFront
         var launcherChromeSuppressed by this@MainActivity::launcherChromeSuppressed
         var bottomBarAppsRow by this@MainActivity::bottomBarAppsRow
@@ -398,7 +397,6 @@ class MainActivity : AppCompatActivity(), DesktopMaterialDialogHost, DesktopOnbo
     private val launcherBlurChromeViews = mutableListOf<View>()
     private var chromeSuppressed = false
 
-    private var compactPickerExpanded = false
 
     /** 当前前台是可见的全屏窗口：顶栏让位，窗口在真实工作区内铺满。 */
     private var fullscreenFront = false

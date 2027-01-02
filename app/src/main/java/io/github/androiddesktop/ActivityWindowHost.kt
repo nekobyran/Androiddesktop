@@ -16,7 +16,7 @@ internal class ActivityWindowHost(private val activity: Activity) : DesktopMater
     override fun showDesktopMaterialDialog(spec: DesktopMaterialDialogSpec): DesktopMaterialDialogHandle {
         val layer = activity.findViewById<FrameLayout>(android.R.id.content)
         val handle = DesktopMaterialDialogHandle()
-        val content = buildDesktopMaterialDialogContent(activity, spec, handle)
+        val content = buildDesktopMaterialDialogContent(activity, spec, handle, desktop = true)
         val previous = activity.currentFocus
         val density = activity.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
@@ -53,7 +53,7 @@ internal class ActivityWindowHost(private val activity: Activity) : DesktopMater
             onMinimizeRequested = { minimize() }, onFullscreenRequested = {},
             onCloseRequested = { handle.dismiss() }, onBoundsChanged = { _, _ -> },
             onMoveFinished = { _, _ -> }, onResizeFinished = { _, _ -> },
-            dialogStyle = true, title = spec.title.toString(),
+            dialogStyle = true, keepDesktopMargin = true, title = spec.title.toString(),
             chromeStyle = DesktopWindowChromeStyle.TitleBar,
         )
         val config = DesktopCustomizationStore(activity).load()

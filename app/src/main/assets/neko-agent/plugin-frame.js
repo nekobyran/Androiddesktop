@@ -74,6 +74,7 @@ window.addEventListener("message", function initialize(event) {
   port.onmessage = async ({ data }) => {
     if (officialPanel && data.type === "official-panel-state") {
       for (const [key, value] of Object.entries(data.theme || {})) document.documentElement.style.setProperty(`--${key}`, value);
+      document.documentElement.dataset.displayMode = data.displayMode;
       officialStateHandler?.(data.state);
       requestAnimationFrame(reportOfficialSize);
       return;
