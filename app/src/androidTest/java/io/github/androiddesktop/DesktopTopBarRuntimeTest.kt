@@ -473,14 +473,59 @@ class DesktopTopBarRuntimeTest {
             readField<String?>(controller, "activePanelTitle") == activity.desktopText(title) &&
                 readField<android.animation.ValueAnimator?>(popup.value, "bodyAnimator") == null
         } }
+        fun verifyJoin(name: String) {
+            val rect = Rect()
+            onMain {
+                val view = requireNotNull(surface()) as ViewGroup
+                val box = readField<android.graphics.RectF>(popup.value, "body")
+                val r = readField<Float>(view, "radius")
+                check(abs(r - 23f * bar.resources.displayMetrics.density) < 1f)
+                val layer = view.getChildAt(0)
+                check(layer.left <= box.left - r && layer.right >= box.right + r)
+                val mask = android.graphics.Bitmap.createBitmap(view.width, (box.top + r + 2).toInt(),
+                    android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(mask)
+                view.draw(canvas)
+                for (sign in listOf(-1, 1)) {
+                    val edge = if (sign < 0) box.left else box.right
+                    val x = (edge + sign * r * .4f).toInt()
+                    check(android.graphics.Color.alpha(mask.getPixel(x, (box.top + r * .10f).toInt())) > 0)
+                    check(android.graphics.Color.alpha(mask.getPixel(x, (box.top + r * .40f).toInt())) == 0)
+                }
+                mask.recycle()
+                val pos = IntArray(2)
+                view.getLocationInWindow(pos)
+                rect.set(pos[0], pos[1] + (box.top - bar.surface.height).toInt().coerceAtLeast(0),
+                    pos[0] + view.width, pos[1] + (box.top + 2 * r).toInt())
+            }
+            val image = android.graphics.Bitmap.createBitmap(rect.width(), rect.height(), android.graphics.Bitmap.Config.ARGB_8888)
+            val done = java.util.concurrent.CountDownLatch(1)
+            var result = -1
+            android.view.PixelCopy.request(activity.window, rect, image, {
+                result = it
+                done.countDown()
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            check(done.await(4, java.util.concurrent.TimeUnit.SECONDS) && result == android.view.PixelCopy.SUCCESS)
+            java.io.File(activity.filesDir, "join-$name.png").outputStream().use {
+                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            image.recycle()
+        }
         onMain { check(control.performClick()) }
         awaitPanel("控制中心")
+        verifyJoin("control")
         lateinit var shared: View
         onMain {
             shared = requireNotNull(surface())
             check(bar.center.performClick())
         }
         awaitPanel("日期与时间")
+        verifyJoin("clock")
+        onMain {
+            check(bar.findViewWithTag<View>("topbar-Notifications").performClick())
+        }
+        awaitPanel("通知中心")
+        verifyJoin("notifications")
         onMain {
             check(surface() === shared)
             check(!readField<Boolean>(popup.value, "segmented"))

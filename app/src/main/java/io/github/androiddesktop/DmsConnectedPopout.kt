@@ -69,6 +69,7 @@ internal class DmsConnectedPopout(
     private var currentAnchor: View? = null
     private var currentWrapper: FrameLayout? = null
     private var segmented = false
+    private var fullWidth = false
     private var contour: IslandContour? = null
     private var backdrop: View? = null
     private var fromIsland = false
@@ -127,8 +128,10 @@ internal class DmsConnectedPopout(
         val island = layout != null && anchor === layout.center &&
             (layout.layoutStyle == DesktopTopBarLayoutStyle.TripleSection ||
                 layout.layoutStyle == DesktopTopBarLayoutStyle.Floating)
+        val continuous = layout?.layoutStyle == DesktopTopBarLayoutStyle.FullWidth
         val useCard = island || layout?.layoutStyle == DesktopTopBarLayoutStyle.TripleSection
-        if (overlay != null && (segmented != useCard || island != fromIsland || (!showing && !useCard))) hardRemoveOverlay()
+        if (overlay != null && (continuous != fullWidth || segmented != useCard || island != fromIsland || (!showing && !useCard))) hardRemoveOverlay()
+        fullWidth = continuous
         segmented = useCard
         fromIsland = island
         if (island) content.setPadding(0, requireNotNull(anchor).height, 0, 0)
@@ -305,6 +308,16 @@ internal class DmsConnectedPopout(
         if (localBar.width() <= 0f || localBar.height() <= 0f) {
             localBar.set(safe.left, safe.top, safe.right, safe.top + 48f * density)
         }
+        if (bar is DesktopTopBarLayout && fullWidth) {
+            // Both quarter circles must meet the straight part of the actual bar, not the screen edge.
+            val endCap = min(bar.sectionCornerRadius, localBar.height() / 2f)
+            val start = max(safe.left, localBar.left + endCap)
+            val end = min(safe.right, localBar.right - endCap)
+            if (end > start) {
+                safe.left = start
+                safe.right = end
+            }
+        }
         val localAnchor = anchor?.let {
             val location = IntArray(2)
             it.getLocationOnScreen(location)
@@ -337,8 +350,9 @@ internal class DmsConnectedPopout(
         val anchorCenter = localAnchor?.centerX() ?: (safe.right - desiredWidth / 2f)
         val rawX = if (anchor != null) anchorCenter - desiredWidth / 2f else safe.right - desiredWidth
         val desiredLeft = if (bodyX >= 0) (bodyX - hostLocation[0]).toFloat() else rawX
-        val width = desiredWidth.coerceIn(1, max(1, safe.width().toInt()))
-        val x = desiredLeft.coerceIn(safe.left, max(safe.left, safe.right - width))
+        val shoulder = if (fullWidth) min(radiusPx, safe.width() / 4f) else 0f
+        val width = desiredWidth.coerceIn(1, max(1, (safe.width() - 2f * shoulder).toInt()))
+        val x = desiredLeft.coerceIn(safe.left + shoulder, max(safe.left + shoulder, safe.right - shoulder - width))
 
         val contentHeight = if (content is NotificationInbox) {
             heightLimit = minOf(maxHeight, requestedHeightPx)
@@ -391,7 +405,8 @@ internal class DmsConnectedPopout(
         }
         val clipHost = ClipHost(activity) { radiusPx }
         clipHost.clipToOutline = segmented
-        backdrop = panelSurface(radiusPx).also { clipHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        val materialHost = if (fullWidth) requireNotNull(surfaceView) else clipHost
+        backdrop = panelSurface(radiusPx).also { materialHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
         root.addView(clipHost, FrameLayout.LayoutParams(1, 1))
 
         overlay = root
@@ -511,14 +526,14 @@ internal class DmsConnectedPopout(
             return
         }
         val connectorRadius = min(radiusPx, min(body.height(), body.width() / 2f))
-        omitStartConnector = body.left - connectorRadius < safeLeft + 0.5f
-        omitEndConnector = body.right + connectorRadius > safeRight - 0.5f
+        omitStartConnector = !fullWidth && body.left - connectorRadius < safeLeft + 0.5f
+        omitEndConnector = !fullWidth && body.right + connectorRadius > safeRight - 0.5f
         surfaceView?.setGeometry(
             bounds = body,
             barEdge = barEdge,
             omitStart = omitStartConnector,
             omitEnd = omitEndConnector,
-            radius = radiusPx,
+            radius = if (fullWidth) minOf(radiusPx, body.left - safeLeft, safeRight - body.right).coerceAtLeast(0f) else radiusPx,
             seamOverlap = seamOverlapPx,
         )
         applyEmergeTransform()
@@ -891,7 +906,7 @@ internal class DmsConnectedPopout(
         }
     }
 
-    private class ConnectedSurfaceView(context: Context, color: Int) : View(context) {
+    private class ConnectedSurfaceView(context: Context, color: Int) : FrameLayout(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             this.color = color
@@ -931,13 +946,33 @@ internal class DmsConnectedPopout(
             this.omitEnd = omitEnd
             this.radius = radius
             this.seamOverlap = seamOverlap
+            buildPath()
+            if (childCount > 0) {
+                val material = getChildAt(0)
+                val left = kotlin.math.floor(bounds.left - radius).toInt()
+                val top = kotlin.math.floor(min(barEdge, bounds.top) - seamOverlap).toInt()
+                val right = kotlin.math.ceil(bounds.right + radius).toInt()
+                val bottom = kotlin.math.ceil(bounds.bottom).toInt()
+                material.measure(
+                    MeasureSpec.makeMeasureSpec(right - left, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(bottom - top, MeasureSpec.EXACTLY),
+                )
+                material.layout(left, top, right, bottom)
+            }
             invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
             if (bounds.width() <= 0f || bounds.height() <= 0f) return
-            buildPath()
             canvas.drawPath(path, paint)
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            if (childCount == 0 || bounds.isEmpty) return
+            val save = canvas.save()
+            canvas.clipPath(path)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(save)
         }
 
         private fun buildPath() {
